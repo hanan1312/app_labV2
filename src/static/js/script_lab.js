@@ -1042,7 +1042,7 @@ function setupUIForRole() {
         const tabName = tab.getAttribute('data-tab');
 
         // Logic: Admins see all, others see only what is permitted
-        if (currentUser?.role === 'admin' || currentUser?.role === 'lab_master') {
+        if (currentUser?.role === 'lab_master') {
             tab.style.display = 'block'; // Make visible
             if (!firstAllowedTab) firstAllowedTab = tabName;
         } else if (tabName === 'security') {
