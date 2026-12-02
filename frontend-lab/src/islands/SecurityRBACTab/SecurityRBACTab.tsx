@@ -15,6 +15,15 @@ interface PermissionOption {
   label: string;
 }
 
+interface ResetRequest {
+  id: number;
+  user_id: number;
+  username: string;
+  status: string;
+  handled_by: string | null;
+  created_at: string;
+}
+
 // Mirrors the vanilla openAccessModal()'s auto-generation (script_lab.js:6113-6148): one
 // checkbox per sidebar nav-tab, read live from the still-vanilla sidebar (index_lab.html)
 // rather than a hardcoded list, so a future tab needs no changes here.
@@ -63,6 +72,8 @@ export default function SecurityRBACTab() {
   const [modalOptions, setModalOptions] = useState<PermissionOption[]>([]);
   const [modalSelected, setModalSelected] = useState<Set<string>>(new Set());
   const [savingPermissions, setSavingPermissions] = useState(false);
+  const [resetRequests, setResetRequests] = useState<ResetRequest[]>([]);
+  const [handlingReqId, setHandlingReqId] = useState<number | null>(null);
 
   function loadUsers() {
     setRefreshTick((n) => n + 1);
@@ -94,6 +105,20 @@ export default function SecurityRBACTab() {
       cancelled = true;
     };
   }, [refreshTick]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    apiFetch('/api/auth/reset-requests')
+      .then((res) => (res.ok ? (res.json() as Promise<ResetRequest[]>) : []))
+      .then((data) => {
+        if (!cancelled) setResetRequests(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick, isAdmin]);
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -181,6 +206,51 @@ export default function SecurityRBACTab() {
       window.showAlert(t('alerts.server_connect_failed', 'Failed to connect to server.'), 'error');
     } finally {
       setSavingPermissions(false);
+    }
+  }
+
+  async function handleSendResetEmail(req: ResetRequest) {
+    setHandlingReqId(req.id);
+    try {
+      const res = await apiFetch(`/api/auth/reset-requests/${req.id}/send-email`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showAlert(data.error || 'Failed to send reset email.', 'error');
+        return;
+      }
+      window.showAlert(data.message || 'Reset email sent!', 'success');
+      loadUsers();
+    } catch {
+      window.showAlert(t('alerts.server_connect_failed', 'Failed to connect to server.'), 'error');
+    } finally {
+      setHandlingReqId(null);
+    }
+  }
+
+  async function handleSetTempPassword(req: ResetRequest) {
+    const customPw = window.prompt(
+      `Enter a temporary password for ${req.username} (leave blank to auto-generate):`
+    );
+    if (customPw === null) return; // User clicked Cancel
+    setHandlingReqId(req.id);
+    try {
+      const res = await apiFetch(`/api/auth/reset-requests/${req.id}/temp-password`, {
+        method: 'POST',
+        body: JSON.stringify({ temp_password: customPw.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showAlert(data.error || 'Failed to set temporary password.', 'error');
+        return;
+      }
+      window.alert(
+        `Temporary password for ${req.username}:\n\n${data.temp_password}\n\nThey will be required to change it on first login.`
+      );
+      loadUsers();
+    } catch {
+      window.showAlert(t('alerts.server_connect_failed', 'Failed to connect to server.'), 'error');
+    } finally {
+      setHandlingReqId(null);
     }
   }
 
@@ -302,6 +372,65 @@ export default function SecurityRBACTab() {
         </div>
       </div>
 
+      {isAdmin && (
+        <div className="card" style={{ padding: 20, marginTop: 24 }}>
+          <h3 style={{ color: 'var(--text)', marginBottom: 15 }}>
+            Password Recovery Requests
+          </h3>
+          <div className="table-container glass-panel">
+            <table style={{ width: '100%' }}>
+              <thead>
+                <tr>
+                  <th>Username</th>
+                  <th>Status</th>
+                  <th>Requested At</th>
+                  <th style={{ textAlign: 'right' }}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {resetRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} style={{ textAlign: 'center', padding: 20, color: 'var(--muted)' }}>
+                      No password recovery requests.
+                    </td>
+                  </tr>
+                ) : (
+                  resetRequests.map((req) => (
+                    <tr key={req.id}>
+                      <td><strong>{req.username}</strong></td>
+                      <td>
+                        <span className={`pill ${req.status === 'pending' ? 'warn' : req.status === 'completed' ? 'ok' : 'info'}`}>
+                          {req.status}
+                        </span>
+                      </td>
+                      <td style={{ color: 'var(--muted)' }}>{req.created_at}</td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          onClick={() => handleSendResetEmail(req)}
+                          disabled={handlingReqId === req.id}
+                        >
+                          Send Reset Email
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          style={{ marginLeft: 8 }}
+                          onClick={() => handleSetTempPassword(req)}
+                          disabled={handlingReqId === req.id}
+                        >
+                          Set Temp Password
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
       {modalUser && (
         <div id="security-access-modal" className="modal" style={{ display: 'block' }}>
           <div className="modal-content glass-panel" style={{ maxWidth: 400 }}>

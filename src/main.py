@@ -29,7 +29,7 @@ from flask import Flask, send_from_directory, redirect, session, request, jsonif
 from flask_cors import CORS
 
 from config import DevelopmentConfig, ProductionConfig, DB_DIR 
-from src.models.user import db, User, LabTest, TransactionList, PatientVisit, WarehouseItem, WarehouseBill,Employee, WarehouseWorkOrder, WarehouseBatch, WarehouseWorkOrderScan, Payment, LabReferral
+from src.models.user import db, User, LabTest, TransactionList, PatientVisit, WarehouseItem, WarehouseBill,Employee, WarehouseWorkOrder, WarehouseBatch, WarehouseWorkOrderScan, Payment, LabReferral, PasswordResetRequest, AdminNotification
 from src.models.client import Client
 from src.models.test_result import TestResult
 from src.models.test_parameter import TestParameterTemplate
@@ -114,6 +114,16 @@ with app.app_context():
             "ALTER TABLE employees ADD COLUMN username VARCHAR(80)",
             "ALTER TABLE lab_config ADD COLUMN force_logout_time VARCHAR(10)",
             "ALTER TABLE lab_config ADD COLUMN idle_logout_timeout INTEGER DEFAULT 0",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+        for statement in [
+            "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN recovery_pending BOOLEAN DEFAULT 0",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -418,10 +428,25 @@ with app.app_context():
             except Exception:
                 db.session.rollback()
 
-# Requests to these /api/* paths are allowed without a logged-in session — login itself,
-# logout (a no-op if there's no session to clear anyway), and the feature-flag endpoint the
-# frontend needs before it knows whether anyone is logged in.
-PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features'}
+        # Requests to these /api/* paths are allowed without a logged-in session — login itself,
+        # logout (a no-op if there's no session to clear anyway), and the feature-flag endpoint the
+        # frontend needs before it knows whether anyone is logged in.
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN recovery_pending BOOLEAN DEFAULT 0",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+        db.Model.metadata.create_all(bind=engine, tables=[
+            User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
+        ])
+PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
+    '/api/auth/reset-password',}
 
 
 def require_permission(permission_name):
@@ -448,6 +473,10 @@ def require_permission(permission_name):
     return decorator
 
 # --- REQUEST INTERCEPTOR ---
+
+@app.route('/reset-password/<token>')
+def reset_password_page(token):
+    return send_from_directory(app.static_folder, 'reset_password.html')
 @app.before_request
 def before_request_interceptor():
     """Intercept API requests to enforce auth, offline lockouts, and bind the DB."""

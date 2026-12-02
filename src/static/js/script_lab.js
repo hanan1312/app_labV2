@@ -446,6 +446,7 @@ async function main() {
         
         // 5. Apply UI restrictions AFTER user is fully loaded
         setupUIForRole();
+        startAdminNotificationPolling();
 
         // 6. Reveal the sidebar only after permissions are applied
         const sidebar = document.querySelector('.sidebar');
@@ -984,6 +985,34 @@ function renderNotifications() {
         </div>
     `).join('');
 }
+
+async function pollAdminNotifications() {
+    if (!isAdminUser()) return;
+    try {
+        const response = await apiFetch('/api/auth/admin-notifications');
+        if (!response.ok) return;
+        const items = await response.json();
+        if (!Array.isArray(items) || items.length === 0) return;
+
+        // Add oldest first so newest ends up at the top of the bell dropdown
+        [...items].reverse().forEach(n => {
+            addNotification(n.message, n.type || 'info');
+            showAlert(n.message, n.type || 'info');
+        });
+
+        await apiFetch('/api/auth/admin-notifications/mark-read', { method: 'POST' });
+    } catch (err) {
+        console.warn('Admin notification poll failed:', err);
+    }
+}
+
+let adminNotifInterval = null;
+function startAdminNotificationPolling() {
+    if (!isAdminUser() || adminNotifInterval) return;
+    pollAdminNotifications(); // check immediately on load
+    adminNotifInterval = setInterval(pollAdminNotifications, 15000); // then every 15s
+}
+
 function toggleNotifications(event) {
     if (event) event.stopPropagation(); // Prevent closing immediately
     const dropdown = document.getElementById('notifications-dropdown');
@@ -3291,7 +3320,8 @@ function populatePaymentMethodOptions() {
 // visibility — used here to gate warehouse actions that are admin-only server-side too
 // (bill status changes, work-order approve/reject, batch disposal).
 function isAdminUser() {
-    return currentUser?.role === 'admin' || currentUser?.role === 'lab_master';
+    const role = (currentUser?.role || '').toLowerCase();
+    return role === 'admin' || role === 'lab_master' || isMasterUser();
 }
 
 // Item list rendering (incl. the "Expired Only" filter/category filter+color), CRUD, the

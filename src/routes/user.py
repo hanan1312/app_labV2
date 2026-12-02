@@ -4,10 +4,13 @@ import time
 from functools import wraps
 from flask import Blueprint, request, jsonify, session, current_app
 from werkzeug.security import check_password_hash
-from src.models.user import User, db
+from src.models.user import User, Employee, db, PasswordResetRequest, AdminNotification
 from src.models.junctions import UserPermission, sync_user_permissions, DEFAULT_PERMISSIONS
 from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
 from src.utils.audit import log_activity
+import secrets
+from datetime import datetime, timedelta
+from src.utils.email_sender import is_email_configured, send_email
 
 user_bp = Blueprint('user_bp', __name__)
 
@@ -192,11 +195,28 @@ def login():
         user_data = user.to_dict()
         user_data['workspace'] = workspace
         log_activity('login', resource='auth', description=f"{user.username} logged in")
+        if user.recovery_pending:
+                user.recovery_pending = False
+                db.session.add(AdminNotification(
+                    message=f"User '{user.username}' successfully logged in after account recovery.",
+                    type='success'
+                ))
+                db.session.commit()
+        
+        user_data['must_change_password'] = bool(user.must_change_password)
         return jsonify({"message": "Login successful", "user": user_data}), 200
 
     _record_failed_login(username)
     log_activity('login_failed', resource='auth', status='failed', username=username,
                  description="Wrong password or unknown user")
+
+    
+    if user and user.recovery_pending:
+        db.session.add(AdminNotification(
+            message=f"User '{user.username}' FAILED to log in after account recovery.",
+            type='danger'
+        ))
+        db.session.commit()
     return jsonify({"message": "Invalid credentials"}), 401
 
 @user_bp.route('/logout', methods=['POST'])
@@ -413,5 +433,166 @@ def delete_settings_user(user_id):
         return jsonify({'error': 'Cannot delete this user'}), 403
 
     db.session.delete(user)
+    db.session.commit()
+    return jsonify({'success': True})
+
+# 1. User clicks "Forgot Password" on login.html
+@user_bp.route('/forgot-password', methods=['POST'])
+def forgot_password():
+    data = request.get_json() or {}
+    username = (data.get('username') or '').strip().lower()
+    if not username:
+        return jsonify({'error': 'Username is required'}), 400
+
+    db.session.bind = current_app.lab_engine if username.startswith('lab_') else current_app.clinic_engine
+    user = db.session.query(User).filter_by(username=username).first()
+
+    # Always return a generic success message so attackers can't enumerate usernames
+    if user:
+        req = PasswordResetRequest(user_id=user.id, username=user.username, status='pending')
+        notif = AdminNotification(
+            message=f"User '{user.username}' is requesting account retrieval (forgot password).",
+            type='info'
+        )
+        db.session.add_all([req, notif])
+        db.session.commit()
+
+    return jsonify({'success': True, 'message': 'Recovery request sent to the administrator.'}), 200
+
+
+# 2. Admin/Master views pending requests in SecurityRBACTab
+@user_bp.route('/reset-requests', methods=['GET'])
+@admin_required
+def get_reset_requests():
+    db.session.bind = current_app.lab_engine
+    reqs = PasswordResetRequest.query.order_by(PasswordResetRequest.id.desc()).limit(50).all()
+    return jsonify([{
+        'id': r.id,
+        'user_id': r.user_id,
+        'username': r.username,
+        'status': r.status,
+        'handled_by': r.handled_by,
+        'created_at': r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '',
+    } for r in reqs])
+
+
+# 3A. Option 1: Admin/Master sends a password-reset email
+@user_bp.route('/reset-requests/<int:req_id>/send-email', methods=['POST'])
+@admin_required
+def send_reset_email(req_id):
+    db.session.bind = current_app.lab_engine
+    req = PasswordResetRequest.query.get(req_id)
+    if not req:
+        return jsonify({'error': 'Request not found'}), 404
+
+    user = User.query.get(req.user_id)
+    if not user or not user.email:
+        return jsonify({'error': 'User has no email address on file'}), 400
+    if not is_email_configured():
+        return jsonify({'error': 'SMTP email is not configured on the server'}), 501
+
+    token = secrets.token_urlsafe(32)
+    req.reset_token = token
+    req.token_expires_at = datetime.utcnow() + timedelta(hours=1)
+    req.status = 'email_sent'
+    req.handled_by = session.get('username')
+    user.recovery_pending = True
+    db.session.commit()
+
+    reset_link = f"{request.host_url.rstrip('/')}/reset-password/{token}"
+    send_email(
+        user.email,
+        "Account Password Reset",
+        f"Hello {user.username},\n\nClick the link below to create a new password (valid for 1 hour):\n{reset_link}"
+    )
+    return jsonify({'success': True, 'message': f'Reset link sent to {user.email}'})
+
+
+# 3B. Option 2 (Optional): Admin/Master sets a temporary password
+@user_bp.route('/reset-requests/<int:req_id>/temp-password', methods=['POST'])
+@admin_required
+def set_temp_password(req_id):
+    db.session.bind = current_app.lab_engine
+    req = PasswordResetRequest.query.get(req_id)
+    if not req:
+        return jsonify({'error': 'Request not found'}), 404
+
+    user = User.query.get(req.user_id)
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    data = request.get_json() or {}
+    temp_pw = (data.get('temp_password') or '').strip() or secrets.token_urlsafe(8)
+
+    user.set_password(temp_pw)
+    user.must_change_password = True
+    user.recovery_pending = True
+    req.status = 'temp_password_set'
+    req.handled_by = session.get('username')
+    db.session.commit()
+
+    return jsonify({'success': True, 'temp_password': temp_pw})
+
+
+# 4. User submits new password via the email link
+@user_bp.route('/reset-password', methods=['POST'])
+def complete_password_reset():
+    data = request.get_json() or {}
+    token = (data.get('token') or '').strip()
+    new_password = data.get('new_password') or ''
+    if not token or len(new_password) < 6:
+        return jsonify({'error': 'Valid token and password (min 6 chars) required'}), 400
+
+    db.session.bind = current_app.lab_engine
+    req = PasswordResetRequest.query.filter_by(reset_token=token).first()
+    if not req or not req.token_expires_at or req.token_expires_at < datetime.utcnow():
+        return jsonify({'error': 'Reset link is invalid or expired'}), 400
+
+    user = User.query.get(req.user_id)
+    user.set_password(new_password)
+    user.must_change_password = False
+    user.recovery_pending = True  # Next login will notify admin/master
+    req.status = 'completed'
+    req.reset_token = None
+    db.session.commit()
+
+    return jsonify({'success': True, 'message': 'Password updated. You can now log in.'})
+
+
+# 5. Forced password change right after logging in with a temp password
+@user_bp.route('/change-password', methods=['POST'])
+@login_required
+def force_change_password():
+    data = request.get_json() or {}
+    new_password = data.get('new_password') or ''
+    if len(new_password) < 6:
+        return jsonify({'error': 'Password must be at least 6 characters'}), 400
+
+    user = User.query.get(session['user_id'])
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    user.set_password(new_password)
+    user.must_change_password = False
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+# 6. Admin/Master notification feed (polled by script_lab.js)
+@user_bp.route('/admin-notifications', methods=['GET'])
+@admin_required
+def get_admin_notifications():
+    db.session.bind = current_app.lab_engine
+    items = AdminNotification.query.filter_by(is_read=False).order_by(AdminNotification.id.desc()).all()
+    return jsonify([{
+        'id': n.id, 'message': n.message, 'type': n.type,
+        'created_at': n.created_at.isoformat()
+    } for n in items])
+
+@user_bp.route('/admin-notifications/mark-read', methods=['POST'])
+@admin_required
+def mark_admin_notifications_read():
+    db.session.bind = current_app.lab_engine
+    AdminNotification.query.filter_by(is_read=False).update({'is_read': True})
     db.session.commit()
     return jsonify({'success': True})

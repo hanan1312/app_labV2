@@ -16,6 +16,8 @@ class User(db.Model):
     is_active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_login = db.Column(db.DateTime)
+    must_change_password = db.Column(db.Boolean, default=False)
+    recovery_pending = db.Column(db.Boolean, default=False)
     # permissions used to live here as a comma-separated string; now in user_permissions
     # (see src/models/junctions.py) — DEFAULT_PERMISSIONS there replaces this column's default=.
 
@@ -44,7 +46,25 @@ class User(db.Model):
             'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
             'last_login': utc_to_cairo(self.last_login).isoformat() if self.last_login else None
         }
-    
+
+class PasswordResetRequest(db.Model):
+    __tablename__ = 'password_reset_requests'
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False)
+    username = db.Column(db.String(80), nullable=False)
+    status = db.Column(db.String(30), default='pending')  # pending | email_sent | temp_password_set | completed
+    reset_token = db.Column(db.String(120), unique=True, nullable=True)
+    token_expires_at = db.Column(db.DateTime, nullable=True)
+    handled_by = db.Column(db.String(80), nullable=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+class AdminNotification(db.Model):
+    __tablename__ = 'admin_notifications'
+    id = db.Column(db.Integer, primary_key=True)
+    message = db.Column(db.String(300), nullable=False)
+    type = db.Column(db.String(20), default='info')  # info | success | danger
+    is_read = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
 class LabTest(db.Model):
     __tablename__ = 'lab_tests'
