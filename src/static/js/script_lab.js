@@ -437,6 +437,7 @@ async function main() {
         
         // 3. Populate global user object
         currentUser = await response.json();
+        window.currentUser = currentUser;
         console.log("User Loaded:", currentUser);
         console.log("Current Permissions:", currentUser.permissions);
 
@@ -772,6 +773,7 @@ async function initializeApp() {
     await loadSkinConfig();
     resolvedSkin = resolveSkinConfig(skinConfig);
     renderSidebar(skinConfig);
+    setupUIForRole();
     setupEventListeners();
     await loadFeatures();
     initializeWorkspaceDropdown();
@@ -779,7 +781,7 @@ async function initializeApp() {
     await loadTranslations();
 
     await loadInitialData();
-    setupUIForRole();
+    
     updateUserInfo();
     warnAboutDisabledScreens();
 }
@@ -1034,34 +1036,41 @@ async function initApp() {
 // recomputed locally there so both places can never disagree about who's allowed to approve.
 let userCanApproveResults = false;
 
+function isMasterUser() {
+    return Boolean(
+        currentUser && (
+            String(currentUser.id || '').startsWith('master_') ||
+            currentUser.role === 'lab_master' ||
+            currentUser.username === 'lab_master'
+        )
+    );
+}
+
 function setupUIForRole() {
-    const permissions = currentUser?.permissions ? currentUser.permissions.split(',') : [];
+    const isMaster = isMasterUser();
+    const permissions = currentUser?.permissions
+        ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+        : [];
     const allTabs = document.querySelectorAll('.nav-tab');
     let firstAllowedTab = null;
+
     allTabs.forEach(tab => {
         const tabName = tab.getAttribute('data-tab');
 
-        // Logic: Admins see all, others see only what is permitted
-        if (currentUser?.role === 'lab_master') {
-            tab.style.display = 'block'; // Make visible
+        // 1. Masters ALWAYS see every tab
+        if (isMaster) {
+            tab.style.display = 'flex';
             if (!firstAllowedTab) firstAllowedTab = tabName;
-        } else if (tabName === 'security') {
-            // Every user-management/permissions route it leads to is @admin_required on the
-            // backend (not gated by a 'security' UserPermission key — that key doesn't
-            // exist), so there's no permission a non-admin could be granted that would make
-            // this tab do anything but 403. Hide it for non-admins unconditionally instead
-            // of going through the generic permissions.includes() path below.
-            tab.style.display = 'none';
+        // 2. Non-masters (including admins) only see their granted permissions
         } else if (permissions.includes(tabName)) {
-            tab.style.display = 'block'; // Make visible
+            tab.style.display = 'flex';
             if (!firstAllowedTab) firstAllowedTab = tabName;
         } else {
-            tab.style.display = 'none'; // Keep hidden
+            tab.style.display = 'none';
         }
     });
-    // A skinConfig-driven category header (renderSidebar()) shouldn't float above a group of
-    // screens that all just got hidden by permission — hide the header too whenever none of
-    // the .nav-tab buttons immediately following it (until the next header) are visible.
+
+    // Hide empty category headers
     document.querySelectorAll('.nav-section-label').forEach(header => {
         let sibling = header.nextElementSibling;
         let anyVisible = false;
@@ -1073,19 +1082,66 @@ function setupUIForRole() {
     });
 
     const dashboardTab = document.querySelector('.nav-tab[data-tab="dashboard"]');
-
-    // If the dashboard is hidden for this user, but there is another allowed tab, switch to it immediately
     if (dashboardTab && dashboardTab.style.display === 'none' && firstAllowedTab) {
         showTab(firstAllowedTab);
     }
-    console.log("Current Permissions:", permissions)
 
-    // Test Results > Check — gated by its own permission, independent of the "test-results"
-    // tab permission itself, so a tab-visible user doesn't automatically get to approve.
-    userCanApproveResults = currentUser?.role === 'admin' || currentUser?.role === 'lab_master' || permissions.includes('approve_results');
+    userCanApproveResults = isMaster || permissions.includes('approve_results');
     const checkApprovalsBtn = document.getElementById('check-approvals-btn');
     if (checkApprovalsBtn) checkApprovalsBtn.style.display = userCanApproveResults ? 'inline-block' : 'none';
 }
+// function setupUIForRole() {
+//     const permissions = currentUser?.permissions ? currentUser.permissions.split(',') : [];
+//     const allTabs = document.querySelectorAll('.nav-tab');
+//     let firstAllowedTab = null;
+//     allTabs.forEach(tab => {
+//         const tabName = tab.getAttribute('data-tab');
+
+//         // Logic: Admins see all, others see only what is permitted
+//         if (currentUser?.role === 'lab_master') {
+//             tab.style.display = 'block'; // Make visible
+//             if (!firstAllowedTab) firstAllowedTab = tabName;
+//         } else if (tabName === 'security') {
+//             // Every user-management/permissions route it leads to is @admin_required on the
+//             // backend (not gated by a 'security' UserPermission key — that key doesn't
+//             // exist), so there's no permission a non-admin could be granted that would make
+//             // this tab do anything but 403. Hide it for non-admins unconditionally instead
+//             // of going through the generic permissions.includes() path below.
+//             tab.style.display = 'none';
+//         } else if (permissions.includes(tabName)) {
+//             tab.style.display = 'block'; // Make visible
+//             if (!firstAllowedTab) firstAllowedTab = tabName;
+//         } else {
+//             tab.style.display = 'none'; // Keep hidden
+//         }
+//     });
+//     // A skinConfig-driven category header (renderSidebar()) shouldn't float above a group of
+//     // screens that all just got hidden by permission — hide the header too whenever none of
+//     // the .nav-tab buttons immediately following it (until the next header) are visible.
+//     document.querySelectorAll('.nav-section-label').forEach(header => {
+//         let sibling = header.nextElementSibling;
+//         let anyVisible = false;
+//         while (sibling && sibling.classList.contains('nav-tab')) {
+//             if (sibling.style.display !== 'none') { anyVisible = true; break; }
+//             sibling = sibling.nextElementSibling;
+//         }
+//         header.style.display = anyVisible ? '' : 'none';
+//     });
+
+//     const dashboardTab = document.querySelector('.nav-tab[data-tab="dashboard"]');
+
+//     // If the dashboard is hidden for this user, but there is another allowed tab, switch to it immediately
+//     if (dashboardTab && dashboardTab.style.display === 'none' && firstAllowedTab) {
+//         showTab(firstAllowedTab);
+//     }
+//     console.log("Current Permissions:", permissions)
+
+//     // Test Results > Check — gated by its own permission, independent of the "test-results"
+//     // tab permission itself, so a tab-visible user doesn't automatically get to approve.
+//     userCanApproveResults = currentUser?.role === 'admin' || currentUser?.role === 'lab_master' || permissions.includes('approve_results');
+//     const checkApprovalsBtn = document.getElementById('check-approvals-btn');
+//     if (checkApprovalsBtn) checkApprovalsBtn.style.display = userCanApproveResults ? 'inline-block' : 'none';
+// }
 document.addEventListener('DOMContentLoaded', () => {
     const savedTheme = localStorage.getItem('theme');
     if (savedTheme === 'light') {

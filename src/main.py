@@ -437,7 +437,7 @@ def require_permission(permission_name):
         def decorated_function(*args, **kwargs):
             role = (session.get('role') or '').lower()
             user_id = session.get('user_id')
-            if role == 'admin' or str(user_id).startswith('master_'):
+            if str(user_id).startswith('master_'):
                 return f(*args, **kwargs)
             has_permission = UserPermission.query.filter_by(
                 user_id=user_id, permission=permission_name).first() is not None
@@ -756,12 +756,31 @@ def login_page():
 
     return send_from_directory(app.static_folder, 'login.html')
 
+def _is_current_user_master():
+    return str(session.get('user_id', '')).startswith('master_')
+
+def _is_master_user(user):
+    return (user.role or '').lower() == 'lab_master' or (user.username or '').lower() == 'lab_master'
+
+# @app.route('/api/users', methods=['GET'])
+# @admin_required
+# def get_users():
+#     users = User.query.all()
+#     # Reads from user_permissions now (Phase 2 cutover) instead of the users.permissions column
+#     return jsonify([{
+#         'id': u.id,
+#         'username': u.username,
+#         'role': u.role,
+#         'permissions': ','.join(p.permission for p in UserPermission.query.filter_by(user_id=u.id).all())
+#     } for u in users])
 
 @app.route('/api/users', methods=['GET'])
 @admin_required
 def get_users():
     users = User.query.all()
-    # Reads from user_permissions now (Phase 2 cutover) instead of the users.permissions column
+    if not _is_current_user_master():
+        users = [u for u in users if not _is_master_user(u)]
+
     return jsonify([{
         'id': u.id,
         'username': u.username,
@@ -797,25 +816,60 @@ def add_user():
 
     return jsonify({'success': True, 'message': 'User added successfully'})
 
+# @app.route('/api/users/<int:user_id>', methods=['DELETE'])
+# @admin_required
+# def delete_user(user_id):
+#     user = User.query.get(user_id)
+#     if user and user.role != 'lab_master': # Protect the master account!
+#         db.session.delete(user)
+#         db.session.commit()
+#         return jsonify({'success': True})
+#     return jsonify({'error': 'Cannot delete this user'}), 400
+
 @app.route('/api/users/<int:user_id>', methods=['DELETE'])
 @admin_required
 def delete_user(user_id):
     user = User.query.get(user_id)
-    if user and user.role != 'lab_master': # Protect the master account!
-        db.session.delete(user)
-        db.session.commit()
-        return jsonify({'success': True})
-    return jsonify({'error': 'Cannot delete this user'}), 400
+    if not user or _is_master_user(user):
+        return jsonify({'error': 'Cannot delete this user'}), 403
+    db.session.delete(user)
+    db.session.commit()
+    return jsonify({'success': True})
 
+
+# @app.route('/api/auth/users/<int:user_id>/permissions', methods=['PUT'])
+# @admin_required
+# def update_permissions(user_id):
+#     user = User.query.get(user_id)
+#     if not user: return jsonify({'error': 'User not found'}), 404
+    
+#     # Expecting a comma-separated string like "dashboard,patients,reports"
+#     sync_user_permissions(user, request.json.get('permissions', ''))
+#     db.session.commit()
+#     return jsonify({'success': True})
 
 @app.route('/api/auth/users/<int:user_id>/permissions', methods=['PUT'])
 @admin_required
 def update_permissions(user_id):
     user = User.query.get(user_id)
-    if not user: return jsonify({'error': 'User not found'}), 404
-    
-    # Expecting a comma-separated string like "dashboard,patients,reports"
-    sync_user_permissions(user, request.json.get('permissions', ''))
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    # Non-masters cannot modify master accounts
+    if not _is_current_user_master() and _is_master_user(user):
+        return jsonify({'error': 'Forbidden'}), 403
+
+    raw_perms = request.json.get('permissions', '')
+    requested = [p.strip() for p in raw_perms.split(',') if p.strip()]
+
+    # Non-master admins can only grant permissions they themselves have
+    if not _is_current_user_master():
+        acting_perms = {
+            p.permission for p in UserPermission.query.filter_by(user_id=session.get('user_id')).all()
+        }
+        requested = [p for p in requested if p in acting_perms]
+
+    sync_user_permissions(user, ','.join(requested))
     db.session.commit()
     return jsonify({'success': True})
 
@@ -3029,7 +3083,7 @@ def serve_app(path):
     return redirect('/login')
 
 
-       
+      
     # return jsonify({"error": "Invalid file type"}), 400
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=int(os.environ.get('BACKEND_PORT', 9050)))

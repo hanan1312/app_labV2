@@ -336,20 +336,29 @@ def master_update_features():
 # USER MANAGEMENT (SETTINGS TAB)
 # ==========================================
 
+def _is_current_user_master():
+    return str(session.get('user_id', '')).startswith('master_')
+
+def _is_master_user(user):
+    return (user.role or '').lower() == 'lab_master' or (user.username or '').lower() == 'lab_master'
+
 @user_bp.route('/users', methods=['GET'])
 @admin_required
 def get_settings_users():
-    """Fetch all users for the Lab Settings table. Includes each user's current permissions
-    (comma-joined, matching the shape savePermissions() PUTs back) — openAccessModal() in
-    script_lab.js reads u.permissions to pre-check the right boxes; without this it always
-    opened with everything unchecked regardless of what was actually saved."""
+    """Fetch all users for the Lab Settings table. Hides master accounts from non-masters."""
     from flask import current_app
     db.session.bind = current_app.lab_engine
 
     users = User.query.all()
+    if not _is_current_user_master():
+        users = [u for u in users if not _is_master_user(u)]
+
+    user_ids = [u.id for u in users]
     perms_by_user = {}
-    for p in UserPermission.query.filter(UserPermission.user_id.in_([u.id for u in users])).all():
-        perms_by_user.setdefault(p.user_id, []).append(p.permission)
+    if user_ids:
+        for p in UserPermission.query.filter(UserPermission.user_id.in_(user_ids)).all():
+            perms_by_user.setdefault(p.user_id, []).append(p.permission)
+
     return jsonify([
         {'id': u.id, 'username': u.username, 'role': u.role, 'permissions': ','.join(perms_by_user.get(u.id, []))}
         for u in users
@@ -398,11 +407,11 @@ def delete_settings_user(user_id):
     """Delete a user from the Settings tab."""
     from flask import current_app
     db.session.bind = current_app.lab_engine
-    
+
     user = User.query.get(user_id)
-    if user and user.role != 'lab_master':
-        db.session.delete(user)
-        db.session.commit()
-        return jsonify({'success': True})
-        
-    return jsonify({'error': 'Cannot delete this user'}), 400
+    if not user or _is_master_user(user):
+        return jsonify({'error': 'Cannot delete this user'}), 403
+
+    db.session.delete(user)
+    db.session.commit()
+    return jsonify({'success': True})

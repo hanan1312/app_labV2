@@ -28,6 +28,23 @@ function readTabPermissionOptions(): PermissionOption[] {
     .filter((opt) => opt.key);
 }
 
+function getCurrentUserAccess() {
+  const user = (window as any).currentUser;
+  const isMaster =
+    String(user?.id || '').startsWith('master_') ||
+    (user?.role || '').toLowerCase() === 'lab_master' ||
+    (user?.username || '').toLowerCase() === 'lab_master';
+
+  const myPermissions = new Set<string>(
+    (user?.permissions || '')
+      .split(',')
+      .map((p: string) => p.trim())
+      .filter(Boolean)
+  );
+
+  return { isMaster, myPermissions };
+}
+
 export default function SecurityRBACTab() {
   const { t } = useTranslations();
   const { isAdmin } = useCurrentUser();
@@ -59,7 +76,15 @@ export default function SecurityRBACTab() {
       .then((res) => (res.ok ? (res.json() as Promise<SecurityUser[]>) : Promise.reject()))
       .then((data) => {
         if (cancelled) return;
-        setUsers(data);
+        const { isMaster } = getCurrentUserAccess();
+        const visibleUsers = isMaster
+          ? data
+          : data.filter(
+              (u) =>
+                u.role.toLowerCase() !== 'lab_master' &&
+                u.username.toLowerCase() !== 'lab_master'
+            );
+        setUsers(visibleUsers);
         setLoadError(false);
       })
       .catch(() => {
@@ -114,12 +139,18 @@ export default function SecurityRBACTab() {
   }
 
   function openAccessModal(user: SecurityUser) {
-    // EXTRA_PERMISSIONS equivalent (script_lab.js:6109-6111) — gates a specific action
-    // rather than a whole sidebar tab, so it can't be auto-generated from .nav-tab elements.
-    const options = [
+    const { isMaster, myPermissions } = getCurrentUserAccess();
+
+    const allOptions = [
       ...readTabPermissionOptions(),
       { key: 'approve_results', label: t('alerts.approve_results_permission', 'Approve Pending Results (Check)') },
     ];
+
+    // Masters see all permissions; non-masters only see permissions they themselves have
+    const options = isMaster
+      ? allOptions
+      : allOptions.filter((opt) => myPermissions.has(opt.key));
+
     setModalOptions(options);
     setModalSelected(new Set(user.permissions ? user.permissions.split(',').filter(Boolean) : []));
     setModalUser(user);
@@ -282,13 +313,31 @@ export default function SecurityRBACTab() {
             </h2>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 20 }}>
               {modalOptions.map((opt) => (
-                <label key={opt.key} style={{ display: 'block' }}>
+                <label
+                  key={opt.key}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 10,
+                    margin: 0,
+                    cursor: 'pointer',
+                    lineHeight: 1.2,
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={modalSelected.has(opt.key)}
                     onChange={(e) => toggleModalPermission(opt.key, e.target.checked)}
-                  />{' '}
-                  {opt.label}
+                    style={{
+                      width: 16,
+                      height: 16,
+                      margin: 0,
+                      padding: 0,
+                      flexShrink: 0,
+                      accentColor: 'var(--teal)',
+                    }}
+                  />
+                  <span>{opt.label}</span>
                 </label>
               ))}
             </div>
