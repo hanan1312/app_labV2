@@ -18,12 +18,17 @@ class User(db.Model):
     last_login = db.Column(db.DateTime)
     must_change_password = db.Column(db.Boolean, default=False)
     recovery_pending = db.Column(db.Boolean, default=False)
+    password_changed_at = db.Column(db.DateTime, default=datetime.utcnow)
+    employee_id = db.Column(db.Integer, db.ForeignKey('employees.id', ondelete='SET NULL'), nullable=True)
+    failed_login_attempts = db.Column(db.Integer, default=0)
+    locked_until = db.Column(db.DateTime, nullable=True)
     # permissions used to live here as a comma-separated string; now in user_permissions
     # (see src/models/junctions.py) — DEFAULT_PERMISSIONS there replaces this column's default=.
 
     def set_password(self, password):
         """Set password hash"""
         self.password_hash = generate_password_hash(password)
+        self.password_changed_at = datetime.utcnow()
     
     def check_password(self, password):
         """Check if provided password matches hash"""
@@ -322,4 +327,24 @@ class LabReferral(db.Model):
             'payment_id': self.payment_id,
         }
 
+class Role(db.Model):
+    __tablename__ = 'roles'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(50), unique=True, nullable=False)
+    color = db.Column(db.String(20), default='#5cbdb9')
+    default_permissions = db.Column(db.Text, default='')  # comma-separated tab/permission keys
+    can_sign_in = db.Column(db.Boolean, default=True)
+    is_builtin = db.Column(db.Boolean, default=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def to_dict(self, user_count=0):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'color': self.color or '#5cbdb9',
+            'default_permissions': self.default_permissions or '',
+            'can_sign_in': bool(self.can_sign_in),
+            'is_builtin': bool(self.is_builtin),
+            'user_count': user_count,
+        }
 

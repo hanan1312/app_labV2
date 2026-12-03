@@ -7,12 +7,7 @@
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
 
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-            font-family: 'Poppins', sans-serif;
-        }
+        * { margin: 0; padding: 0; box-sizing: border-box; font-family: 'Poppins', sans-serif; }
 
         :root {
             --lamp-off-bg: #121417;
@@ -34,15 +29,15 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            overflow: hidden;
+            overflow-y: auto;
             position: relative;
+            padding: 20px 0;
         }
 
         body.lamp-on { background: var(--lamp-on-bg); }
 
-        /* Ambient glow behind the lamp, fades in when the lamp is "on" */
         .ambient-glow {
-            position: absolute;
+            position: fixed;
             top: 15%;
             left: 8%;
             width: 420px;
@@ -59,25 +54,17 @@
             align-items: center;
             justify-content: center;
             gap: 60px;
-            max-width: 900px;
+            max-width: 920px;
             width: 100%;
             padding: 20px;
             position: relative;
             z-index: 1;
         }
 
-        /* --- Decorative desk lamp, click to toggle the ambiance --- */
-        .lamp {
-            cursor: pointer;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            user-select: none;
-            flex-shrink: 0;
-        }
+        /* --- Decorative desk lamp --- */
+        .lamp { cursor: pointer; display: flex; flex-direction: column; align-items: center; user-select: none; flex-shrink: 0; }
         .lamp-shade {
-            width: 130px;
-            height: 70px;
+            width: 130px; height: 70px;
             background: linear-gradient(180deg, #f5f0e6, #d8cfba);
             border-radius: 50% 50% 40% 40% / 70% 70% 30% 30%;
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
@@ -90,34 +77,39 @@
         }
         .lamp-pole { width: 6px; height: 90px; background: #3a3d42; }
         .lamp-base { width: 70px; height: 10px; background: #3a3d42; border-radius: 4px; }
-        .lamp-hint {
-            margin-top: 14px;
-            font-size: 11px;
-            color: var(--muted);
-            letter-spacing: 0.05em;
-            text-transform: uppercase;
-        }
+        .lamp-hint { margin-top: 14px; font-size: 11px; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
 
         /* --- Login card --- */
         .login-container {
             width: 100%;
-            max-width: 360px;
+            max-width: 390px;
             background: var(--card-bg);
             backdrop-filter: blur(20px);
             -webkit-backdrop-filter: blur(20px);
             border: 1px solid var(--card-border);
             border-radius: 20px;
-            padding: 36px 32px;
+            padding: 32px 30px;
             box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
         }
 
-        .logo { text-align: center; margin-bottom: 24px; }
+        .logo { text-align: center; margin-bottom: 20px; }
         .logo img { height: 56px; width: 56px; border-radius: 50%; margin-bottom: 10px; }
-        .logo h1 { color: var(--text); font-size: 1.6rem; font-weight: 600; margin-bottom: 4px; }
+        .logo h1 { color: var(--text); font-size: 1.55rem; font-weight: 600; margin-bottom: 4px; }
         .logo p { color: var(--muted); font-size: 0.85rem; }
 
-        .form-group { margin-bottom: 18px; text-align: left; }
+        .policy-notice {
+            display: none;
+            background: rgba(232, 192, 122, 0.12);
+            border: 1px solid rgba(232, 192, 122, 0.35);
+            color: var(--gold);
+            padding: 10px 12px;
+            border-radius: 10px;
+            font-size: 0.78rem;
+            text-align: center;
+            margin-bottom: 16px;
+        }
 
+        .form-group { margin-bottom: 16px; text-align: left; }
         label {
             display: block;
             margin-bottom: 6px;
@@ -127,7 +119,8 @@
             letter-spacing: 0.04em;
         }
 
-        input {
+        .password-wrapper { position: relative; }
+        input[type="text"], input[type="password"] {
             width: 100%;
             padding: 12px 14px;
             border: 1px solid rgba(255, 255, 255, 0.12);
@@ -137,12 +130,53 @@
             font-size: 0.95rem;
             transition: all 0.25s ease;
         }
+        .password-wrapper input { padding-right: 48px; }
         input::placeholder { color: rgba(255, 255, 255, 0.3); }
         input:focus {
             outline: none;
             border-color: var(--gold);
             box-shadow: 0 0 0 3px rgba(232, 192, 122, 0.2);
         }
+
+        .toggle-pw {
+            position: absolute;
+            right: 10px;
+            top: 50%;
+            transform: translateY(-50%);
+            background: transparent;
+            border: none;
+            color: var(--muted);
+            cursor: pointer;
+            font-size: 0.78rem;
+            padding: 4px 6px;
+        }
+        .toggle-pw:hover { color: var(--gold); }
+
+        .caps-warning {
+            display: none;
+            color: var(--gold);
+            font-size: 0.75rem;
+            margin-top: 6px;
+        }
+
+        .row-between {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 16px;
+            font-size: 0.8rem;
+        }
+        .remember-label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--muted);
+            cursor: pointer;
+            text-transform: none;
+            letter-spacing: 0;
+            margin: 0;
+        }
+        .remember-label input { width: 15px; height: 15px; accent-color: var(--gold); }
 
         .btn {
             width: 100%;
@@ -155,29 +189,28 @@
             transition: all 0.25s ease;
             margin-bottom: 6px;
         }
-
         .btn-primary {
             background: linear-gradient(135deg, var(--gold), var(--gold-dark));
             color: #2a1f0c;
         }
         .btn-primary:hover { filter: brightness(1.08); box-shadow: 0 8px 24px rgba(232, 192, 122, 0.35); }
-        .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; box-shadow: none; }
+        .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; box-shadow: none; }
 
         .alert {
-            padding: 12px;
+            padding: 11px 12px;
             border-radius: 8px;
-            margin-bottom: 16px;
-            font-weight: 600;
+            margin-bottom: 14px;
+            font-weight: 500;
             text-align: center;
-            font-size: 0.85rem;
+            font-size: 0.83rem;
         }
         .alert-error { background: rgba(197, 48, 48, 0.15); border: 1px solid #c53030; color: #fed7d7; }
         .alert-success { background: rgba(39, 103, 73, 0.15); border: 1px solid #276749; color: #c6f6d5; }
+        .alert-warn { background: rgba(232, 192, 122, 0.15); border: 1px solid var(--gold-dark); color: var(--gold); }
 
         .loading {
             display: inline-block;
-            width: 16px;
-            height: 16px;
+            width: 16px; height: 16px;
             border: 2px solid rgba(0, 0, 0, 0.25);
             border-top: 2px solid #2a1f0c;
             border-radius: 50%;
@@ -187,18 +220,58 @@
         }
         @keyframes spin { to { transform: rotate(360deg); } }
 
-        .role-toggle { text-align: center; margin-top: 16px; }
-        .role-toggle summary { cursor: pointer; font-size: 0.75rem; color: var(--muted); list-style: none; }
-        .role-toggle summary::-webkit-details-marker { display: none; }
-        .role-info {
-            margin-top: 10px;
-            padding: 12px;
-            border: 1px solid rgba(255, 255, 255, 0.08);
+        .demo-box {
+            display: none;
+            margin-top: 14px;
+            padding: 10px 12px;
             border-radius: 10px;
-            text-align: left;
+            border: 1px dashed rgba(255, 255, 255, 0.14);
+            text-align: center;
         }
-        .role-info li { list-style: none; padding: 3px 0; color: var(--muted); font-size: 0.78rem; }
-        .role-info li strong { color: var(--text); }
+        .demo-box-title { font-size: 0.72rem; color: var(--muted); margin-bottom: 8px; text-transform: uppercase; }
+        .demo-chips { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+        .demo-chip {
+            background: rgba(255, 255, 255, 0.06);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: var(--text);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 0.75rem;
+            cursor: pointer;
+        }
+        .demo-chip:hover { border-color: var(--gold); color: var(--gold); }
+
+        .policy-footer {
+            margin-top: 16px;
+            padding-top: 12px;
+            border-top: 1px solid rgba(255, 255, 255, 0.08);
+            font-size: 0.72rem;
+            color: var(--muted);
+            text-align: center;
+            line-height: 1.5;
+        }
+
+        .rule-list {
+            list-style: none;
+            margin: 10px 0 16px;
+            padding: 10px 12px;
+            background: rgba(0, 0, 0, 0.22);
+            border-radius: 8px;
+            font-size: 0.78rem;
+        }
+        .rule-list li { padding: 3px 0; color: var(--muted); display: flex; align-items: center; gap: 8px; }
+        .rule-list li.pass { color: #68d391; }
+
+        .modal-backdrop {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, 0.72);
+            z-index: 60;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
 
         @media (max-width: 720px) {
             .scene { flex-direction: column; gap: 24px; }
@@ -224,80 +297,103 @@
                 <p>Medical Analysis Laboratory</p>
             </div>
 
+            <div id="policy-notice" class="policy-notice"></div>
             <div id="alert-container"></div>
 
             <form id="login-form">
                 <div class="form-group">
                     <label for="username">Username</label>
-                    <input type="text" id="username" name="username" placeholder="Enter name" required>
+                    <input type="text" id="username" name="username" placeholder="Enter username" required autocomplete="username">
                 </div>
 
                 <div class="form-group">
                     <label for="password">Password</label>
-                    <input type="password" id="password" name="password" placeholder="Enter Password" required>
+                    <div class="password-wrapper">
+                        <input type="password" id="password" name="password" placeholder="Enter password" required autocomplete="current-password">
+                        <button type="button" class="toggle-pw" id="toggle-pw-btn" tabindex="-1">Show</button>
+                    </div>
+                    <div id="caps-warning" class="caps-warning">Caps Lock is ON</div>
+                </div>
+
+                <div class="row-between">
+                    <label class="remember-label">
+                        <input type="checkbox" id="remember-me"> Remember me
+                    </label>
+                    <a href="#" id="forgot-password-link" style="color: var(--gold); text-decoration: none;">
+                        Forgot Password?
+                    </a>
                 </div>
 
                 <button type="submit" class="btn btn-primary" id="login-btn">
                     <span id="login-loading" class="loading" style="display: none;"></span>
-                    Sign In
+                    <span id="login-btn-text">Sign In</span>
                 </button>
             </form>
-            <div style="text-align: center; margin-top: 10px;">
-                <a href="#" id="forgot-password-link" style="color: var(--gold); font-size: 0.82rem; text-decoration: none;">
-                    Forgot Password?
-                </a>
-            </div>
 
-            <!-- Forgot Password Modal -->
-            <div id="forgot-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.7); z-index:50; align-items:center; justify-content:center; padding:20px;">
-                <div class="login-container" style="max-width: 360px;">
-                    <h2 style="margin-bottom: 8px; font-size: 1.2rem;">Account Recovery</h2>
-                    <p style="color: var(--muted); font-size: 0.8rem; margin-bottom: 16px;">
-                        Enter your username to notify the administrator.
-                    </p>
-                    <div class="form-group">
-                        <label for="forgot-username">Username</label>
-                        <input type="text" id="forgot-username" placeholder="e.g. lab_john">
-                    </div>
-                    <button type="button" class="btn btn-primary" id="forgot-submit-btn">Send Recovery Request</button>
-                    <button type="button" class="btn" id="forgot-cancel-btn" style="background: transparent; color: var(--muted);">Cancel</button>
+            <div id="demo-box" class="demo-box">
+                <div class="demo-box-title">Quick Demo Sign-in</div>
+                <div class="demo-chips">
+                    <button type="button" class="demo-chip" onclick="fillDemo('lab_test', '123456')">Admin (lab_test)</button>
+                    <button type="button" class="demo-chip" onclick="fillDemo('lab_test2', '123456')">User (lab_test2)</button>
                 </div>
             </div>
 
-            <!-- Forced Password Change Modal (after temp password login) -->
-            <div id="force-change-modal" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.75); z-index:60; align-items:center; justify-content:center; padding:20px;">
-                <div class="login-container" style="max-width: 360px;">
-                    <h2 style="margin-bottom: 8px; font-size: 1.2rem;">Set New Password</h2>
-                    <p style="color: var(--muted); font-size: 0.8rem; margin-bottom: 16px;">
-                        You logged in with a temporary password. Please create a new password to continue.
-                    </p>
-                    <div id="force-change-alert"></div>
-                    <div class="form-group">
-                        <label for="force-new-pw">New Password</label>
-                        <input type="password" id="force-new-pw" placeholder="Min 6 characters">
-                    </div>
-                    <div class="form-group">
-                        <label for="force-confirm-pw">Confirm Password</label>
-                        <input type="password" id="force-confirm-pw" placeholder="Re-enter password">
-                    </div>
-                    <button type="button" class="btn btn-primary" id="force-change-btn">Update &amp; Continue</button>
-                </div>
-            </div>
+            <div id="policy-footer" class="policy-footer"></div>
+        </div>
+    </div>
 
-            <details class="role-toggle">
-                <summary>What can each role do?</summary>
-                <ul class="role-info">
-                    <li><strong>Admin:</strong> Full access to all features, user management</li>
-                    <li><strong>Technician:</strong> Client management, sample collection, test entry</li>
-                    <li><strong>Pathologist:</strong> Test result analysis and reporting</li>
-                </ul>
-            </details>
+    <!-- Forgot Password Modal -->
+    <div id="forgot-modal" class="modal-backdrop">
+        <div class="login-container" style="max-width: 360px;">
+            <h2 style="color: var(--text); margin-bottom: 8px; font-size: 1.2rem;">Account Recovery</h2>
+            <p style="color: var(--muted); font-size: 0.8rem; margin-bottom: 16px;">
+                Enter your username to notify the administrator.
+            </p>
+            <div class="form-group">
+                <label for="forgot-username">Username</label>
+                <input type="text" id="forgot-username" placeholder="e.g. lab_john">
+            </div>
+            <button type="button" class="btn btn-primary" id="forgot-submit-btn">Send Recovery Request</button>
+            <button type="button" class="btn" id="forgot-cancel-btn" style="background: transparent; color: var(--muted);">Cancel</button>
+        </div>
+    </div>
+
+    <!-- Forced Password Change / Expired Password Modal -->
+    <div id="force-change-modal" class="modal-backdrop">
+        <div class="login-container" style="max-width: 380px;">
+            <h2 id="force-change-title" style="color: var(--text); margin-bottom: 6px; font-size: 1.2rem;">Set New Password</h2>
+            <p id="force-change-desc" style="color: var(--muted); font-size: 0.8rem; margin-bottom: 12px;">
+                Please create a new password to continue.
+            </p>
+            <div id="force-change-alert"></div>
+            <div class="form-group">
+                <label for="force-new-pw">New Password</label>
+                <input type="password" id="force-new-pw" placeholder="Enter new password">
+            </div>
+            <div class="form-group">
+                <label for="force-confirm-pw">Confirm Password</label>
+                <input type="password" id="force-confirm-pw" placeholder="Re-enter password">
+            </div>
+            <ul id="pw-rules-checklist" class="rule-list"></ul>
+            <button type="button" class="btn btn-primary" id="force-change-btn" disabled>Update &amp; Continue</button>
         </div>
     </div>
 
     <script>
-        // Decorative lamp toggle — mirrors the reference's on/off ambiance crossfade.
-        // Purely cosmetic, doesn't touch the login logic below.
+        let activePolicy = {
+            pw_min_length: 6,
+            pw_require_letter_number: false,
+            pw_require_mixed_case: false,
+            pw_require_symbol: false,
+            pw_expiry_days: 0,
+            lockout_max_attempts: 5,
+            lockout_duration_minutes: 5,
+            login_notice: '',
+            show_demo_accounts: false,
+        };
+        let lockoutTimer = null;
+
+        // Decorative lamp toggle
         const lampToggle = document.getElementById('lamp-toggle');
         let lampOn = true;
         document.body.classList.add('lamp-on');
@@ -306,97 +402,217 @@
             document.body.classList.toggle('lamp-on', lampOn);
         });
 
-        // Check if already logged in
-        document.addEventListener('DOMContentLoaded', function() {
+        // Show / Hide password
+        const pwInput = document.getElementById('password');
+        const togglePwBtn = document.getElementById('toggle-pw-btn');
+        togglePwBtn.addEventListener('click', () => {
+            const isHidden = pwInput.type === 'password';
+            pwInput.type = isHidden ? 'text' : 'password';
+            togglePwBtn.textContent = isHidden ? 'Hide' : 'Show';
+        });
+
+        // Caps Lock warning
+        const capsWarning = document.getElementById('caps-warning');
+        function checkCapsLock(e) {
+            if (typeof e.getModifierState === 'function') {
+                capsWarning.style.display = e.getModifierState('CapsLock') ? 'block' : 'none';
+            }
+        }
+        pwInput.addEventListener('keydown', checkCapsLock);
+        pwInput.addEventListener('keyup', checkCapsLock);
+
+        function fillDemo(user, pass) {
+            document.getElementById('username').value = user;
+            document.getElementById('password').value = pass;
+        }
+
+        // Load policy + remembered username on boot
+        document.addEventListener('DOMContentLoaded', () => {
             checkSession();
+            loadPolicy();
+
+            const savedUser = localStorage.getItem('lab_remembered_username');
+            if (savedUser) {
+                document.getElementById('username').value = savedUser;
+                document.getElementById('remember-me').checked = true;
+            }
         });
 
         async function checkSession() {
             try {
-                const response = await fetch('/api/auth/check-session');
-                const data = await response.json();
+                const res = await fetch('/api/auth/current_user');
+                if (res.ok) window.location.href = '/';
+            } catch {}
+        }
 
-                if (data.authenticated) {
-                    // Redirect to main app if already logged in
-                    window.location.href = '/';
+        async function loadPolicy() {
+            try {
+                const res = await fetch('/api/auth/policy');
+                if (!res.ok) return;
+                activePolicy = { ...activePolicy, ...(await res.json()) };
+
+                if (activePolicy.login_notice) {
+                    const noticeEl = document.getElementById('policy-notice');
+                    noticeEl.textContent = activePolicy.login_notice;
+                    noticeEl.style.display = 'block';
                 }
-            } catch (error) {
-                console.log('Session check failed:', error);
+
+                if (activePolicy.show_demo_accounts) {
+                    document.getElementById('demo-box').style.display = 'block';
+                }
+
+                const parts = [`Min ${activePolicy.pw_min_length} chars`];
+                if (activePolicy.pw_require_letter_number) parts.push('letters + numbers');
+                if (activePolicy.pw_require_mixed_case) parts.push('upper & lower case');
+                if (activePolicy.pw_require_symbol) parts.push('symbol');
+                parts.push(`lockout after ${activePolicy.lockout_max_attempts} fails (${activePolicy.lockout_duration_minutes}m)`);
+                document.getElementById('policy-footer').textContent = 'Policy: ' + parts.join(' · ');
+            } catch (e) {
+                console.warn('Could not load login policy:', e);
             }
         }
 
-        // Handle login form submission
-        document.getElementById('login-form').addEventListener('submit', async function(e) {
+        function startLockoutCountdown(seconds) {
+            if (lockoutTimer) clearInterval(lockoutTimer);
+            const loginBtn = document.getElementById('login-btn');
+            const btnText = document.getElementById('login-btn-text');
+            let remaining = Math.max(1, Math.ceil(seconds));
+
+            const tick = () => {
+                if (remaining <= 0) {
+                    clearInterval(lockoutTimer);
+                    lockoutTimer = null;
+                    loginBtn.disabled = false;
+                    btnText.textContent = 'Sign In';
+                    return;
+                }
+                loginBtn.disabled = true;
+                const mins = Math.floor(remaining / 60);
+                const secs = remaining % 60;
+                btnText.textContent = `Locked (${mins}:${String(secs).padStart(2, '0')})`;
+                remaining -= 1;
+            };
+            tick();
+            lockoutTimer = setInterval(tick, 1000);
+        }
+
+        // Login submission
+        document.getElementById('login-form').addEventListener('submit', async (e) => {
             e.preventDefault();
+            if (lockoutTimer) return;
 
             const loadingSpinner = document.getElementById('login-loading');
             const loginBtn = document.getElementById('login-btn');
-            const username = document.getElementById('username').value;
-            const password = document.getElementById('password').value;
+            const username = document.getElementById('username').value.trim();
+            const password = pwInput.value;
 
-            // Show loading state
+            if (document.getElementById('remember-me').checked) {
+                localStorage.setItem('lab_remembered_username', username);
+            } else {
+                localStorage.removeItem('lab_remembered_username');
+            }
+
             loadingSpinner.style.display = 'inline-block';
             loginBtn.disabled = true;
 
             try {
                 const response = await fetch('/api/auth/login', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                    },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ username, password })
                 });
-
                 const data = await response.json();
 
                 if (response.ok) {
                     if (data.user && data.user.must_change_password) {
+                        const titleEl = document.getElementById('force-change-title');
+                        const descEl = document.getElementById('force-change-desc');
+                        if (data.user.password_expired) {
+                            titleEl.textContent = 'Password Expired';
+                            descEl.textContent = 'Your password has expired. Please set a new password to continue.';
+                        } else {
+                            titleEl.textContent = 'Set New Password';
+                            descEl.textContent = 'You logged in with a temporary password. Please choose your own password.';
+                        }
+                        renderPasswordRules('');
                         document.getElementById('force-change-modal').style.display = 'flex';
                         return;
                     }
                     showAlert('Login successful! Redirecting...', 'success');
-                    setTimeout(() => { window.location.href = '/'; }, 1000);
+                    setTimeout(() => { window.location.href = '/'; }, 800);
                 } else {
-                    showAlert(data.message || data.error || 'Login failed', 'error');
+                    showAlert(data.error || data.message || 'Login failed', 'error');
+                    if (response.status === 429 && data.locked_seconds) {
+                        startLockoutCountdown(data.locked_seconds);
+                    }
                 }
-            } catch (error) {
+            } catch {
                 showAlert('Network error. Please try again.', 'error');
-                console.error('Login error:', error);
             } finally {
                 loadingSpinner.style.display = 'none';
-                loginBtn.disabled = false;
+                if (!lockoutTimer) loginBtn.disabled = false;
             }
         });
 
         function showAlert(message, type) {
             const alertContainer = document.getElementById('alert-container');
-            const alertDiv = document.createElement('div');
-            alertDiv.className = `alert alert-${type}`;
-            alertDiv.textContent = message;
-
-            alertContainer.innerHTML = '';
-            alertContainer.appendChild(alertDiv);
-
-            // Auto-remove alert after 5 seconds
-            setTimeout(() => {
-                alertDiv.remove();
-            }, 5000);
+            alertContainer.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
         }
 
-        // Handle Enter key in form fields
-        document.getElementById('username').addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                document.getElementById('password').focus();
+        // --- Live Password Rules Checklist (Forced / Expired Change Modal) ---
+        const forceNewPw = document.getElementById('force-new-pw');
+        const forceConfirmPw = document.getElementById('force-confirm-pw');
+        const forceChangeBtn = document.getElementById('force-change-btn');
+
+        function renderPasswordRules(pw) {
+            const rules = [
+                { label: `At least ${activePolicy.pw_min_length} characters`, ok: pw.length >= activePolicy.pw_min_length },
+            ];
+            if (activePolicy.pw_require_letter_number) {
+                rules.push({ label: 'Contains letters and numbers', ok: /[A-Za-z]/.test(pw) && /\d/.test(pw) });
+            }
+            if (activePolicy.pw_require_mixed_case) {
+                rules.push({ label: 'Contains uppercase and lowercase letters', ok: /[A-Z]/.test(pw) && /[a-z]/.test(pw) });
+            }
+            if (activePolicy.pw_require_symbol) {
+                rules.push({ label: 'Contains at least one symbol', ok: /[^A-Za-z0-9]/.test(pw) });
+            }
+            rules.push({ label: 'Passwords match', ok: pw.length > 0 && pw === forceConfirmPw.value });
+
+            document.getElementById('pw-rules-checklist').innerHTML = rules
+                .map((r) => `<li class="${r.ok ? 'pass' : ''}">${r.ok ? '✓' : '○'} ${r.label}</li>`)
+                .join('');
+
+            forceChangeBtn.disabled = !rules.every((r) => r.ok);
+        }
+
+        forceNewPw.addEventListener('input', () => renderPasswordRules(forceNewPw.value));
+        forceConfirmPw.addEventListener('input', () => renderPasswordRules(forceNewPw.value));
+
+        forceChangeBtn.addEventListener('click', async () => {
+            const pw = forceNewPw.value;
+            const alertBox = document.getElementById('force-change-alert');
+            forceChangeBtn.disabled = true;
+            try {
+                const res = await fetch('/api/auth/change-password', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ new_password: pw })
+                });
+                const data = await res.json();
+                if (res.ok) {
+                    window.location.href = '/';
+                } else {
+                    alertBox.innerHTML = `<div class="alert alert-error">${data.error || 'Failed to update password.'}</div>`;
+                    forceChangeBtn.disabled = false;
+                }
+            } catch {
+                alertBox.innerHTML = '<div class="alert alert-error">Network error. Please try again.</div>';
+                forceChangeBtn.disabled = false;
             }
         });
 
-        document.getElementById('password').addEventListener('keypress', function(e) {
-            if (e.key === 'Enter') {
-                document.getElementById('login-form').dispatchEvent(new Event('submit'));
-            }
-        });
-
-        // Forgot Password modal
+        // --- Forgot Password Modal ---
         document.getElementById('forgot-password-link').addEventListener('click', (e) => {
             e.preventDefault();
             document.getElementById('forgot-username').value = document.getElementById('username').value;
@@ -423,32 +639,6 @@
                 showAlert('Network error. Please try again.', 'error');
             } finally {
                 btn.disabled = false;
-            }
-        });
-
-        // Forced password change after temp password login
-        document.getElementById('force-change-btn').addEventListener('click', async () => {
-            const pw = document.getElementById('force-new-pw').value;
-            const confirmPw = document.getElementById('force-confirm-pw').value;
-            const alertBox = document.getElementById('force-change-alert');
-            if (pw.length < 6) {
-                alertBox.innerHTML = '<div class="alert alert-error">Password must be at least 6 characters.</div>';
-                return;
-            }
-            if (pw !== confirmPw) {
-                alertBox.innerHTML = '<div class="alert alert-error">Passwords do not match.</div>';
-                return;
-            }
-            const res = await fetch('/api/auth/change-password', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ new_password: pw })
-            });
-            if (res.ok) {
-                window.location.href = '/';
-            } else {
-                const data = await res.json();
-                alertBox.innerHTML = `<div class="alert alert-error">${data.error || 'Failed to update password.'}</div>`;
             }
         });
     </script>

@@ -1,40 +1,64 @@
 import os
 import smtplib
 from email.message import EmailMessage
+from flask import has_app_context
+
+
+def _get_smtp_config():
+    """Read SMTP settings from LabConfig first, falling back to environment variables."""
+    cfg = {
+        'host': os.environ.get('SMTP_HOST', '').strip(),
+        'port': int(os.environ.get('SMTP_PORT', 587) or 587),
+        'user': (os.environ.get('SMTP_USER') or os.environ.get('SMTP_USERNAME') or '').strip(),
+        'password': os.environ.get('SMTP_PASSWORD', '').replace(' ', '').strip(),
+        'from_addr': os.environ.get('SMTP_FROM', '').strip(),
+        'use_ssl': os.environ.get('SMTP_SSL', '0') in ('1', 'true', 'True'),
+    }
+
+    if has_app_context():
+        try:
+            from src.models.lab_config import LabConfig
+            db_cfg = LabConfig.get_config()
+            if db_cfg and db_cfg.smtp_host:
+                cfg['host'] = db_cfg.smtp_host.strip()
+                cfg['port'] = int(db_cfg.smtp_port or 587)
+                cfg['user'] = (db_cfg.smtp_user or '').strip()
+                cfg['password'] = (db_cfg.smtp_password or '').replace(' ', '').strip()
+                cfg['from_addr'] = (db_cfg.smtp_from or cfg['user']).strip()
+                cfg['use_ssl'] = bool(db_cfg.smtp_ssl)
+        except Exception:
+            pass
+
+    if not cfg['from_addr']:
+        cfg['from_addr'] = cfg['user']
+    return cfg
 
 
 def is_email_configured():
-    return bool(os.environ.get('SMTP_HOST') and os.environ.get('SMTP_USERNAME') and os.environ.get('SMTP_PASSWORD'))
+    cfg = _get_smtp_config()
+    return bool(cfg['host'] and cfg['user'] and cfg['password'])
 
 
 def send_email(to_address, subject, body):
-    """Sends one plain-text email via SMTP, configured entirely through environment
-    variables (SMTP_HOST, SMTP_PORT, SMTP_USERNAME, SMTP_PASSWORD, SMTP_FROM) instead of a
-    specific provider's SDK — works with whatever free account the lab already has (Gmail
-    with an App Password, Outlook/Office365, Zoho, a transactional provider's SMTP relay,
-    etc.) without adding a dependency or locking in a vendor. Port 465 uses implicit SSL;
-    anything else uses STARTTLS (587 is the common default) — inferred from the port the same
-    way most mail clients do, so the caller doesn't need to know which mode their provider
-    wants. Raises on failure; callers decide how to report it (see send_hr_email() in
-    main.py, which does one call per recipient and collects successes/failures)."""
-    host = os.environ.get('SMTP_HOST')
-    port = int(os.environ.get('SMTP_PORT', 587))
-    username = os.environ.get('SMTP_USERNAME')
-    password = os.environ.get('SMTP_PASSWORD')
-    sender = os.environ.get('SMTP_FROM') or username
+    cfg = _get_smtp_config()
+    missing = [k for k in ('host', 'user', 'password') if not cfg[k]]
+    if missing:
+        raise RuntimeError(f"Missing SMTP field(s): {', '.join(missing)}")
 
     msg = EmailMessage()
     msg['Subject'] = subject
-    msg['From'] = sender
+    msg['From'] = cfg['from_addr']
     msg['To'] = to_address
     msg.set_content(body)
 
-    if port == 465:
-        with smtplib.SMTP_SSL(host, port, timeout=15) as server:
-            server.login(username, password)
+    if cfg['port'] == 465 or (cfg['use_ssl'] and cfg['port'] != 587):
+        with smtplib.SMTP_SSL(cfg['host'], cfg['port'], timeout=15) as server:
+            server.login(cfg['user'], cfg['password'])
             server.send_message(msg)
     else:
-        with smtplib.SMTP(host, port, timeout=15) as server:
+        with smtplib.SMTP(cfg['host'], cfg['port'], timeout=15) as server:
+            server.ehlo()
             server.starttls()
-            server.login(username, password)
+            server.ehlo()
+            server.login(cfg['user'], cfg['password'])
             server.send_message(msg)

@@ -1,12 +1,13 @@
+import re
 import os
 import json
 import time
 from functools import wraps
 from flask import Blueprint, request, jsonify, session, current_app
 from werkzeug.security import check_password_hash
-from src.models.user import User, Employee, db, PasswordResetRequest, AdminNotification
+from src.models.user import User, Employee, db, PasswordResetRequest, AdminNotification, Role
 from src.models.junctions import UserPermission, sync_user_permissions, DEFAULT_PERMISSIONS
-from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
+from src.models.lab_config import LabConfig
 from src.utils.audit import log_activity
 import secrets
 from datetime import datetime, timedelta
@@ -52,6 +53,19 @@ def admin_required(f):
     return decorated_function
 
 
+def validate_password_against_policy(password, config=None):
+    config = config or LabConfig.get_config()
+    min_len = config.pw_min_length or 6
+    if len(password) < min_len:
+        return f'Password must be at least {min_len} characters.'
+    if config.pw_require_letter_number and not (re.search(r'[A-Za-z]', password) and re.search(r'\d', password)):
+        return 'Password must contain both letters and numbers.'
+    if config.pw_require_mixed_case and not (re.search(r'[A-Z]', password) and re.search(r'[a-z]', password)):
+        return 'Password must contain both uppercase and lowercase letters.'
+    if config.pw_require_symbol and not re.search(r'[^A-Za-z0-9]', password):
+        return 'Password must contain at least one symbol.'
+    return None
+
 # --- Login rate-limiting (in-memory, mirrors the existing PRESENCE_STORE pattern in
 # main.py) --- after LOGIN_LOCKOUT_THRESHOLD failed attempts for a username within
 # LOGIN_ATTEMPT_WINDOW_SECONDS, further attempts are rejected for LOGIN_LOCKOUT_SECONDS.
@@ -61,6 +75,7 @@ LOGIN_ATTEMPTS = {}
 LOGIN_LOCKOUT_THRESHOLD = 5
 LOGIN_ATTEMPT_WINDOW_SECONDS = 15 * 60
 LOGIN_LOCKOUT_SECONDS = 5 * 60
+
 
 
 def _lockout_seconds_remaining(username):
@@ -177,13 +192,45 @@ def login():
     # IMPORTANT: Use db.session.query to ensure the bind is respected
     user = db.session.query(User).filter_by(username=username).first()
 
-    if user and user.check_password(password):
-        # Scheduled access lockout — admins are exempt (see is_login_blocked_for_regular_users
-        # docstring); only non-admin accounts are turned away during the configured window.
-        if (user.role or '').lower() != 'admin' and is_login_blocked_for_regular_users(LabConfig.get_config()):
+    if not user:
+        _record_failed_login(username)
+        log_activity('login_failed', resource='auth', status='failed', username=username,
+                     description="Unknown user")
+        return jsonify({"error": "Invalid credentials"}), 401
+
+    if not user.is_active:
+        return jsonify({'error': 'This account is deactivated. Contact an administrator.'}), 403
+
+    role_obj = Role.query.filter_by(name=user.role).first()
+    if role_obj and not role_obj.can_sign_in:
+        return jsonify({'error': f'Sign-in is currently disabled for the "{user.role}" role.'}), 403
+
+    config = LabConfig.get_config()
+    now = datetime.utcnow()
+    if user.locked_until and user.locked_until > now:
+        secs_left = int((user.locked_until - now).total_seconds())
+        return jsonify({
+            'error': f'Account locked. Try again in {secs_left}s.',
+            'locked_seconds': secs_left
+        }), 429
+
+    # Check password
+    if user.check_password(password):
+        # Scheduled access lockout — admins are exempt
+        if (user.role or '').lower() != 'admin' and is_login_blocked_for_regular_users(config):
             log_activity('login_failed', resource='auth', status='failed', username=username,
                          description=f"{user.username} blocked — outside allowed login hours")
-            return jsonify({"message": "System login is disabled for non-admin accounts right now. Try again later."}), 423
+            return jsonify({"error": "System login is disabled for non-admin accounts right now. Try again later."}), 423
+
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+        # Check password expiry
+        expiry_days = config.pw_expiry_days or 0
+        password_expired = False
+        if expiry_days > 0 and user.password_changed_at:
+            if (now - user.password_changed_at).days >= expiry_days:
+                password_expired = True
 
         session['user_id'] = user.id
         session['role'] = user.role
@@ -192,32 +239,51 @@ def login():
         _clear_failed_login(username)
         _mark_online(username)
 
+        if user.recovery_pending:
+            user.recovery_pending = False
+            db.session.add(AdminNotification(
+                message=f"User '{user.username}' successfully logged in after account recovery.",
+                type='success'
+            ))
+
+        db.session.commit()
+
         user_data = user.to_dict()
         user_data['workspace'] = workspace
+        user_data['must_change_password'] = bool(user.must_change_password or password_expired)
+        user_data['password_expired'] = password_expired
         log_activity('login', resource='auth', description=f"{user.username} logged in")
-        if user.recovery_pending:
-                user.recovery_pending = False
-                db.session.add(AdminNotification(
-                    message=f"User '{user.username}' successfully logged in after account recovery.",
-                    type='success'
-                ))
-                db.session.commit()
-        
-        user_data['must_change_password'] = bool(user.must_change_password)
         return jsonify({"message": "Login successful", "user": user_data}), 200
 
+    # Wrong password
     _record_failed_login(username)
     log_activity('login_failed', resource='auth', status='failed', username=username,
-                 description="Wrong password or unknown user")
+                 description="Wrong password")
 
-    
-    if user and user.recovery_pending:
+    if user.recovery_pending:
         db.session.add(AdminNotification(
             message=f"User '{user.username}' FAILED to log in after account recovery.",
             type='danger'
         ))
+
+    user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+    max_attempts = config.lockout_max_attempts or 5
+    remaining = max(0, max_attempts - user.failed_login_attempts)
+    if remaining == 0:
+        lock_mins = config.lockout_duration_minutes or 5
+        user.locked_until = now + timedelta(minutes=lock_mins)
+        user.failed_login_attempts = 0
         db.session.commit()
-    return jsonify({"message": "Invalid credentials"}), 401
+        return jsonify({
+            'error': f'Too many failed attempts. Locked for {lock_mins} minutes.',
+            'locked_seconds': lock_mins * 60
+        }), 429
+
+    db.session.commit()
+    return jsonify({
+        'error': f'Invalid credentials. {remaining} attempt(s) remaining.',
+        'attempts_remaining': remaining
+    }), 401
 
 @user_bp.route('/logout', methods=['POST'])
 def logout():
@@ -360,18 +426,19 @@ def _is_current_user_master():
     return str(session.get('user_id', '')).startswith('master_')
 
 def _is_master_user(user):
-    return (user.role or '').lower() == 'lab_master' or (user.username or '').lower() == 'lab_master'
+    uname = (user.username or '').lower()
+    role = (user.role or '').lower()
+    return uname.endswith('_master') or role.endswith('_master') or uname in ('lab_master', 'clnc_master')
 
 @user_bp.route('/users', methods=['GET'])
 @admin_required
 def get_settings_users():
-    """Fetch all users for the Lab Settings table. Hides master accounts from non-masters."""
-    from flask import current_app
+    """Fetch all users with status, email, employee link, and live presence."""
+    from src.main import PRESENCE_STORE, PRESENCE_TIMEOUT_SECONDS
     db.session.bind = current_app.lab_engine
 
     users = User.query.all()
-    if not _is_current_user_master():
-        users = [u for u in users if not _is_master_user(u)]
+    users = [u for u in User.query.all() if not _is_master_user(u)]
 
     user_ids = [u.id for u in users]
     perms_by_user = {}
@@ -379,47 +446,141 @@ def get_settings_users():
         for p in UserPermission.query.filter(UserPermission.user_id.in_(user_ids)).all():
             perms_by_user.setdefault(p.user_id, []).append(p.permission)
 
-    return jsonify([
-        {'id': u.id, 'username': u.username, 'role': u.role, 'permissions': ','.join(perms_by_user.get(u.id, []))}
-        for u in users
-    ])
+    emps_by_id = {e.id: e for e in Employee.query.all()}
+    emps_by_username = {e.username: e for e in emps_by_id.values() if e.username}
+    now_ts = time.time()
+
+    result = []
+    for u in users:
+        emp = emps_by_id.get(u.employee_id) or emps_by_username.get(u.username)
+        pres = PRESENCE_STORE.get(u.username)
+        is_online = bool(
+            pres and pres.get('status') != 'offline'
+            and (now_ts - pres.get('last_seen', 0)) <= PRESENCE_TIMEOUT_SECONDS
+        )
+        result.append({
+            'id': u.id,
+            'username': u.username,
+            'email': (emp.email if emp and emp.email else u.email) or '',
+            'role': u.role,
+            'is_active': bool(u.is_active),
+            'must_change_password': bool(u.must_change_password),
+            'is_online': is_online,
+            'employee_id': emp.id if emp else u.employee_id,
+            'employee_name': emp.name if emp else None,
+            'permissions': ','.join(perms_by_user.get(u.id, [])),
+        })
+    return jsonify(result)
+
 
 @user_bp.route('/users', methods=['POST'])
 @admin_required
 def add_settings_user():
-    """Create a new user from the Settings tab."""
-    from flask import current_app
-    data = request.get_json()
-    
-    raw_username = data.get('username', '').lower()
-    
-    # 1. ENFORCE THE PREFIX! (So they can actually log in)
-    if not raw_username.startswith('lab_'):
-        final_username = f"lab_{raw_username}"
-    else:
-        final_username = raw_username
-        
+    """Create a user linked to an optional HR employee, with a one-time temp password."""
+    data = request.get_json() or {}
+    raw_username = (data.get('username') or '').strip().lower()
+    if not raw_username:
+        return jsonify({'error': 'Username is required'}), 400
+
+    final_username = raw_username if raw_username.startswith('lab_') else f"lab_{raw_username}"
     db.session.bind = current_app.lab_engine
-    
-    # 2. Check if user already exists
+
     if User.query.filter_by(username=final_username).first():
-        return jsonify({'error': f"Username {final_username} already exists"}), 400
-        
-    # 3. Create user securely
+        return jsonify({'error': f"Username '{final_username}' already exists"}), 400
+
+    role_name = (data.get('role') or 'user').strip()
+    role_obj = Role.query.filter_by(name=role_name).first()
+    initial_perms = role_obj.default_permissions if role_obj else DEFAULT_PERMISSIONS
+
+    temp_pw = (data.get('password') or '').strip() or secrets.token_urlsafe(8)
+    recovery_email = (data.get('email') or '').strip()
+    employee_id = data.get('employee_id')
+
     new_user = User(
         username=final_username,
-        email=f"{final_username}@medicio-lab.com", 
-        role=data.get('role', 'Secretary')
+        email=recovery_email or f"{final_username}@medicio-lab.com",
+        role=role_name,
+        employee_id=int(employee_id) if employee_id else None,
+        is_active=True,
+        must_change_password=True,
     )
-    new_user.set_password(data.get('password'))
-
+    new_user.set_password(temp_pw)
     db.session.add(new_user)
     db.session.commit()
 
-    sync_user_permissions(new_user, DEFAULT_PERMISSIONS)
+    # Link back to HR employee if selected
+    if employee_id:
+        emp = db.session.get(Employee, int(employee_id))
+        if emp:
+            emp.username = final_username
+            if recovery_email and not emp.email:
+                emp.email = recovery_email
+
+    sync_user_permissions(new_user, initial_perms)
     db.session.commit()
 
-    return jsonify({'success': True, 'message': f'User {final_username} added successfully'})
+    email_sent = False
+    if recovery_email and is_email_configured():
+        try:
+            send_email(
+                recovery_email,
+                "Your Lab Account Credentials",
+                f"Hello,\n\nYour account has been created.\nUsername: {final_username}\nTemporary Password: {temp_pw}\n\nYou will be asked to set a new password on first login."
+            )
+            email_sent = True
+        except Exception as e:
+            print(f"Failed to email temp password to {recovery_email}: {e}")
+
+    return jsonify({
+        'success': True,
+        'username': final_username,
+        'temp_password': temp_pw,
+        'email_sent': email_sent,
+        'message': f'User {final_username} created.',
+    }), 201
+
+@user_bp.route('/users/<int:user_id>', methods=['PUT'])
+@admin_required
+def update_settings_user(user_id):
+    """Update a user's role, recovery email, active state, or issue a new temp password."""
+    db.session.bind = current_app.lab_engine
+    user = db.session.get(User, user_id)
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+    if not _is_current_user_master() and _is_master_user(user):
+        return jsonify({'error': 'Forbidden'}), 403
+
+    data = request.get_json() or {}
+    if 'role' in data and data['role']:
+        user.role = data['role'].strip()
+        if data.get('apply_role_permissions'):
+            role_obj = Role.query.filter_by(name=user.role).first()
+            if role_obj:
+                sync_user_permissions(user, role_obj.default_permissions)
+
+    if 'email' in data:
+        new_email = (data['email'] or '').strip()
+        if new_email:
+            user.email = new_email
+            if user.employee_id:
+                emp = db.session.get(Employee, user.employee_id)
+                if emp:
+                    emp.email = new_email
+
+    if 'is_active' in data and not _is_master_user(user):
+        user.is_active = bool(data['is_active'])
+
+    issued_temp_pw = None
+    if data.get('issue_temp_password'):
+        issued_temp_pw = secrets.token_urlsafe(8)
+        user.set_password(issued_temp_pw)
+        user.must_change_password = True
+        user.failed_login_attempts = 0
+        user.locked_until = None
+
+    db.session.commit()
+    return jsonify({'success': True, 'temp_password': issued_temp_pw})
+
 
 @user_bp.route('/users/<int:user_id>', methods=['DELETE'])
 @admin_required
@@ -549,6 +710,9 @@ def complete_password_reset():
         return jsonify({'error': 'Reset link is invalid or expired'}), 400
 
     user = User.query.get(req.user_id)
+    pw_error = validate_password_against_policy(new_password)
+    if pw_error:
+        return jsonify({'error': pw_error}), 400
     user.set_password(new_password)
     user.must_change_password = False
     user.recovery_pending = True  # Next login will notify admin/master
@@ -565,8 +729,10 @@ def complete_password_reset():
 def force_change_password():
     data = request.get_json() or {}
     new_password = data.get('new_password') or ''
-    if len(new_password) < 6:
-        return jsonify({'error': 'Password must be at least 6 characters'}), 400
+
+    pw_error = validate_password_against_policy(new_password)
+    if pw_error:
+        return jsonify({'error': pw_error}), 400
 
     user = User.query.get(session['user_id'])
     if not user:
@@ -596,3 +762,117 @@ def mark_admin_notifications_read():
     AdminNotification.query.filter_by(is_read=False).update({'is_read': True})
     db.session.commit()
     return jsonify({'success': True})
+
+
+# --- ROLES CRUD ---
+@user_bp.route('/roles', methods=['GET'])
+@admin_required
+def list_roles():
+    roles = Role.query.order_by(Role.is_builtin.desc(), Role.name.asc()).all()
+    counts = dict(db.session.query(User.role, db.func.count(User.id)).group_by(User.role).all())
+    return jsonify([r.to_dict(user_count=counts.get(r.name, 0)) for r in roles])
+
+
+@user_bp.route('/roles', methods=['POST'])
+@admin_required
+def create_role():
+    data = request.get_json() or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'Role name is required.'}), 400
+    if Role.query.filter(db.func.lower(Role.name) == name.lower()).first():
+        return jsonify({'error': 'A role with this name already exists.'}), 409
+
+    role = Role(
+        name=name,
+        color=(data.get('color') or '#5cbdb9').strip(),
+        default_permissions=(data.get('default_permissions') or '').strip(),
+        can_sign_in=bool(data.get('can_sign_in', True)),
+        is_builtin=False,
+    )
+    db.session.add(role)
+    db.session.commit()
+    return jsonify({'success': True, 'role': role.to_dict(user_count=0)}), 201
+
+
+@user_bp.route('/roles/<int:role_id>', methods=['PUT'])
+@admin_required
+def update_role(role_id):
+    role = db.session.get(Role, role_id)
+    if not role:
+        return jsonify({'error': 'Role not found.'}), 404
+    data = request.get_json() or {}
+
+    if not role.is_builtin and data.get('name'):
+        new_name = data['name'].strip()
+        if new_name != role.name:
+            if Role.query.filter(db.func.lower(Role.name) == new_name.lower(), Role.id != role.id).first():
+                return jsonify({'error': 'Role name already taken.'}), 409
+            User.query.filter_by(role=role.name).update({'role': new_name})
+            role.name = new_name
+
+    if 'color' in data:
+        role.color = data['color']
+    if 'can_sign_in' in data:
+        role.can_sign_in = bool(data['can_sign_in'])
+    if 'default_permissions' in data:
+        role.default_permissions = data['default_permissions']
+        # Re-apply updated role permissions to everyone with this role
+        if data.get('reapply_to_users', True):
+            for u in User.query.filter_by(role=role.name).all():
+                sync_user_permissions(u, role.default_permissions)
+
+    db.session.commit()
+    return jsonify({'success': True, 'role': role.to_dict(user_count=User.query.filter_by(role=role.name).count())})
+
+
+@user_bp.route('/roles/<int:role_id>', methods=['DELETE'])
+@admin_required
+def delete_role(role_id):
+    role = db.session.get(Role, role_id)
+    if not role:
+        return jsonify({'error': 'Role not found.'}), 404
+    if role.is_builtin:
+        return jsonify({'error': 'Built-in roles cannot be deleted.'}), 403
+
+    data = request.get_json(silent=True) or {}
+    reassign_to = (data.get('reassign_to') or 'user').strip()
+    target_role = Role.query.filter_by(name=reassign_to).first()
+    if not target_role or target_role.id == role.id:
+        return jsonify({'error': 'Please choose a valid target role for existing users.'}), 400
+
+    for u in User.query.filter_by(role=role.name).all():
+        u.role = target_role.name
+        sync_user_permissions(u, target_role.default_permissions)
+
+    db.session.delete(role)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+# --- SECURITY POLICY ---
+@user_bp.route('/policy', methods=['GET'])
+def get_security_policy():
+    db.session.bind = current_app.lab_engine
+    return jsonify(LabConfig.get_config().to_public_policy_dict())
+
+
+@user_bp.route('/policy', methods=['PUT'])
+@admin_required
+def update_security_policy():
+    data = request.get_json() or {}
+    config = LabConfig.get_config()
+
+    for int_field in ('pw_min_length', 'pw_expiry_days', 'lockout_max_attempts', 'lockout_duration_minutes', 'idle_logout_timeout'):
+        if int_field in data:
+            setattr(config, int_field, max(0, int(data[int_field] or 0)))
+    for bool_field in ('pw_require_letter_number', 'pw_require_mixed_case', 'pw_require_symbol', 'show_demo_accounts'):
+        if bool_field in data:
+            setattr(config, bool_field, bool(data[bool_field]))
+    if 'login_notice' in data:
+        config.login_notice = (data['login_notice'] or '').strip()
+    if 'standard_work_hours_per_day' in data:
+        config.standard_work_hours_per_day = float(data['standard_work_hours_per_day'] or 8.0)
+
+    db.session.commit()
+    return jsonify({'success': True, 'policy': config.to_public_policy_dict()})

@@ -8,6 +8,7 @@ from datetime import datetime, date, timedelta
 import time
 import secrets
 from dotenv import load_dotenv
+from src.models.user import Role
 
 # Loads .env into os.environ before anything reads config from it (SMTP_* for HR email —
 # see src/utils/email_sender.py). A no-op if there's no .env file; never overrides a
@@ -428,6 +429,59 @@ with app.app_context():
             except Exception:
                 db.session.rollback()
 
+        # SMTP Email settings (Settings -> Email)
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE lab_config ADD COLUMN smtp_provider VARCHAR(30) DEFAULT 'gmail'",
+            "ALTER TABLE lab_config ADD COLUMN smtp_host VARCHAR(200)",
+            "ALTER TABLE lab_config ADD COLUMN smtp_port INTEGER DEFAULT 587",
+            "ALTER TABLE lab_config ADD COLUMN smtp_user VARCHAR(200)",
+            "ALTER TABLE lab_config ADD COLUMN smtp_password VARCHAR(300)",
+            "ALTER TABLE lab_config ADD COLUMN smtp_from VARCHAR(200)",
+            "ALTER TABLE lab_config ADD COLUMN smtp_ssl BOOLEAN DEFAULT 0",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE users ADD COLUMN password_changed_at DATETIME",
+            "ALTER TABLE users ADD COLUMN employee_id INTEGER REFERENCES employees(id) ON DELETE SET NULL",
+            "ALTER TABLE users ADD COLUMN failed_login_attempts INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN locked_until DATETIME",
+            "ALTER TABLE lab_config ADD COLUMN pw_min_length INTEGER DEFAULT 6",
+            "ALTER TABLE lab_config ADD COLUMN pw_require_letter_number BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_config ADD COLUMN pw_require_mixed_case BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_config ADD COLUMN pw_require_symbol BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_config ADD COLUMN pw_expiry_days INTEGER DEFAULT 0",
+            "ALTER TABLE lab_config ADD COLUMN lockout_max_attempts INTEGER DEFAULT 5",
+            "ALTER TABLE lab_config ADD COLUMN lockout_duration_minutes INTEGER DEFAULT 5",
+            "ALTER TABLE lab_config ADD COLUMN login_notice TEXT DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN show_demo_accounts BOOLEAN DEFAULT 0",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
+        db.Model.metadata.create_all(bind=engine, tables=[Role.__table__])
+
+        # Seed built-in roles if not present
+        builtin_roles = [
+            ('admin', '#e8c07a', 'dashboard,clients,add-client,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results', True),
+            ('user', '#5cbdb9', DEFAULT_PERMISSIONS, True),
+        ]
+        for r_name, r_color, r_perms, r_builtin in builtin_roles:
+            if not Role.query.filter_by(name=r_name).first():
+                db.session.add(Role(
+                    name=r_name, color=r_color,
+                    default_permissions=r_perms, can_sign_in=True, is_builtin=r_builtin
+                ))
+        db.session.commit()
         # Requests to these /api/* paths are allowed without a logged-in session — login itself,
         # logout (a no-op if there's no session to clear anyway), and the feature-flag endpoint the
         # frontend needs before it knows whether anyone is logged in.
@@ -446,7 +500,7 @@ with app.app_context():
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
         ])
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
-    '/api/auth/reset-password',}
+    '/api/auth/reset-password','/api/auth/policy',}
 
 
 def require_permission(permission_name):
@@ -545,6 +599,18 @@ def before_request_interceptor():
                 session.clear()
                 return jsonify({'error': 'System access is currently restricted for non-admin accounts.'}), 401
 
+    # 4. ROLE SIGN-IN SUSPENSION & ACCOUNT DEACTIVATION (master_* always exempt)
+    if request.path.startswith('/api/') and request.path not in PUBLIC_API_PATHS:
+        user_id = str(session.get('user_id', ''))
+        if 'user_id' in session and not user_id.startswith('master_'):
+            u = db.session.get(User, session['user_id'])
+            if not u or not u.is_active:
+                session.clear()
+                return jsonify({'error': 'Your account has been deactivated.'}), 401
+            role_obj = Role.query.filter_by(name=u.role).first()
+            if role_obj and not role_obj.can_sign_in:
+                session.clear()
+                return jsonify({'error': f'Sign-in is currently disabled for the "{u.role}" role.'}), 401
 
 @app.after_request
 def after_request_activity_logger(response):
@@ -712,9 +778,40 @@ def save_lab_settings():
         config.idle_logout_timeout = int(data['idle_logout_timeout'])
     if 'theme' in data:
         config.theme = data['theme']
+
+    # --- SMTP EMAIL SETTINGS ---
+    for field in ('smtp_provider', 'smtp_host', 'smtp_user', 'smtp_from'):
+        if field in data:
+            setattr(config, field, (data[field] or '').strip())
+    if 'smtp_port' in data and str(data['smtp_port']).strip():
+        config.smtp_port = int(data['smtp_port'])
+    if 'smtp_ssl' in data:
+        config.smtp_ssl = bool(data['smtp_ssl'])
+    # Only overwrite password if a new non-empty value is sent
+    if data.get('smtp_password'):
+        config.smtp_password = data['smtp_password']
     db.session.commit()
     return jsonify({'success': True})
 
+
+@app.route('/api/lab/settings/test-email', methods=['POST'])
+@require_permission('settings')
+def send_test_email():
+    data = request.json or {}
+    to_email = (data.get('to_email') or '').strip()
+    if not to_email:
+        return jsonify({'error': 'Please enter a recipient email address.'}), 400
+    if not is_email_configured():
+        return jsonify({'error': 'SMTP is not configured yet. Save your SMTP settings first.'}), 400
+    try:
+        send_email(
+            to_email,
+            'Test Email — Laboratory Management System',
+            'Your SMTP email configuration is working properly.'
+        )
+        return jsonify({'success': True, 'message': f'Test email sent to {to_email}!'})
+    except Exception as e:
+        return jsonify({'error': f'Failed to send test email: {str(e)}'}), 500
 # Split out from save_lab_settings() above: that route is admin-only (lab branding, security
 # policy, contact info), but light/dark theme is a personal preference every logged-in user
 # toggles from the topbar, not an admin setting — it shouldn't require admin privileges.
@@ -789,7 +886,9 @@ def _is_current_user_master():
     return str(session.get('user_id', '')).startswith('master_')
 
 def _is_master_user(user):
-    return (user.role or '').lower() == 'lab_master' or (user.username or '').lower() == 'lab_master'
+    uname = (user.username or '').lower()
+    role = (user.role or '').lower()
+    return uname.endswith('_master') or role.endswith('_master') or uname in ('lab_master', 'clnc_master')
 
 # @app.route('/api/users', methods=['GET'])
 # @admin_required
@@ -807,8 +906,7 @@ def _is_master_user(user):
 @admin_required
 def get_users():
     users = User.query.all()
-    if not _is_current_user_master():
-        users = [u for u in users if not _is_master_user(u)]
+    users = [u for u in User.query.all() if not _is_master_user(u)]
 
     return jsonify([{
         'id': u.id,

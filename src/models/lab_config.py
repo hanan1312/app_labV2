@@ -54,7 +54,7 @@ class LabConfig(db.Model):
     # New: non-admins can't log back in between force_logout_time and this time (wraps past
     # midnight if resume < logout, e.g. 22:00 -> 06:00). Admins/masters are never affected by
     # either of these — they can always log in and are never force-logged-out.
-    login_resume_time = db.Column(db.String(10))
+    
 
     # Feature toggles
     active_features = db.Column(db.Text, default=json.dumps([
@@ -75,6 +75,24 @@ class LabConfig(db.Model):
     # as a whole list, not addressed by individual id, unlike the Holiday table.
     weekly_days_off = db.Column(db.Text, default='[4]')  # [4] = Friday only
     standard_work_hours_per_day = db.Column(db.Float, default=8.0)
+    login_resume_time = db.Column(db.String(10))
+    smtp_provider = db.Column(db.String(30), default='gmail')  # gmail | outlook | other
+    smtp_host = db.Column(db.String(200))
+    smtp_port = db.Column(db.Integer, default=587)
+    smtp_user = db.Column(db.String(200))
+    smtp_password = db.Column(db.String(300))
+    smtp_from = db.Column(db.String(200))
+    smtp_ssl = db.Column(db.Boolean, default=False)
+    # Security & Sign-in Policy (Security -> Policy)
+    pw_min_length = db.Column(db.Integer, default=6)
+    pw_require_letter_number = db.Column(db.Boolean, default=False)
+    pw_require_mixed_case = db.Column(db.Boolean, default=False)
+    pw_require_symbol = db.Column(db.Boolean, default=False)
+    pw_expiry_days = db.Column(db.Integer, default=0)  # 0 = never expires
+    lockout_max_attempts = db.Column(db.Integer, default=5)
+    lockout_duration_minutes = db.Column(db.Integer, default=5)
+    login_notice = db.Column(db.Text, default='')
+    show_demo_accounts = db.Column(db.Boolean, default=False)
 
     @staticmethod
     def get_config():
@@ -131,6 +149,13 @@ class LabConfig(db.Model):
             'login_resume_time': self.login_resume_time,
             'weekly_days_off': days_off,
             'standard_work_hours_per_day': self.standard_work_hours_per_day,
+            'smtp_provider': self.smtp_provider or 'gmail',
+            'smtp_host': self.smtp_host or '',
+            'smtp_port': self.smtp_port or 587,
+            'smtp_user': self.smtp_user or '',
+            'smtp_password_set': bool(self.smtp_password),
+            'smtp_from': self.smtp_from or '',
+            'smtp_ssl': bool(self.smtp_ssl),
         }
 
 
@@ -149,3 +174,19 @@ def is_login_blocked_for_regular_users(config):
     if force_time <= resume_time:
         return force_time <= now_str < resume_time
     return now_str >= force_time or now_str < resume_time
+
+
+def to_public_policy_dict(self):
+        return {
+            'pw_min_length': self.pw_min_length or 6,
+            'pw_require_letter_number': bool(self.pw_require_letter_number),
+            'pw_require_mixed_case': bool(self.pw_require_mixed_case),
+            'pw_require_symbol': bool(self.pw_require_symbol),
+            'pw_expiry_days': self.pw_expiry_days or 0,
+            'lockout_max_attempts': self.lockout_max_attempts or 5,
+            'lockout_duration_minutes': self.lockout_duration_minutes or 5,
+            'login_notice': self.login_notice or '',
+            'show_demo_accounts': bool(self.show_demo_accounts),
+            'idle_logout_timeout': self.idle_logout_timeout or 0,
+            'standard_work_hours_per_day': self.standard_work_hours_per_day or 8.0,
+        }

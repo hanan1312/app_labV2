@@ -29,6 +29,13 @@ interface LabSettings {
   social_instagram: string;
   social_twitter: string;
   report_footer_note: string;
+  smtp_provider: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_user: string;
+  smtp_password_set: boolean;
+  smtp_from: string;
+  smtp_ssl: boolean;
 }
 
 const EMPTY_SETTINGS: LabSettings = {
@@ -58,6 +65,19 @@ const EMPTY_SETTINGS: LabSettings = {
   social_instagram: '',
   social_twitter: '',
   report_footer_note: '',
+  smtp_provider: 'gmail',
+  smtp_host: 'smtp.gmail.com',
+  smtp_port: 587,
+  smtp_user: '',
+  smtp_password_set: false,
+  smtp_from: '',
+  smtp_ssl: false,
+};
+
+const SMTP_PRESETS: Record<string, { host: string; port: number; ssl: boolean; note: string }> = {
+  gmail: { host: 'smtp.gmail.com', port: 587, ssl: false, note: 'Requires a Gmail App Password (2FA enabled).' },
+  outlook: { host: 'smtp.office365.com', port: 587, ssl: false, note: 'Requires an Outlook/Microsoft App Password.' },
+  other: { host: '', port: 587, ssl: false, note: 'Enter your custom SMTP server details.' },
 };
 
 function fileToDataUrl(file: File): Promise<string> {
@@ -68,6 +88,8 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 }
+
+
 
 const textInputStyle = {
   width: '100%',
@@ -117,6 +139,9 @@ export default function SettingsTab() {
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [coverFilename, setCoverFilename] = useState('');
+  const [smtpPassword, setSmtpPassword] = useState('');
+  const [testEmailTo, setTestEmailTo] = useState('');
+  const [sendingTest, setSendingTest] = useState(false);
 
   useEffect(() => {
     apiFetch('/api/lab/settings')
@@ -146,15 +171,30 @@ export default function SettingsTab() {
     e.preventDefault();
     setSaving(true);
     try {
-      const res = await apiFetch('/api/lab/settings', { method: 'POST', body: JSON.stringify(settings) });
+      const payload = {
+        ...settings,
+        ...(smtpPassword ? { smtp_password: smtpPassword } : {}),
+      };
+      const res = await apiFetch('/api/lab/settings', { method: 'POST', body: JSON.stringify(payload) });
       if (res.ok) {
+        if (smtpPassword) {
+          setField('smtp_password_set', true);
+          setSmtpPassword('');
+        }
         window.showAlert(t('alerts.settings_saved_server', 'Settings saved to server!'), 'success');
-        // Refreshes sidebar logo/name, page background, and theme app-wide — still vanilla,
-        // cross-cutting beyond this tab (see globals.d.ts).
         await window.applyGlobalSettings();
       } else {
         window.showAlert(t('alerts.settings_save_failed', 'Failed to save settings.'), 'error');
       }
+      // const res = await apiFetch('/api/lab/settings', { method: 'POST', body: JSON.stringify(settings) });
+      // if (res.ok) {
+      //   window.showAlert(t('alerts.settings_saved_server', 'Settings saved to server!'), 'success');
+      //   // Refreshes sidebar logo/name, page background, and theme app-wide — still vanilla,
+      //   // cross-cutting beyond this tab (see globals.d.ts).
+      //   await window.applyGlobalSettings();
+      // } else {
+      //   window.showAlert(t('alerts.settings_save_failed', 'Failed to save settings.'), 'error');
+      // }
     } catch {
       window.showAlert(t('alerts.server_connect_error', 'Error connecting to server.'), 'error');
     } finally {
@@ -164,6 +204,40 @@ export default function SettingsTab() {
 
   if (loadError) {
     return <p style={{ color: 'var(--warn)', padding: 20 }}>Could not connect to database.</p>;
+  }
+
+  function handleProviderChange(provider: string) {
+    setField('smtp_provider', provider);
+    const preset = SMTP_PRESETS[provider];
+    if (preset && provider !== 'other') {
+      setField('smtp_host', preset.host);
+      setField('smtp_port', preset.port);
+      setField('smtp_ssl', preset.ssl);
+    }
+  }
+
+  async function handleSendTestEmail() {
+    if (!testEmailTo.trim()) {
+      window.showAlert('Enter a recipient email address first.', 'warn');
+      return;
+    }
+    setSendingTest(true);
+    try {
+      const res = await apiFetch('/api/lab/settings/test-email', {
+        method: 'POST',
+        body: JSON.stringify({ to_email: testEmailTo.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showAlert(data.error || 'Failed to send test email.', 'error');
+        return;
+      }
+      window.showAlert(data.message || 'Test email sent!', 'success');
+    } catch {
+      window.showAlert(t('alerts.server_connect_error', 'Error connecting to server.'), 'error');
+    } finally {
+      setSendingTest(false);
+    }
   }
 
   return (
@@ -238,6 +312,105 @@ export default function SettingsTab() {
             </div>
           </div>
 
+          <div style={panelStyle}>
+            <h3 style={{ color: 'var(--text)', marginBottom: 6 }}>Email (SMTP)</h3>
+            <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 15 }}>
+              Used for password-reset links and temporary passwords. {SMTP_PRESETS[settings.smtp_provider]?.note}
+            </p>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 15, marginBottom: 15 }}>
+              <div>
+                <label style={fieldLabelStyle}>Provider</label>
+                <select
+                  style={textInputStyle}
+                  value={settings.smtp_provider}
+                  onChange={(e) => handleProviderChange(e.target.value)}
+                >
+                  <option value="gmail">Gmail</option>
+                  <option value="outlook">Outlook / Office 365</option>
+                  <option value="other">Other (Custom SMTP)</option>
+                </select>
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>SMTP Server</label>
+                <input
+                  type="text"
+                  style={textInputStyle}
+                  placeholder="smtp.gmail.com"
+                  value={settings.smtp_host}
+                  onChange={(e) => setField('smtp_host', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>Port</label>
+                <input
+                  type="number"
+                  style={textInputStyle}
+                  value={settings.smtp_port}
+                  onChange={(e) => setField('smtp_port', Number(e.target.value) || 587)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>From Address (optional)</label>
+                <input
+                  type="email"
+                  style={textInputStyle}
+                  placeholder="noreply@yourlab.com"
+                  value={settings.smtp_from}
+                  onChange={(e) => setField('smtp_from', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>SMTP Username</label>
+                <input
+                  type="text"
+                  style={textInputStyle}
+                  placeholder="yourlab@gmail.com"
+                  value={settings.smtp_user}
+                  onChange={(e) => setField('smtp_user', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>SMTP Password / App Password</label>
+                <input
+                  type="password"
+                  style={textInputStyle}
+                  placeholder={settings.smtp_password_set ? '•••••••• (saved — leave blank to keep)' : 'Enter app password'}
+                  value={smtpPassword}
+                  onChange={(e) => setSmtpPassword(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', color: 'var(--text)', marginBottom: 15 }}>
+              <input
+                type="checkbox"
+                checked={settings.smtp_ssl}
+                onChange={(e) => setField('smtp_ssl', e.target.checked)}
+                style={{ width: 16, height: 16, margin: 0, padding: 0 }}
+              />
+              <span>Use SSL (port 465)</span>
+            </label>
+
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', paddingTop: 15, borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+              <input
+                type="email"
+                style={{ ...textInputStyle, maxWidth: 280 }}
+                placeholder="Send test email to..."
+                value={testEmailTo}
+                onChange={(e) => setTestEmailTo(e.target.value)}
+              />
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={handleSendTestEmail}
+                disabled={!canEdit || sendingTest}
+              >
+                {sendingTest ? 'Sending...' : 'Send Test Email'}
+              </button>
+            </div>
+          </div>
+          
           <div style={panelStyle}>
             <h3 style={{ color: 'var(--text)', marginBottom: 15 }}>{t('settings.lab_identity', 'Lab Identity')}</h3>
             <label style={fieldLabelStyle}>{t('settings.lab_name', 'Lab Name')}</label>
