@@ -369,15 +369,18 @@ function collectFormData() {
 // writing anything to the database, changing the visit's status, or sending any message.
 // Re-invoked automatically after saving a report layout so the preview reflects it
 // immediately (see saveLayout() below).
+let currentPreviewBlobUrl = null;
+
 async function previewReport() {
     const panel = document.getElementById('re-preview-panel');
-    if (!panel) return; // not rendered yet (e.g. called before the form loaded)
+    if (!panel) return;
     panel.innerHTML = '<p class="re-empty" style="padding: 10px 0;">Generating preview…</p>';
 
     try {
+        const payload = collectFormData();
         const response = await apiFetch(`/api/visits/${visitId}/results/preview`, {
             method: 'POST',
-            body: JSON.stringify(collectFormData()),
+            body: JSON.stringify(payload),
         });
         if (!response.ok) {
             const body = await response.json().catch(() => ({}));
@@ -385,17 +388,33 @@ async function previewReport() {
             return;
         }
         const blob = await response.blob();
-        const url = URL.createObjectURL(blob);
+        if (!blob || blob.size === 0) {
+            panel.innerHTML = '<p class="re-empty" style="padding: 10px 0;">Preview PDF is empty. Enter at least one result value and try again.</p>';
+            return;
+        }
+        if (currentPreviewBlobUrl) {
+            URL.revokeObjectURL(currentPreviewBlobUrl);
+        }
+        currentPreviewBlobUrl = URL.createObjectURL(blob);
         panel.innerHTML = `
             <div class="re-preview-bar">
                 <strong style="color: var(--teal);">Preview — not saved yet</strong>
-                <button class="re-btn re-btn-ghost" onclick="document.getElementById('re-preview-panel').innerHTML = ''">✕ Close Preview</button>
+                <button class="re-btn re-btn-ghost" onclick="closePreview()">✕ Close Preview</button>
             </div>
-            <iframe class="re-preview-frame" src="${url}"></iframe>
+            <iframe class="re-preview-frame" src="${currentPreviewBlobUrl}"></iframe>
         `;
     } catch (error) {
         panel.innerHTML = `<p class="re-empty" style="padding: 10px 0;">Error generating preview: ${escapeHtml(error.message)}</p>`;
     }
+}
+
+function closePreview() {
+    if (currentPreviewBlobUrl) {
+        URL.revokeObjectURL(currentPreviewBlobUrl);
+        currentPreviewBlobUrl = null;
+    }
+    const panel = document.getElementById('re-preview-panel');
+    if (panel) panel.innerHTML = '';
 }
 
 async function saveResults() {
@@ -508,6 +527,8 @@ function showSuccess(body, messagingResult) {
         return;
     }
 
+    const cleanReportSrc = `/${String(reportUrl).replace(/^\/+/, '')}`;
+
     content.innerHTML = `
         <div class="re-preview-bar">
             <a class="re-btn re-btn-ghost" href="/">&larr; Back to Dashboard</a>
@@ -516,7 +537,7 @@ function showSuccess(body, messagingResult) {
                 <button class="re-btn re-btn-primary" onclick="printReport()">🖨️ Print</button>
             </div>
         </div>
-        <iframe id="re-pdf-frame" class="re-preview-frame" src="/${reportUrl}"></iframe>
+        <iframe id="re-pdf-frame" class="re-preview-frame" src="${cleanReportSrc}"></iframe>
     `;
 }
 

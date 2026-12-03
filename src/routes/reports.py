@@ -534,19 +534,20 @@ def save_results(visit_id):
 
 @reports_bp.route('/visits/<int:visit_id>/results/preview', methods=['POST'])
 def preview_results(visit_id):
-    """Non-destructive preview of the report a Save right now would produce — same payload
-    shape as POST .../results, but nothing is written to TestResult/VisitTest.comment, the
-    visit's status never changes, and no WhatsApp/SMS message is ever sent. Lets a
-    technician preview (and re-preview after adjusting the report layout) before committing
-    with the real Save."""
-    data = request.json or {}
-    ctx = build_preview_context(visit_id, data.get('results', []), data.get('comments') or {})
-    if not ctx:
-        return jsonify({'error': 'Visit not found'}), 404
-    pdf_bytes, _filename = _render_pdf_from_context(ctx, request.host_url)
-    if not pdf_bytes:
-        return jsonify({'error': 'Could not generate preview'}), 500
-    return Response(pdf_bytes, mimetype='application/pdf')
+    try:
+        data = request.json or {}
+        ctx = build_preview_context(visit_id, data.get('results', []), data.get('comments') or {})
+        if not ctx:
+            return jsonify({'error': 'Visit not found'}), 404
+        if not ctx['report_pages']:
+            return jsonify({'error': 'Enter at least one result value before previewing.'}), 400
+        pdf_bytes, _filename = _render_pdf_from_context(ctx, request.host_url)
+        if not pdf_bytes:
+            return jsonify({'error': 'Could not generate preview'}), 500
+        return Response(pdf_bytes, mimetype='application/pdf')
+    except Exception as e:
+        current_app.logger.exception("Preview generation failed for visit %s", visit_id)
+        return jsonify({'error': str(e)}), 500
 
 
 # --- VIEW RESULTS (read-only per-visit results, for the Dashboard's "click a record" popup) ---
@@ -1341,13 +1342,13 @@ def _render_pdf_from_context(ctx, base_url):
     HEADER_H = ROW1_H + ROW2_H + ROW3_H + ROW4_H
     TOP_MARGIN = MARGIN + HEADER_H + GAP
 
-    # Signature box is a fixed, bounded area (contain-fit, like the cover background) rather
-    # than a fixed-width/unconstrained-height image — an unusually tall/narrow signature
-    # upload used to be able to grow past this area and collide with the report body.
     SIG_Y = 0.5 * inch
     SIG_BOX_W = 1.3 * inch
     SIG_BOX_H = 0.55 * inch
     BOTTOM_MARGIN = SIG_Y + SIG_BOX_H + GAP
+    max_top_margin = PAGE_H - BOTTOM_MARGIN - 120
+    if TOP_MARGIN > max_top_margin:
+        TOP_MARGIN = max(MARGIN + 80, max_top_margin)
 
     def _page_decorations(canvas_obj, _doc_obj):
         """Draws everything that must repeat identically on every page: the Settings > Cover
@@ -1381,8 +1382,15 @@ def _render_pdf_from_context(ctx, base_url):
             canvas_obj.setFillColor(colors.HexColor('#667eea'))
             draw_string_auto(canvas_obj, text_x, y - 28, config.lab_subtitle, 'Helvetica', 9)
 
-        barcode = createBarcodeDrawing('Code128', value=visit.visit_id, humanReadable=True, barHeight=12)
-        renderPDF.draw(barcode, canvas_obj, PAGE_W - MARGIN - barcode.width, y - barcode.height)
+        # barcode = createBarcodeDrawing('Code128', value=visit.visit_id, humanReadable=True, barHeight=12)
+        # renderPDF.draw(barcode, canvas_obj, PAGE_W - MARGIN - barcode.width, y - barcode.height)
+        visit_code = str(visit.visit_id or visit.id)
+        try:
+            visit_code.encode('ascii')
+            barcode = createBarcodeDrawing('Code128', value=visit_code, humanReadable=True, barHeight=12)
+            renderPDF.draw(barcode, canvas_obj, PAGE_W - MARGIN - barcode.width, y - barcode.height)
+        except Exception:
+            pass
 
         y -= ROW1_H
 
@@ -1476,6 +1484,12 @@ def _render_pdf_from_context(ctx, base_url):
 
     if config.report_footer_note:
         elements.append(Paragraph(paragraph_text(config.report_footer_note), small))
+
+    if not elements:
+        elements.append(Paragraph(
+            '<i>No test results entered yet for preview.</i>',
+            small
+        ))
 
     doc.build(elements, onFirstPage=_page_decorations, onLaterPages=_page_decorations)
     buffer.seek(0)
