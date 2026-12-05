@@ -770,9 +770,59 @@ function skinStatusInfo(group, value, fallback = { label: value, color: 'ghost' 
     return { label, color: entry.color || fallback.color };
 }
 
+// Generic dot-path reader: skinGet('locale.currency', 'EGP')
+function skinGet(path, fallback) {
+    return path.split('.').reduce((obj, key) => (obj && obj[key] !== undefined ? obj[key] : undefined), skinConfig) ?? fallback;
+}
+
+// Runs any configured flow redirect (e.g. runSkinFlow('afterAddClient'))
+function runSkinFlow(flowName, fallbackTab = null) {
+    const flow = skinConfig?.flows?.[flowName];
+
+    // Also support screen-level redirectAfterSubmit (e.g. add-client -> "clients")
+    const screenRedirect = (flowName === 'afterAddClient' || flowName === 'afterEditClient')
+        ? skinConfig?.screens?.find(s => s.id === 'add-client')?.redirectAfterSubmit
+        : null;
+
+    const targetTab = flow?.redirectTo ?? screenRedirect ?? fallbackTab;
+
+    if (flow?.refreshTables && typeof refreshVisibleTables === 'function') {
+        refreshVisibleTables();
+    }
+    if (targetTab) {
+        showTab(targetTab);
+    }
+}
+
+// Applies CSS color variables from skins.json -> theme.cssVariables
+function applySkinTheme() {
+    const vars = skinConfig?.theme?.cssVariables;
+    if (!vars) return;
+    Object.entries(vars).forEach(([key, val]) => {
+        document.documentElement.style.setProperty(key, val);
+    });
+}
+
+async function loadSkinConfig() {
+    try {
+        const response = await fetch(`/static/skins.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!response.ok) throw new Error('Could not load skins.json');
+        skinConfig = await response.json();
+    } catch (error) {
+        console.error('Skin config error:', error);
+        skinConfig = null;
+    }
+    return skinConfig;
+}
+
+// Expose to React islands (AddClientTab, ClientsTab, etc.)
+window.skinGet = skinGet;
+window.runSkinFlow = runSkinFlow;
+
 async function initializeApp() {
     await loadSkinConfig();
     resolvedSkin = resolveSkinConfig(skinConfig);
+    applySkinTheme();
     renderSidebar(skinConfig);
     setupUIForRole();
     setupEventListeners();
@@ -782,7 +832,7 @@ async function initializeApp() {
     await loadTranslations();
 
     await loadInitialData();
-    
+
     updateUserInfo();
     warnAboutDisabledScreens();
 }

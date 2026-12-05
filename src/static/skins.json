@@ -18,7 +18,7 @@
     { "id": "dashboard",           "category": "overview", "label": "Dashboard",           "icon": "📊", "enabled": true, "order": 0, "i18nKey": "sidebar.dashboard", "statusGroups": ["visit"] },
 
     { "id": "clients",             "category": "records",  "label": "Patients",            "icon": "👥", "enabled": true, "order": 0, "i18nKey": "sidebar.patients", "entities": ["client"], "statusGroups": ["client"] },
-    { "id": "add-client",          "category": "records",  "label": "Add Patient",         "icon": "➕", "enabled": true, "order": 1, "i18nKey": "sidebar.add_patient", "entities": ["client"] },
+    { "id": "add-client", "category": "records", "label": "Add Patient", "icon": "➕", "enabled": true, "order": 1, "i18nKey": "sidebar.add_patient", "entities": ["client"], "redirectAfterSubmit": "dashboard"},
     { "id": "pending-samples",     "category": "records",  "label": "Pending Samples",     "icon": "🧪", "enabled": true, "order": 2, "i18nKey": "sidebar.pending_samples", "statusGroups": ["visit"] },
     { "id": "tech-screen",         "category": "records",  "label": "Tech Screen",         "icon": "🧪", "enabled": true, "order": 3, "i18nKey": "sidebar.tech_screen", "statusGroups": ["visit"] },
 

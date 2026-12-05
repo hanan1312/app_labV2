@@ -124,19 +124,28 @@ export default function AddClientTab() {
     setSaving(true);
     setErrors([]);
     try {
-      const endpoint = editingId ? `/api/clients/${editingId}` : '/api/clients';
-      const method = editingId ? 'PUT' : 'POST';
+      const wasEditing = editingId !== null;
+      const endpoint = wasEditing ? `/api/clients/${editingId}` : '/api/clients';
+      const method = wasEditing ? 'PUT' : 'POST';
       const res = await apiFetch(endpoint, { method, body: JSON.stringify(fields) });
       if (res.ok) {
-        window.showAlert(editingId ? t('alerts.client_updated', 'Client updated successfully!') : t('alerts.client_added', 'Client added successfully!'), 'success');
-        // Keeps the vanilla `clients`/`allVisits` globals in sync for still-vanilla
-        // consumers (Excel import's duplicate check, Tech Screen, Pending Samples) — its own
-        // refreshVisibleTables() call at the end fires 'lab:refresh-clients', which
-        // ClientsTab listens for to refetch itself (see that component).
+        window.showAlert(
+          wasEditing
+            ? t('alerts.client_updated', 'Client updated successfully!')
+            : t('alerts.client_added', 'Client added successfully!'),
+          'success'
+        );
         await window.loadInitialData();
         setEditingId(null);
         setFields(EMPTY_FORM);
-        window.showTab('clients');
+
+        // Uses skins.json -> flows.afterAddClient / flows.afterEditClient
+        const flowName = wasEditing ? 'afterEditClient' : 'afterAddClient';
+        if (typeof (window as any).runSkinFlow === 'function') {
+          (window as any).runSkinFlow(flowName, 'clients');
+        } else {
+          window.showTab('clients');
+        }
       } else {
         const body = await res.json().catch(() => ({}));
         const messages: string[] = body.errors || (body.error ? [body.error] : [t('alerts.client_save_failed', 'Failed to save client')]);
