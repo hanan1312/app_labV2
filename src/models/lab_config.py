@@ -158,6 +158,21 @@ class LabConfig(db.Model):
             'smtp_ssl': bool(self.smtp_ssl),
         }
 
+    def to_public_policy_dict(self):
+        return {
+            'pw_min_length': self.pw_min_length or 6,
+            'pw_require_letter_number': bool(self.pw_require_letter_number),
+            'pw_require_mixed_case': bool(self.pw_require_mixed_case),
+            'pw_require_symbol': bool(self.pw_require_symbol),
+            'pw_expiry_days': self.pw_expiry_days or 0,
+            'lockout_max_attempts': self.lockout_max_attempts or 5,
+            'lockout_duration_minutes': self.lockout_duration_minutes or 5,
+            'login_notice': self.login_notice or '',
+            'show_demo_accounts': bool(self.show_demo_accounts),
+            'idle_logout_timeout': self.idle_logout_timeout or 0,
+            'standard_work_hours_per_day': self.standard_work_hours_per_day or 8.0,
+        }
+
 
 def is_login_blocked_for_regular_users(config):
     """True if 'now' falls inside the scheduled-lockout window — from force_logout_time up to
@@ -174,19 +189,3 @@ def is_login_blocked_for_regular_users(config):
     if force_time <= resume_time:
         return force_time <= now_str < resume_time
     return now_str >= force_time or now_str < resume_time
-
-
-def to_public_policy_dict(self):
-        return {
-            'pw_min_length': self.pw_min_length or 6,
-            'pw_require_letter_number': bool(self.pw_require_letter_number),
-            'pw_require_mixed_case': bool(self.pw_require_mixed_case),
-            'pw_require_symbol': bool(self.pw_require_symbol),
-            'pw_expiry_days': self.pw_expiry_days or 0,
-            'lockout_max_attempts': self.lockout_max_attempts or 5,
-            'lockout_duration_minutes': self.lockout_duration_minutes or 5,
-            'login_notice': self.login_notice or '',
-            'show_demo_accounts': bool(self.show_demo_accounts),
-            'idle_logout_timeout': self.idle_logout_timeout or 0,
-            'standard_work_hours_per_day': self.standard_work_hours_per_day or 8.0,
-        }
