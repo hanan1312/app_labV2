@@ -128,7 +128,7 @@
     </style>
 </head>
 <body>
-    <a href="/" class="re-back">&larr; Back to Dashboard</a>
+    <a href="/" class="re-back" onclick="returnToDashboard(event)">&larr; Back to Dashboard</a>
     <div class="re-header">
         <h1>Enter Results</h1>
         <p id="re-subtitle">Loading…</p>
@@ -152,6 +152,9 @@
         </div>
     </div>
 
+    <footer data-app-license style="margin-top: 40px; padding: 14px 0; text-align: center; font-size: 12px; letter-spacing: 0.04em; color: var(--muted); border-top: 1px solid var(--border); opacity: 0.85;"></footer>
+
+    <script src="/js/version.js"></script>
     <script src="/js/config.js"></script>
     <script src="/js/results_entry.js"></script>
 </body>

@@ -13,7 +13,6 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/clockpicker/0.0.7/bootstrap-clockpicker.min.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/clockpicker/0.0.7/jquery-clockpicker.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.0/dist/JsBarcode.all.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
@@ -444,23 +443,6 @@
                     <div id="reports-react-root"></div>
                 </div>
 
-                
-
-                <div id="financial" class="tab-content">
-                    <h1 data-i18n="financial_mgt.title">Financial Management</h1>
-                    <div class="bento" style="margin-bottom: 24px;">
-                        <div class="card kpi col-6">
-                            <div class="label" data-i18n="financial_mgt.total_revenue">Total Revenue</div>
-                            <div class="val" id="total-revenue">EGP 0</div>
-                        </div>
-                        <div class="card kpi col-6">
-                            <div class="label" data-i18n="financial_mgt.pending_payments">Pending Payments</div>
-                            <div class="val" id="pending-payments">0</div>
-                        </div>
-                    </div>
-                    <div id="financial-content"></div>
-                </div>
-
                 <div id="settings" class="tab-content">
                     <!-- Migrated to React — see frontend-lab/src/islands/SettingsTab. Mounted by react/lab-islands.js. -->
                     <div id="settings-react-root"></div>
@@ -476,8 +458,10 @@
                     <div id="activity-log-react-root"></div>
                 </div>
             </section>
+            <footer class="app-license-footer" data-app-license></footer>
         </main>
     </div>
+    <script src="/js/version.js"></script>
     <script src="js/config.js"></script>
     <script src="js/script_lab.js"></script>
     <script type="module" src="react/lab-islands.js"></script>

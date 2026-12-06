@@ -60,6 +60,19 @@
             position: relative;
             z-index: 1;
         }
+        .app-license-footer {
+            position: fixed;
+            bottom: 10px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            font-size: 12px;
+            letter-spacing: 0.04em;
+            color: var(--muted);
+            opacity: 0.75;
+            pointer-events: none;
+            z-index: 2;
+        }
 
         /* --- Decorative desk lamp --- */
         .lamp { cursor: pointer; display: flex; flex-direction: column; align-items: center; user-select: none; flex-shrink: 0; }
@@ -379,6 +392,8 @@
         </div>
     </div>
 
+    <footer class="app-license-footer" data-app-license></footer>
+    <script src="/js/version.js"></script>
     <script>
         let activePolicy = {
             pw_min_length: 6,

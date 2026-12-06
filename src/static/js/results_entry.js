@@ -96,7 +96,7 @@ function render() {
                 <div class="re-test-card">
                     <h3>${test.test_name}</h3>
                     <p class="re-empty" style="padding: 10px 0;">
-                        No parameters defined for this test yet — add them in Settings &gt; Test List &gt; Parameters.
+                        No parameters defined for this test yet — add them in Test Catalog &gt; Tests List &gt; Parameters.
                     </p>
                 </div>
             `;
@@ -531,7 +531,7 @@ function showSuccess(body, messagingResult) {
 
     content.innerHTML = `
         <div class="re-preview-bar">
-            <a class="re-btn re-btn-ghost" href="/">&larr; Back to Dashboard</a>
+            <a class="re-btn re-btn-ghost" href="/" onclick="returnToDashboard(event)">&larr; Back to Dashboard</a>
             <div style="display: flex; gap: 10px;">
                 <a class="re-btn re-btn-ghost" href="/report/${visitId}" target="_blank">🔗 Public Report Link</a>
                 <button class="re-btn re-btn-primary" onclick="printReport()">🖨️ Print</button>
@@ -669,6 +669,14 @@ function printReport() {
         // Cross-origin or browser blocked in-frame printing — fall back to opening the PDF
         // directly, where the browser's own PDF viewer print button is always available.
         window.open(frame.src, '_blank');
+    }
+}
+
+function returnToDashboard(event) {
+    if (window.opener && !window.opener.closed) {
+        if (event) event.preventDefault();
+        try { window.opener.focus(); } catch (_) {}
+        window.close();
     }
 }
 

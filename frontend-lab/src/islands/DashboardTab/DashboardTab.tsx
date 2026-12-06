@@ -213,7 +213,7 @@ export default function DashboardTab() {
       .filter((c) => !clientsWithVisits.has(c.id))
       .map((c) => ({
         patient_id: c.id,
-        date: c.created_at ? window.formatCairoDateTime(c.created_at) : 'N/A',
+        date: c.created_at || 'N/A',
         visit_id: `2024${String(c.id).padStart(4, '0')}`,
         patient_name: `${c.first_name} ${c.last_name}`,
         phone: c.phone || 'N/A',
@@ -235,7 +235,12 @@ export default function DashboardTab() {
         (v) => v.visit_id.toLowerCase().includes(s) || v.patient_name.toLowerCase().includes(s) || (v.phone || '').toLowerCase().includes(s)
       );
     }
-    filtered.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    const sortKey = (d: string | undefined) => {
+      if (!d || d === 'N/A') return '';
+      const m = d.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
+      return m ? `${m[1]} ${m[2] || '00:00:00'}` : '';
+    };
+    filtered.sort((a, b) => sortKey(b.date).localeCompare(sortKey(a.date)));
 
     const perPage = 100;
     const totalCount = filtered.length;

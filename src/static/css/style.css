@@ -710,3 +710,17 @@ input::placeholder { color: rgba(255, 255, 255, 0.4) !important; }
     letter-spacing: 0.5px;
 }
 
+/* Application license / edition footer pinned to the very bottom of .main */
+.app-license-footer {
+    margin-top: auto;
+    padding: 14px 24px;
+    text-align: center;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    border-top: 1px solid var(--border);
+    opacity: 0.85;
+    flex-shrink: 0;
+}
+
+

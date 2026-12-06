@@ -3,6 +3,12 @@
 
   "workspace": { "label": "Laboratory" },
 
+  "license": {
+    "owner": "TalentX-Innovations",
+    "year": 2026,
+    "version": "1.0.0"
+  },
+
   "categories": [
     { "id": "overview",  "label": "Overview",       "order": 0, "enabled": true, "i18nKey": "categories.overview" },
     { "id": "records",   "label": "Clients",        "order": 1, "enabled": true, "i18nKey": "categories.records" },
