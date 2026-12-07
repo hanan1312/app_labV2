@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import PaymentModal from './PaymentModal';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 export interface PaymentRow {
   id: number;
@@ -57,6 +58,7 @@ export default function PaymentsTab() {
   const [deleting, setDeleting] = useState(false);
   const [editRow, setEditRow] = useState<PaymentRow | null>(null);
   const [showAddModal, setShowAddModal] = useState(false);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams({ page: String(page), per_page: '100' });
@@ -190,15 +192,64 @@ export default function PaymentsTab() {
       </div>
 
       <div style={{ display: 'flex', gap: 15, marginBottom: 20, flexWrap: 'wrap' }}>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for today's outgoing expense breakdown"
+          onClick={() =>
+            setDetail({
+              title: t('payments.total_today', 'Paid Out Today'),
+              badge: { label: `${summary.today.toFixed(2)} EGP`, tone: 'danger' },
+              description: 'Total outgoing lab expenses (rent, bills, supplies, external lab referral fees) logged for today.',
+              fields: [
+                { label: 'Paid Out Today', value: `${summary.today.toFixed(2)} EGP` },
+                { label: 'Paid Out This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Paid Out This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+                { label: 'Current Filtered Total', value: `${data.total_amount.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('payments.total_today', 'Paid Out Today')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--danger)' }}>{summary.today.toFixed(2)} EGP</div>
         </div>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for this week's outgoing expense breakdown"
+          onClick={() =>
+            setDetail({
+              title: t('payments.total_week', 'Paid Out This Week'),
+              badge: { label: `${summary.this_week.toFixed(2)} EGP`, tone: 'danger' },
+              description: 'Total outgoing expenses paid over the last 7 days.',
+              fields: [
+                { label: 'Paid Out This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Paid Out Today', value: `${summary.today.toFixed(2)} EGP` },
+                { label: 'Paid Out This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('payments.total_week', 'Paid Out This Week')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--danger)' }}>{summary.this_week.toFixed(2)} EGP</div>
         </div>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for this month's outgoing expense breakdown"
+          onClick={() =>
+            setDetail({
+              title: t('payments.total_month', 'Paid Out This Month'),
+              badge: { label: `${summary.this_month.toFixed(2)} EGP`, tone: 'danger' },
+              description: 'Total outgoing expenses recorded during the current calendar month.',
+              fields: [
+                { label: 'Paid Out This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+                { label: 'Paid Out This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Paid Out Today', value: `${summary.today.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('payments.total_month', 'Paid Out This Month')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--danger)' }}>{summary.this_month.toFixed(2)} EGP</div>
         </div>
@@ -274,7 +325,30 @@ export default function PaymentsTab() {
                 </thead>
                 <tbody>
                   {data.items.map((row) => (
-                    <tr key={row.id}>
+                    <tr
+                      key={row.id}
+                      className="clickable-row"
+                      title="Click to view full payment details"
+                      onClick={(e) => {
+                        if (isInteractiveTarget(e)) return;
+                        setDetail({
+                          title: row.description || `Payment #${row.id}`,
+                          subtitle: `${row.payment_date || '—'} • ${row.category}`,
+                          badge: { label: `${row.amount.toFixed(2)} EGP`, tone: 'danger' },
+                          description: 'Outgoing laboratory expense record. Included automatically in Day Close net payments and financial totals.',
+                          fields: [
+                            { label: 'Category', value: row.category },
+                            { label: 'Amount Paid', value: `${row.amount.toFixed(2)} EGP` },
+                            { label: 'Paid To', value: row.paid_to || '—' },
+                            { label: 'Payment Method', value: row.payment_method || '—' },
+                            { label: 'Payment Date', value: row.payment_date || '—' },
+                            { label: 'Recorded By', value: row.created_by || '—' },
+                            { label: 'Notes', value: row.notes || 'None', fullWidth: true },
+                          ],
+                          actions: [{ label: '✏️ Edit Payment', primary: true, onClick: () => setEditRow(row) }],
+                        });
+                      }}
+                    >
                       <td>
                         <input type="checkbox" checked={selected.has(row.id)} onChange={(e) => toggleRow(row.id, e.target.checked)} />
                       </td>
@@ -322,6 +396,7 @@ export default function PaymentsTab() {
           }}
         />
       )}
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

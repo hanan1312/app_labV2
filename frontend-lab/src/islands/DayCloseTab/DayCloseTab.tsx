@@ -5,6 +5,7 @@ import LogReferralModal from './LogReferralModal';
 import EditReferralModal from './EditReferralModal';
 import DetailModal from './DetailModal';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 export interface ReferralRow {
   id: number;
@@ -99,6 +100,7 @@ export default function DayCloseTab() {
   const [busyReferralId, setBusyReferralId] = useState<number | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [detail, setDetail] = useState<DetailState | null>(null);
+  const [cardDetail, setCardDetail] = useState<RecordDetailData | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -268,19 +270,107 @@ export default function DayCloseTab() {
       ) : (
         <>
           <div style={{ display: 'flex', gap: 15, marginBottom: 20, flexWrap: 'wrap' }}>
-            <div className="card" style={cardStyle}>
+            <div
+              className="card clickable-card"
+              style={cardStyle}
+              title="Click to inspect daily revenue breakdown"
+              onClick={() =>
+                setCardDetail({
+                  title: t('day_close.net_revenues', 'Net Revenues'),
+                  subtitle: `Day Close: ${date}`,
+                  badge: { label: `${summary.revenue.collected.toFixed(2)} EGP`, tone: 'ok' },
+                  description: 'Total money actually collected from patients on this date, compared against total billed and still-outstanding balances.',
+                  fields: [
+                    { label: 'Total Billed', value: `${summary.revenue.billed.toFixed(2)} EGP` },
+                    { label: 'Collected', value: `${summary.revenue.collected.toFixed(2)} EGP` },
+                    { label: 'Outstanding', value: `${summary.revenue.outstanding.toFixed(2)} EGP` },
+                    { label: 'Net Cash (Collected − Payments)', value: `${(summary.revenue.collected - summary.payments_total).toFixed(2)} EGP` },
+                    { label: 'Transactions Count', value: String(summary.transactions_count) },
+                  ],
+                  actions: [{ label: '🧾 View Transaction History', primary: true, onClick: () => window.showTab('transaction-history') }],
+                })
+              }
+            >
               <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('day_close.net_revenues', 'Net Revenues')}</div>
               <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--ok)' }}>{summary.revenue.collected.toFixed(2)} EGP</div>
             </div>
-            <div className="card" style={cardStyle}>
+            <div
+              className="card clickable-card"
+              style={cardStyle}
+              title="Click to inspect outgoing payments summary"
+              onClick={() =>
+                setCardDetail({
+                  title: t('day_close.net_payments', 'Net Payments'),
+                  subtitle: `Day Close: ${date}`,
+                  badge: { label: `${summary.payments_total.toFixed(2)} EGP`, tone: 'danger' },
+                  description: 'Total outgoing lab expenses and paid referral fees recorded on this date.',
+                  fields: [
+                    { label: 'Total Paid Out', value: `${summary.payments_total.toFixed(2)} EGP` },
+                    { label: 'Payment Entries', value: String(summary.payments_count) },
+                    { label: 'Net Cash After Expenses', value: `${(summary.revenue.collected - summary.payments_total).toFixed(2)} EGP` },
+                  ],
+                  actions: [{ label: '💸 Open Payments Tab', primary: true, onClick: () => window.showTab('payments') }],
+                })
+              }
+            >
               <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('day_close.net_payments', 'Net Payments')}</div>
               <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--danger)' }}>{summary.payments_total.toFixed(2)} EGP</div>
             </div>
-            <div className="card" style={cardStyle}>
+            <div
+              className="card clickable-card"
+              style={cardStyle}
+              title="Click to view all visits for this day"
+              onClick={() =>
+                setCardDetail({
+                  title: t('day_close.visits', 'Visits / Patients'),
+                  subtitle: `Day Close: ${date}`,
+                  badge: { label: `${summary.visits_count} Visits • ${summary.patients_count} Patients`, tone: 'info' },
+                  description: 'All laboratory visits booked on this date and unique patients served.',
+                  fields: [
+                    { label: 'Total Visits', value: String(summary.visits_count) },
+                    { label: 'Unique Patients', value: String(summary.patients_count) },
+                  ],
+                  table: {
+                    heading: 'Visits on This Date',
+                    columns: [
+                      { key: 'visit_code', label: 'Visit' },
+                      { key: 'patient_name', label: 'Patient' },
+                      { key: 'physician', label: 'Physician' },
+                      { key: 'tests', label: 'Tests' },
+                    ],
+                    rows: summary.visits_detail.map((v) => ({
+                      visit_code: v.visit_code,
+                      patient_name: v.patient_name,
+                      physician: v.physician || '—',
+                      tests: v.tests.join(', '),
+                    })),
+                    emptyText: 'No visits booked on this date.',
+                  },
+                })
+              }
+            >
               <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('day_close.visits', 'Visits / Patients')}</div>
               <div style={{ fontSize: 22, fontWeight: 'bold' }}>{summary.visits_count} / {summary.patients_count}</div>
             </div>
-            <div className="card" style={cardStyle}>
+            <div
+              className="card clickable-card"
+              style={cardStyle}
+              title="Click to inspect outstanding balance info"
+              onClick={() =>
+                setCardDetail({
+                  title: t('day_close.outstanding', 'Outstanding to Collect'),
+                  subtitle: `Day Close: ${date}`,
+                  badge: { label: `${summary.revenue.outstanding.toFixed(2)} EGP`, tone: summary.revenue.outstanding > 0 ? 'warn' : 'ok' },
+                  description: 'Unpaid remaining patient fees from transactions booked on this date. Collect balances from Transaction History.',
+                  fields: [
+                    { label: 'Outstanding Fees', value: `${summary.revenue.outstanding.toFixed(2)} EGP` },
+                    { label: 'Total Billed', value: `${summary.revenue.billed.toFixed(2)} EGP` },
+                    { label: 'Collected So Far', value: `${summary.revenue.collected.toFixed(2)} EGP` },
+                  ],
+                  actions: [{ label: '🚩 Show Unpaid in Transaction History', primary: true, onClick: () => { window.showTab('transaction-history'); setTimeout(() => window.dispatchEvent(new CustomEvent('lab:filter-unpaid-transactions')), 60); } }],
+                })
+              }
+            >
               <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('day_close.outstanding', 'Outstanding to Collect')}</div>
               <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--warn)' }}>{summary.revenue.outstanding.toFixed(2)} EGP</div>
             </div>
@@ -381,7 +471,33 @@ export default function DayCloseTab() {
                 </thead>
                 <tbody>
                   {summary.lab_to_lab.pending.map((r) => (
-                    <tr key={r.id}>
+                    <tr
+                      key={r.id}
+                      className="clickable-row"
+                      title="Click to inspect external lab referral details"
+                      onClick={(e) => {
+                        if (isInteractiveTarget(e)) return;
+                        setCardDetail({
+                          title: `External Lab Referral — ${r.test_name}`,
+                          subtitle: `${r.patient_name} → ${r.external_lab_name}`,
+                          badge: { label: r.status.toUpperCase(), tone: 'warn' },
+                          description: 'Sample sent out to a partner/external laboratory for testing. Mark it as Received once results return.',
+                          fields: [
+                            { label: 'Patient', value: r.patient_name },
+                            { label: 'Test', value: r.test_name },
+                            { label: 'External Lab', value: r.external_lab_name },
+                            { label: 'Sent Date', value: r.sent_date || '—' },
+                            { label: 'Reference No.', value: r.reference_no || '—' },
+                            { label: 'Referral Fee', value: r.fee != null ? `${r.fee.toFixed(2)} EGP` : '—' },
+                            { label: 'Notes', value: r.notes || 'None', fullWidth: true },
+                          ],
+                          actions: [
+                            { label: '✅ Mark Received', primary: true, onClick: () => markReceived(r) },
+                            { label: '✏️ Edit Referral', onClick: () => setEditingReferral(r) },
+                          ],
+                        });
+                      }}
+                    >
                       <td style={{ color: 'var(--muted)' }}>{r.sent_date}</td>
                       <td>{r.patient_name}</td>
                       <td>{r.test_name}</td>
@@ -420,7 +536,33 @@ export default function DayCloseTab() {
                 </thead>
                 <tbody>
                   {summary.lab_to_lab.awaiting_payment.map((r) => (
-                    <tr key={r.id}>
+                    <tr
+                      key={r.id}
+                      className="clickable-row"
+                      title="Click to inspect referral fee details"
+                      onClick={(e) => {
+                        if (isInteractiveTarget(e)) return;
+                        setCardDetail({
+                          title: `Referral Awaiting Fee Payment — ${r.test_name}`,
+                          subtitle: `${r.patient_name} • ${r.external_lab_name}`,
+                          badge: { label: r.fee != null ? `${r.fee.toFixed(2)} EGP Due` : 'Unpaid', tone: 'warn' },
+                          description: 'External lab result has been received, but the referral fee is not yet marked paid. Clicking Mark Paid also creates a matching expense in Payments.',
+                          fields: [
+                            { label: 'Patient', value: r.patient_name },
+                            { label: 'External Lab', value: r.external_lab_name },
+                            { label: 'Sent Date', value: r.sent_date || '—' },
+                            { label: 'Received Date', value: r.received_date || '—' },
+                            { label: 'Reference No.', value: r.reference_no || '—' },
+                            { label: 'Referral Fee', value: r.fee != null ? `${r.fee.toFixed(2)} EGP` : '—' },
+                            { label: 'Notes', value: r.notes || 'None', fullWidth: true },
+                          ],
+                          actions: [
+                            { label: '💸 Mark Fee Paid', primary: true, onClick: () => markFeePaid(r) },
+                            { label: '✏️ Edit Referral', onClick: () => setEditingReferral(r) },
+                          ],
+                        });
+                      }}
+                    >
                       <td style={{ color: 'var(--muted)' }}>{r.received_date}</td>
                       <td>{r.patient_name}</td>
                       <td>{r.test_name}</td>
@@ -473,6 +615,7 @@ export default function DayCloseTab() {
           onClose={() => setDetail(null)}
         />
       )}
+      <RecordDetailModal detail={cardDetail} onClose={() => setCardDetail(null)} />
     </>
   );
 }

@@ -7,7 +7,7 @@ from flask import Blueprint, request, jsonify, session, current_app
 from werkzeug.security import check_password_hash
 from src.models.user import User, Employee, db, PasswordResetRequest, AdminNotification, Role
 from src.models.junctions import UserPermission, sync_user_permissions, DEFAULT_PERMISSIONS
-from src.models.lab_config import LabConfig
+from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
 from src.utils.audit import log_activity
 import secrets
 from datetime import datetime, timedelta
@@ -216,11 +216,11 @@ def login():
 
     # Check password
     if user.check_password(password):
-        # Scheduled access lockout — admins are exempt
-        if (user.role or '').lower() != 'admin' and is_login_blocked_for_regular_users(config):
+        # Scheduled access lockout — applies to ALL users except master accounts and explicitly exempted users
+        if not _is_master_user(user) and not bool(user.exempt_from_session_policy) and is_login_blocked_for_regular_users(config):
             log_activity('login_failed', resource='auth', status='failed', username=username,
                          description=f"{user.username} blocked — outside allowed login hours")
-            return jsonify({"error": "System login is disabled for non-admin accounts right now. Try again later."}), 423
+            return jsonify({"error": "System login is currently disabled outside allowed hours. Only the master account and exempted users may sign in."}), 423
 
         user.failed_login_attempts = 0
         user.locked_until = None
@@ -328,6 +328,8 @@ def get_current_user():
                 'role': 'admin',
                 'workspace': workspace,
                 'is_active': True,
+                'is_master': True,
+                'exempt_from_session_policy': True,
                 # 🚨 CRITICAL FIX 1: Give the master account full permissions explicitly
                 'permissions': 'dashboard,patients,tests,samples,reports,financial,warehouse,settings,transactions'
             }), 200
@@ -349,6 +351,8 @@ def get_current_user():
             }
             
             user_data['workspace'] = workspace
+            user_data['is_master'] = _is_master_user(user)
+            user_data['exempt_from_session_policy'] = bool(user.exempt_from_session_policy) or _is_master_user(user)
 
             # Reads from user_permissions now (Phase 2 cutover) instead of the users.permissions
             # column; to_dict() doesn't include permissions at all, so this always sets it.
@@ -470,6 +474,7 @@ def get_settings_users():
             'email': (emp.email if emp and emp.email else u.email) or '',
             'role': u.role,
             'is_active': bool(u.is_active),
+            'exempt_from_session_policy': bool(u.exempt_from_session_policy),
             'must_change_password': bool(u.must_change_password),
             'is_online': is_online,
             'employee_id': emp.id if emp else u.employee_id,
@@ -508,6 +513,7 @@ def add_settings_user():
         role=role_name,
         employee_id=int(employee_id) if employee_id else None,
         is_active=True,
+        exempt_from_session_policy=bool(data.get('exempt_from_session_policy', False)),
         must_change_password=True,
     )
     new_user.set_password(temp_pw)
@@ -575,6 +581,9 @@ def update_settings_user(user_id):
 
     if 'is_active' in data and not _is_master_user(user):
         user.is_active = bool(data['is_active'])
+
+    if 'exempt_from_session_policy' in data and not _is_master_user(user):
+        user.exempt_from_session_policy = bool(data['exempt_from_session_policy'])
 
     issued_temp_pw = None
     if data.get('issue_temp_password'):

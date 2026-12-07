@@ -4,6 +4,7 @@ import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { Avatar } from '../../lib/Avatar';
 import AttendanceDrillDownModal from './AttendanceDrillDownModal';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface Employee {
   id: number;
@@ -104,6 +105,7 @@ export default function HREmployeesTab() {
   const [reportRows, setReportRows] = useState<PercentageRow[]>([]);
 
   const [drillDown, setDrillDown] = useState<{ open: boolean; empId: number | null }>({ open: false, empId: null });
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   async function refetch() {
     try {
@@ -560,7 +562,42 @@ export default function HREmployeesTab() {
                       const att = emp.attendance_status || { clocked_in: false, since: null, on_vacation: false };
 
                       return (
-                        <tr key={emp.id}>
+                        <tr
+                          key={emp.id}
+                          className="clickable-row"
+                          title="Click to inspect employee profile & live attendance"
+                          onClick={(e) => {
+                            if (isInteractiveTarget(e)) return;
+                            const statusLabel = att.on_vacation
+                              ? 'On Vacation'
+                              : att.clocked_in
+                                ? `Clocked In since ${window.formatCairoDateTime(att.since, false)}`
+                                : 'Clocked Out';
+                            setDetail({
+                              title: emp.name,
+                              subtitle: `${emp.role || 'Staff'} • ${emp.email || 'No email'}`,
+                              badge: {
+                                label: att.on_vacation ? 'On Vacation' : att.clocked_in ? 'Clocked In' : 'Out',
+                                tone: att.on_vacation ? 'info' : att.clocked_in ? 'ok' : 'warn',
+                              },
+                              description: 'Employee profile & live attendance status. Open Manage Attendance to inspect daily hours, trend chart, calendar heatmap, excused hours, and vacations.',
+                              fields: [
+                                { label: 'Full Name', value: emp.name },
+                                { label: 'Role / Title', value: emp.role || '—' },
+                                { label: 'System Username', value: emp.username || 'Not linked to a system login' },
+                                { label: 'Online Presence', value: presenceText },
+                                { label: 'Phone', value: emp.phone || 'N/A' },
+                                { label: 'Email', value: emp.email || 'No email' },
+                                { label: 'Monthly Salary', value: `${(parseFloat(String(emp.salary)) || 0).toFixed(2)} EGP` },
+                                { label: 'Live Attendance', value: statusLabel },
+                              ],
+                              actions: [
+                                { label: '📅 Manage Attendance', primary: true, onClick: () => setDrillDown({ open: true, empId: emp.id }) },
+                                { label: '✏️ Edit Employee', onClick: () => openEditModal(emp) },
+                              ],
+                            });
+                          }}
+                        >
                           <td>
                             <input type="checkbox" checked={selectedIds.has(emp.id)} onChange={(e) => toggleSelect(emp.id, e.target.checked)} />
                           </td>
@@ -955,6 +992,7 @@ export default function HREmployeesTab() {
         onClose={() => setDrillDown({ open: false, empId: null })}
         onMutated={refetch}
       />
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

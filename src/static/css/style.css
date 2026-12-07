@@ -1093,4 +1093,53 @@ input::placeholder { color: rgba(255, 255, 255, 0.4) !important; }
     white-space: nowrap;
 }
 
+/* =========================================
+   EXPANDABLE CLICKABLE CARDS & RECORD ROWS
+   ========================================= */
+.clickable-card {
+    cursor: pointer;
+    transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.clickable-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--teal) !important;
+    box-shadow: 0 10px 26px -10px var(--accent-glow) !important;
+}
+.clickable-row {
+    cursor: pointer;
+}
+.clickable-row:hover td {
+    background: var(--accent-soft) !important;
+}
+.record-detail-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.record-detail-field {
+    padding: 10px 13px;
+    border-radius: 8px;
+    background: var(--subpanel-bg);
+    border: 1px solid var(--border);
+}
+.record-detail-label {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--muted);
+    margin-bottom: 4px;
+    font-weight: 600;
+}
+.record-detail-value {
+    font-size: 13.5px;
+    color: var(--text);
+    word-break: break-word;
+    line-height: 1.45;
+}
+@media (max-width: 640px) {
+    .record-detail-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 

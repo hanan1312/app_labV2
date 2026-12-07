@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import { StatusPill } from '../../lib/StatusPill';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface StatRow {
   date: string;
@@ -227,6 +228,7 @@ function StatisticsResults({
   t: (path: string, fallback: string) => string;
   onPageChange: (page: number) => void;
 }) {
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
   if (!data.items.length) {
     return (
       <div className="table-container">
@@ -283,7 +285,33 @@ function StatisticsResults({
           </thead>
           <tbody>
             {data.items.map((r, index) => (
-              <tr key={startIndex + index}>
+              <tr
+                key={startIndex + index}
+                className="clickable-row"
+                title="Click to inspect full test result details"
+                onClick={() =>
+                  setDetail({
+                    title: `${r.test_name || 'Test'} — ${r.parameter_name || 'Parameter'}`,
+                    subtitle: `${r.patient_name || 'N/A'} • ${window.formatCairoDateTime(r.date, false)}`,
+                    badge: {
+                      label: (r.status || 'unknown').toUpperCase(),
+                      tone: r.status === 'normal' ? 'ok' : r.status === 'abnormal' ? 'danger' : 'info',
+                    },
+                    description:
+                      r.status === 'abnormal'
+                        ? 'This measured result fell outside the patient’s gender-adjusted reference range and is flagged as abnormal.'
+                        : 'This measured result is within the configured clinical reference range.',
+                    fields: [
+                      { label: 'Patient', value: r.patient_name || 'N/A' },
+                      { label: 'Gender', value: r.gender || '—' },
+                      { label: 'Referring Physician', value: r.physician_name && r.physician_name !== 'Self' ? r.physician_name : 'Self / Walk-in' },
+                      { label: 'Date Recorded', value: window.formatCairoDateTime(r.date, false) },
+                      { label: 'Measured Value', value: `${r.result_value || '—'} ${r.unit || ''}`.trim() },
+                      { label: 'Reference Range', value: r.reference_range || '—' },
+                    ],
+                  })
+                }
+              >
                 <td>{startIndex + index + 1}</td>
                 <td style={{ color: 'var(--muted)' }}>{window.formatCairoDateTime(r.date, false)}</td>
                 <td>{r.patient_name || 'N/A'}</td>
@@ -308,6 +336,7 @@ function StatisticsResults({
         </table>
       </div>
       <PaginationControls state={data} onPageChange={onPageChange} />
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </div>
   );
 }

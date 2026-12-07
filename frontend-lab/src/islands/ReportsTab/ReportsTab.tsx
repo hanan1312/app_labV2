@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { isInteractiveTarget } from '../../lib/RecordDetailModal';
 
 interface Client {
   id: number;
@@ -234,7 +235,15 @@ export default function ReportsTab() {
                 const pillCls = pill?.cls ?? 'info';
                 const pillText = pill ? t(pill.key, pill.fallback) : t('alerts.status_registered', 'Registered');
                 return (
-                  <tr key={c.id}>
+                  <tr
+                    key={c.id}
+                    className="clickable-row"
+                    title="Click to open patient visit history & reports"
+                    onClick={(e) => {
+                      if (isInteractiveTarget(e)) return;
+                      window.openPatientHistoryModal(c.id);
+                    }}
+                  >
                     <td>
                       <strong>{patientCode(c.id)}</strong>
                     </td>

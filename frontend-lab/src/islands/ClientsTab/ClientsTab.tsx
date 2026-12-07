@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import { useSkinConfig, entityLabel, statusInfo, type SkinConfig } from '../../lib/skinConfig';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface ClientRow {
   id: number;
@@ -11,6 +12,14 @@ interface ClientRow {
   last_name: string;
   gender: string;
   phone?: string;
+  client_phone?: string;
+  contact_person?: string;
+  date_of_birth?: string;
+  blood_type?: string;
+  city?: string;
+  area?: string;
+  allergies?: string;
+  clinical_indications?: string;
   created_at?: string;
   test_type?: string;
   sample_status?: string;
@@ -66,6 +75,7 @@ export default function ClientsTab() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [refreshTick, setRefreshTick] = useState(0);
   const [deleting, setDeleting] = useState(false);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams({ page: String(page), per_page: '100' });
@@ -295,7 +305,38 @@ export default function ClientsTab() {
               data.items.map((c) => {
                 const badge = statusBadge(c, skin, t);
                 return (
-                  <tr key={c.id}>
+                  <tr
+                    key={c.id}
+                    className="clickable-row"
+                    title="Click to view full patient record"
+                    onClick={(e) => {
+                      if (isInteractiveTarget(e)) return;
+                      const address = [c.city, c.area].filter(Boolean).join(', ');
+                      setDetail({
+                        title: `${c.first_name} ${c.last_name}`,
+                        subtitle: `Patient ID: 2024${String(c.id).padStart(4, '0')}`,
+                        badge: { label: badge.text, tone: badge.pillClass === 'ok' ? 'ok' : badge.pillClass === 'danger' ? 'danger' : 'info' },
+                        description: 'Patient master profile. Use the quick actions below to book new lab tests, view past visit reports, or edit personal information.',
+                        fields: [
+                          { label: 'Gender', value: c.gender || '—' },
+                          { label: 'Date of Birth', value: c.date_of_birth || '—' },
+                          { label: 'Phone', value: c.phone || c.client_phone || 'N/A' },
+                          { label: 'Contact Person', value: c.contact_person || '—' },
+                          { label: 'Blood Type', value: c.blood_type || '—' },
+                          { label: 'Address', value: address || '—' },
+                          { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
+                          { label: 'Latest Tests', value: c.test_type || 'None booked yet' },
+                          ...(c.allergies ? [{ label: 'Allergies', value: c.allergies, fullWidth: true }] : []),
+                          ...(c.clinical_indications ? [{ label: 'Clinical Indications', value: c.clinical_indications, fullWidth: true }] : []),
+                        ],
+                        actions: [
+                          { label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) },
+                          { label: '📑 Visit History', onClick: () => window.openPatientHistoryModal(c.id) },
+                          { label: '✏️ Review / Edit Profile', onClick: () => window.quickEditPatient(c.id) },
+                        ],
+                      });
+                    }}
+                  >
                     <td>
                       <input type="checkbox" checked={selected.has(c.id)} onChange={(e) => toggleRow(c.id, e.target.checked)} />
                     </td>
@@ -328,6 +369,7 @@ export default function ClientsTab() {
       <div style={{ marginTop: 15 }}>
         <PaginationControls state={data} onPageChange={setPage} />
       </div>
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

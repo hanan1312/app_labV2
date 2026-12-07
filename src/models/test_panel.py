@@ -8,6 +8,7 @@ class TestPanel(db.Model):
     __tablename__ = 'test_panels'
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(200), nullable=False)
+    color = db.Column(db.String(20), default='#5cbdb9')
 
 
 class TestPanelItem(db.Model):

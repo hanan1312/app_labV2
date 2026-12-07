@@ -15,6 +15,7 @@ import WorkOrderModal from './WorkOrderModal';
 import WorkOrdersHistoryModal from './WorkOrdersHistoryModal';
 import type { WarehouseBillRow } from './billTypes';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 const CATEGORY_COLORS = ['var(--danger)', 'var(--teal)', 'var(--warn)', 'var(--ok)', 'var(--gold)', 'var(--brand)'];
 
@@ -42,6 +43,7 @@ export default function WarehouseTab() {
   const [expiredBatchesOpen, setExpiredBatchesOpen] = useState(false);
   const [workOrderModalOpen, setWorkOrderModalOpen] = useState(false);
   const [workOrdersHistoryOpen, setWorkOrdersHistoryOpen] = useState(false);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
   const billsHistoryOpenRef = useRef(false);
   useEffect(() => {
     billsHistoryOpenRef.current = billsHistoryOpen;
@@ -352,7 +354,47 @@ export default function WarehouseTab() {
                   const catColor = categoryColor(item.category || '');
                   const isCritical = item.quantity <= item.critical_level;
                   return (
-                    <tr key={item.id}>
+                    <tr
+                      key={item.id}
+                      className="clickable-row"
+                      title="Click to inspect warehouse item details"
+                      onClick={(e) => {
+                        if (isInteractiveTarget(e)) return;
+                        setDetail({
+                          title: item.name,
+                          subtitle: `Category: ${item.category || 'Uncategorized'}`,
+                          badge: item.has_expired_batch
+                            ? { label: 'Expired Batch Flagged', tone: 'danger' }
+                            : isCritical
+                              ? { label: 'Low Stock', tone: 'warn' }
+                              : { label: 'In Stock', tone: 'ok' },
+                          description: item.has_expired_batch
+                            ? 'One or more batches of this item have expired and are blocked from FEFO fulfillment until formally disposed by an admin.'
+                            : isCritical
+                              ? 'Current quantity is at or below the critical threshold. Consider creating a purchase bill to restock.'
+                              : 'Tracked inventory item. Stock increases only when delivered bills are received into dated FEFO batches, and decreases via scanned work orders.',
+                          fields: [
+                            { label: 'Item Name', value: item.name },
+                            { label: 'Category', value: item.category || '—' },
+                            { label: 'Current Stock', value: `${item.quantity} ${item.unit || ''}`.trim() },
+                            { label: 'Critical Threshold', value: `${item.critical_level} ${item.unit || ''}`.trim() },
+                            { label: 'Has Expired Batch', value: item.has_expired_batch ? 'Yes — review required' : 'No' },
+                            { label: 'Last Updated', value: window.formatCairoDateTime(item.updated_at, false) },
+                          ],
+                          actions: [
+                            { label: '🏷 View Batches (FEFO)', primary: true, onClick: () => setViewingBatchesItem(item) },
+                            { label: '📦 Order Stock', onClick: () => setNewBillItem(item) },
+                            {
+                              label: '✏️ Edit Item',
+                              onClick: () => {
+                                setEditingItem(item);
+                                setItemModalOpen(true);
+                              },
+                            },
+                          ],
+                        });
+                      }}
+                    >
                       <td>
                         <input type="checkbox" checked={selected.has(item.id)} onChange={(e) => toggleRow(item.id, e.target.checked)} />
                       </td>
@@ -487,6 +529,7 @@ export default function WarehouseTab() {
       )}
 
       {workOrdersHistoryOpen && <WorkOrdersHistoryModal isAdmin={isAdmin} onClose={() => setWorkOrdersHistoryOpen(false)} onStockChanged={refresh} />}
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

@@ -196,12 +196,12 @@ export default function PendingSamplesTab() {
         title={t('alerts.title_pending_appointments', 'List of Pending Appointments')}
         rows={data.items}
         startIndex={(data.page - 1) * (data.per_page || 100)}
-        clickable={false}
+        clickable
         selected={selected}
         onToggleRow={toggleRow}
         onToggleAll={toggleAll}
         onCollectSample={handleCollectSample}
-        onRowClick={() => {}}
+        onRowClick={(id) => window.openVisitResultsModal(id)}
         onBulkDelete={handleBulkDelete}
         // Not wrapped in t()/data-i18n in the original (#finish-samples-btn's literal
         // textContent) — kept literal here for a faithful port.

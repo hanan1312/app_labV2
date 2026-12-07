@@ -43,10 +43,129 @@ let systemPolicies = {
 let isLoggingOut = false;
 
 // Function triggered by the new "Save Policies" button
+function validateSessionPolicyTimes(logoutTime, resumeTime) {
+    const logoutVal = (logoutTime || '').trim();
+    const resumeVal = (resumeTime || '').trim();
+
+    // Both blank = scheduled logout disabled (valid)
+    if (!logoutVal && !resumeVal) {
+        return { valid: true, summary: '' };
+    }
+    if (logoutVal && !resumeVal) {
+        return {
+            valid: false,
+            error: t('hr_policy_resume_required', 'Please set "Login Allowed Again From" before saving a Daily Logout Time.'),
+        };
+    }
+    if (!logoutVal && resumeVal) {
+        return {
+            valid: false,
+            error: t('hr_policy_logout_required', 'Please set "Daily Logout Time" as well, or clear both times to disable.'),
+        };
+    }
+
+    const parseTime = (val) => {
+        const s = val.trim().toUpperCase();
+        const m12 = s.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/);
+        if (m12) {
+            let h = parseInt(m12[1], 10);
+            const min = parseInt(m12[2], 10);
+            const mer = m12[3];
+            if (h < 1 || h > 12 || min < 0 || min > 59) return null;
+            if (mer === 'AM') h = h === 12 ? 0 : h;
+            else h = h === 12 ? 12 : h + 12;
+            return { mins: h * 60 + min, norm: `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` };
+        }
+        const m24 = s.match(/^(\d{1,2}):(\d{2})$/);
+        if (m24) {
+            const h = parseInt(m24[1], 10);
+            const min = parseInt(m24[2], 10);
+            if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+            return { mins: h * 60 + min, norm: `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}` };
+        }
+        return null;
+    };
+
+    const parsedLogout = parseTime(logoutVal);
+    const parsedResume = parseTime(resumeVal);
+    if (!parsedLogout || !parsedResume) {
+        return {
+            valid: false,
+            error: t('hr_policy_invalid_format', 'Use valid HH:MM or hh:mm AM/PM format (e.g. 22:00 / 10:00PM).'),
+        };
+    }
+
+    const lockoutMins = (parsedResume.mins - parsedLogout.mins + 1440) % 1440;
+    if (lockoutMins === 0) {
+        return {
+            valid: false,
+            error: t('hr_policy_same_time', 'Daily Logout Time and Login Allowed Again From cannot be the same time.'),
+        };
+    }
+    if (lockoutMins < 15) {
+        return {
+            valid: false,
+            error: t('hr_policy_too_short', 'Lockout window is too short (minimum 15 minutes). Choose a reasonable Login Allowed time.'),
+        };
+    }
+    if (lockoutMins > 20 * 60) {
+        return {
+            valid: false,
+            error: t('hr_policy_too_long', 'Lockout window exceeds 20 hours (would block staff almost all day). Choose a reasonable Login Allowed time.'),
+        };
+    }
+
+    const hrs = Math.floor(lockoutMins / 60);
+    const mins = lockoutMins % 60;
+    const durationText = mins ? `${hrs}h ${mins}m` : `${hrs}h`;
+    return {
+        valid: true,
+        summary: `Lockout window: ${parsedLogout.norm} → ${parsedResume.norm} (${durationText})`,
+    };
+}
+
+function updateSessionPolicyValidation() {
+    const logoutEl = document.getElementById('hr-force-logout-time');
+    const resumeEl = document.getElementById('hr-login-resume-time');
+    const msgEl = document.getElementById('hr-policy-validation-msg');
+    const saveBtn = document.getElementById('hr-save-policies-btn');
+    if (!logoutEl || !resumeEl) return { valid: true };
+
+    const check = validateSessionPolicyTimes(logoutEl.value, resumeEl.value);
+    if (saveBtn) {
+        saveBtn.disabled = !check.valid;
+        saveBtn.style.opacity = check.valid ? '1' : '0.5';
+        saveBtn.style.cursor = check.valid ? 'pointer' : 'not-allowed';
+    }
+    if (msgEl) {
+        if (!check.valid) {
+            msgEl.style.display = 'block';
+            msgEl.style.color = 'var(--danger)';
+            msgEl.textContent = `⚠️ ${check.error}`;
+        } else if (check.summary) {
+            msgEl.style.display = 'block';
+            msgEl.style.color = 'var(--ok)';
+            msgEl.textContent = `✅ ${check.summary}`;
+        } else {
+            msgEl.style.display = 'none';
+            msgEl.textContent = '';
+        }
+    }
+    return check;
+}
+
 async function saveSessionPolicies() {
+    const logoutTime = (document.getElementById('hr-force-logout-time')?.value || '').trim();
+    const resumeTime = (document.getElementById('hr-login-resume-time')?.value || '').trim();
+    const check = updateSessionPolicyValidation();
+    if (!check.valid) {
+        showAlert(check.error, 'error');
+        return;
+    }
+
     const payload = {
-        force_logout_time: document.getElementById('hr-force-logout-time').value,
-        login_resume_time: document.getElementById('hr-login-resume-time').value,
+        force_logout_time: logoutTime,
+        login_resume_time: resumeTime,
         idle_logout_timeout: document.getElementById('hr-idle-logout-timeout').value
     };
     
@@ -59,6 +178,9 @@ async function saveSessionPolicies() {
         if (response.ok) {
             showAlert(t('hr_policies_saved', 'Security policies updated successfully!'), 'success');
             applyGlobalSettings(); // Reloads settings into memory
+        } else {
+            const errBody = await response.json().catch(() => ({}));
+            showAlert(errBody.error || t('hr_policies_save_failed', 'Failed to save policies.'), 'error');
         }
     } catch (error) {
         showAlert(t('hr_policies_save_failed', 'Failed to save policies.'), 'error');
@@ -2731,9 +2853,16 @@ function openBookTestModal(clientId) {
 
     const panelContainer = document.getElementById('panel-quick-select');
     if (panelContainer) {
-        panelContainer.innerHTML = (availablePanels || []).map(p => `
-            <button type="button" class="btn ghost panel-chip" style="padding: 6px 12px; font-size: 12px;" onclick="applyPanelQuickSelect(${p.id})">🗂 ${p.name}</button>
-        `).join('');
+        panelContainer.innerHTML = (availablePanels || []).map(p => {
+            const pColor = /^#[0-9a-fA-F]{3,6}$/.test(p.color || '') ? p.color : '#5cbdb9';
+            return `
+            <button type="button" class="btn ghost panel-chip"
+                style="padding: 6px 12px; font-size: 12px; border: 1px solid ${pColor}88; border-left: 4px solid ${pColor}; background: ${pColor}1f; color: var(--text); display: inline-flex; align-items: center; gap: 6px;"
+                onclick="applyPanelQuickSelect(${p.id})">
+                <span style="width: 8px; height: 8px; border-radius: 50%; background: ${pColor}; display: inline-block;"></span>
+                ${p.name}
+            </button>`;
+        }).join('');
     }
 
     const physicianInput = document.getElementById('book-physician-name');
@@ -3478,17 +3607,30 @@ async function applyGlobalSettings() {
         const settings = await response.json();
         const timestamp = new Date().getTime(); // Force browser to refresh images
 
+        const logoutEl = document.getElementById('hr-force-logout-time');
+        const displayLogoutEl = document.getElementById('display-logout-time');
         if (settings.force_logout_time) {
             systemPolicies.forceLogoutTime = settings.force_logout_time;
-            document.getElementById('hr-force-logout-time').value = settings.force_logout_time;
-            document.getElementById('display-logout-time').textContent = `Daily logout is set to: ${settings.force_logout_time} (admins/masters exempt)`;
+            if (logoutEl) logoutEl.value = settings.force_logout_time;
+            if (displayLogoutEl) displayLogoutEl.textContent = `Daily logout is set to: ${settings.force_logout_time} (master & exempted users only are exempt)`;
+        } else {
+            systemPolicies.forceLogoutTime = null;
+            if (logoutEl) logoutEl.value = '';
+            if (displayLogoutEl) displayLogoutEl.textContent = '';
         }
 
+        const resumeEl = document.getElementById('hr-login-resume-time');
+        const displayResumeEl = document.getElementById('display-resume-time');
         if (settings.login_resume_time) {
             systemPolicies.loginResumeTime = settings.login_resume_time;
-            document.getElementById('hr-login-resume-time').value = settings.login_resume_time;
-            document.getElementById('display-resume-time').textContent = `Non-admin login resumes at: ${settings.login_resume_time}`;
+            if (resumeEl) resumeEl.value = settings.login_resume_time;
+            if (displayResumeEl) displayResumeEl.textContent = `Login resumes at: ${settings.login_resume_time}`;
+        } else {
+            systemPolicies.loginResumeTime = null;
+            if (resumeEl) resumeEl.value = '';
+            if (displayResumeEl) displayResumeEl.textContent = '';
         }
+        updateSessionPolicyValidation();
 
         if (settings.idle_logout_timeout !== undefined) {
             // Convert minutes to milliseconds for the background tracker
@@ -4220,13 +4362,13 @@ setInterval(() => {
         }
     }
 
-    // RULE 2: FORCED DAILY LOGOUT (Robust Version) — admins/masters are exempt; this is a
-    // policy for regular staff accounts only. The server enforces the same exemption
-    // independently (before_request_interceptor in main.py), so this is a UX nicety
-    // (immediate redirect in an open tab) rather than the only thing standing in the way.
-    const isAdminOrMaster = String(currentUser.id).startsWith('master_')
-        || (currentUser.role || '').toLowerCase() === 'admin';
-    if (systemPolicies.forceLogoutTime && !isAdminOrMaster) {
+    // RULE 2: FORCED DAILY LOGOUT (Robust Version) — applies to ALL users except the master
+    // account and users explicitly marked exempt in Security -> Manage Access. The server
+    // enforces the exact same rule independently (before_request_interceptor in main.py).
+    const isPolicyExempt = String(currentUser.id).startsWith('master_')
+        || Boolean(currentUser.is_master)
+        || Boolean(currentUser.exempt_from_session_policy);
+    if (systemPolicies.forceLogoutTime && !isPolicyExempt) {
         const now = new Date();
         const currentTimeStr = now.toTimeString().substring(0, 5); // Returns "HH:MM"
 
@@ -4250,23 +4392,27 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     initializePresenceTracker();
 
-    $('#hr-force-logout-time').clockpicker({
-    placement: 'bottom', // Keeps it below the input
-    align: 'left',       // Aligns to the left of the input
-    autoclose: true,
-    twelvehour: true,
-    donetext: 'Done',
-    container: 'body'
-});
+    if (typeof $ !== 'undefined' && typeof $.fn?.clockpicker === 'function') {
+        $('#hr-force-logout-time').clockpicker({
+            placement: 'bottom',
+            align: 'left',
+            autoclose: true,
+            twelvehour: true,
+            donetext: 'Done',
+            container: 'body',
+            afterDone: updateSessionPolicyValidation,
+        });
 
-    $('#hr-login-resume-time').clockpicker({
-    placement: 'bottom',
-    align: 'left',
-    autoclose: true,
-    twelvehour: true,
-    donetext: 'Done',
-    container: 'body'
-});
+        $('#hr-login-resume-time').clockpicker({
+            placement: 'bottom',
+            align: 'left',
+            autoclose: true,
+            twelvehour: true,
+            donetext: 'Done',
+            container: 'body',
+            afterDone: updateSessionPolicyValidation,
+        });
+    }
 
     console.log("Application initialization complete.");
 });

@@ -160,12 +160,12 @@ export default function TechScreenTab() {
             title={view === 'pending' ? t('tech_screen.pending_card', 'Samples Waiting For Collection') : t('tech_screen.finished_card', 'Collected (Waiting for Reports)')}
             rows={pageItems}
             startIndex={startIndex}
-            clickable={false}
+            clickable
             selected={selected}
             onToggleRow={toggleRow}
             onToggleAll={toggleAll}
             onCollectSample={handleCollectSample}
-            onRowClick={() => {}}
+            onRowClick={(id) => window.openVisitResultsModal(id)}
             onBulkDelete={handleBulkDelete}
             exportFilename={`tech_screen_${view}_report`}
             containerId="tech-screen-table"

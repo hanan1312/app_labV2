@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { useCurrentUser } from '../../lib/useCurrentUser';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface SecurityUser {
   id: number;
@@ -9,6 +10,7 @@ interface SecurityUser {
   email: string;
   role: string;
   is_active: boolean;
+  exempt_from_session_policy?: boolean;
   must_change_password: boolean;
   is_online: boolean;
   employee_id: number | null;
@@ -123,6 +125,7 @@ export default function SecurityRBACTab() {
   const [newUsername, setNewUsername] = useState('');
   const [newEmail, setNewEmail] = useState('');
   const [newRole, setNewRole] = useState('user');
+  const [newExemptPolicy, setNewExemptPolicy] = useState(false);
   const [creating, setCreating] = useState(false);
 
   // Edit User Modal
@@ -130,6 +133,7 @@ export default function SecurityRBACTab() {
   const [editRole, setEditRole] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editActive, setEditActive] = useState(true);
+  const [editExemptPolicy, setEditExemptPolicy] = useState(false);
   const [editPerms, setEditPerms] = useState<Set<string>>(new Set());
   const [modalOptions, setModalOptions] = useState<PermissionOption[]>([]);
   const [savingUser, setSavingUser] = useState(false);
@@ -146,6 +150,7 @@ export default function SecurityRBACTab() {
   // Policy & Recovery
   const [savingPolicy, setSavingPolicy] = useState(false);
   const [handlingReqId, setHandlingReqId] = useState<number | null>(null);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   const reload = () => setRefreshTick((n) => n + 1);
 
@@ -227,6 +232,7 @@ export default function SecurityRBACTab() {
           email: newEmail.trim(),
           role: newRole,
           employee_id: newEmpId ? Number(newEmpId) : null,
+          exempt_from_session_policy: newExemptPolicy,
         }),
       });
       const data = await res.json();
@@ -238,6 +244,7 @@ export default function SecurityRBACTab() {
       setNewEmpId('');
       setNewUsername('');
       setNewEmail('');
+      setNewExemptPolicy(false);
       window.alert(
         `Account created: ${data.username}\n\nTemporary Password (shown once): ${data.temp_password}\n` +
           (data.email_sent ? 'Credentials were also emailed to the user.' : 'Share this password with the user. They will be forced to change it on first login.')
@@ -256,6 +263,7 @@ export default function SecurityRBACTab() {
     setEditRole(u.role);
     setEditEmail(u.email || '');
     setEditActive(u.is_active);
+    setEditExemptPolicy(Boolean(u.exempt_from_session_policy));
     setEditPerms(new Set(u.permissions ? u.permissions.split(',').filter(Boolean) : []));
   }
 
@@ -271,7 +279,12 @@ export default function SecurityRBACTab() {
       const [uRes, pRes] = await Promise.all([
         apiFetch(`/api/auth/users/${editUser.id}`, {
           method: 'PUT',
-          body: JSON.stringify({ role: editRole, email: editEmail, is_active: editActive }),
+          body: JSON.stringify({
+            role: editRole,
+            email: editEmail,
+            is_active: editActive,
+            exempt_from_session_policy: editExemptPolicy,
+          }),
         }),
         apiFetch(`/api/auth/users/${editUser.id}/permissions`, {
           method: 'PUT',
@@ -489,19 +502,109 @@ export default function SecurityRBACTab() {
       {activeSubTab === 'users' && (
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 20 }}>
-            <div className="card" style={{ padding: 14 }}>
+            <div
+              className="card clickable-card"
+              style={{ padding: 14 }}
+              title="Click to show all users and view summary"
+              onClick={() => {
+                setStatusFilter('all');
+                setDetail({
+                  title: 'Total System Users',
+                  badge: { label: `${users.length} Account(s)`, tone: 'info' },
+                  description: 'All staff accounts configured in the lab system (excluding hidden master accounts). Clicking this card also clears the status filter.',
+                  fields: [
+                    { label: 'Total Accounts', value: String(users.length) },
+                    { label: 'Online Right Now', value: String(onlineCount) },
+                    { label: 'Awaiting First Login', value: String(firstLoginCount) },
+                    { label: 'Deactivated', value: String(deactivatedCount) },
+                  ],
+                });
+              }}
+            >
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>TOTAL USERS</div>
               <div style={{ fontSize: 24, fontWeight: 700 }}>{users.length}</div>
             </div>
-            <div className="card" style={{ padding: 14 }}>
+            <div
+              className="card clickable-card"
+              style={{ padding: 14 }}
+              title="Click to inspect online users & filter table"
+              onClick={() => {
+                setStatusFilter('online');
+                const onlineUsers = users.filter((u) => u.is_online);
+                setDetail({
+                  title: 'Online Users Right Now',
+                  badge: { label: `${onlineCount} Online`, tone: 'ok' },
+                  description: 'Staff accounts with an active session heartbeat within the last 16 minutes.',
+                  fields: [{ label: 'Currently Active', value: String(onlineCount) }],
+                  table: {
+                    heading: 'Active Sessions',
+                    columns: [
+                      { key: 'username', label: 'Username' },
+                      { key: 'role', label: 'Role' },
+                      { key: 'employee', label: 'Linked Employee' },
+                    ],
+                    rows: onlineUsers.map((u) => ({ username: u.username, role: u.role, employee: u.employee_name || '—' })),
+                    emptyText: 'No staff users are currently online.',
+                  },
+                });
+              }}
+            >
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>ONLINE NOW</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--ok)' }}>{onlineCount}</div>
             </div>
-            <div className="card" style={{ padding: 14 }}>
+            <div
+              className="card clickable-card"
+              style={{ padding: 14 }}
+              title="Click to inspect accounts awaiting first login"
+              onClick={() => {
+                setStatusFilter('first_login');
+                const pending = users.filter((u) => u.must_change_password);
+                setDetail({
+                  title: 'Awaiting First Login / Password Change',
+                  badge: { label: `${firstLoginCount} Pending`, tone: 'warn' },
+                  description: 'Accounts with a temporary password that must choose a personal password on their next sign-in.',
+                  fields: [{ label: 'Pending First Login', value: String(firstLoginCount) }],
+                  table: {
+                    heading: 'Accounts Requiring Password Change',
+                    columns: [
+                      { key: 'username', label: 'Username' },
+                      { key: 'role', label: 'Role' },
+                      { key: 'email', label: 'Email' },
+                    ],
+                    rows: pending.map((u) => ({ username: u.username, role: u.role, email: u.email || '—' })),
+                    emptyText: 'All users have completed first login.',
+                  },
+                });
+              }}
+            >
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>AWAITING FIRST LOGIN</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--warn)' }}>{firstLoginCount}</div>
             </div>
-            <div className="card" style={{ padding: 14 }}>
+            <div
+              className="card clickable-card"
+              style={{ padding: 14 }}
+              title="Click to inspect deactivated accounts"
+              onClick={() => {
+                setStatusFilter('deactivated');
+                const off = users.filter((u) => !u.is_active);
+                setDetail({
+                  title: 'Deactivated Accounts',
+                  badge: { label: `${deactivatedCount} Disabled`, tone: 'danger' },
+                  description: 'Disabled accounts cannot sign in, while preserving their historical audit logs and records.',
+                  fields: [{ label: 'Deactivated Accounts', value: String(deactivatedCount) }],
+                  table: {
+                    heading: 'Deactivated Users',
+                    columns: [
+                      { key: 'username', label: 'Username' },
+                      { key: 'role', label: 'Role' },
+                      { key: 'employee', label: 'Linked Employee' },
+                    ],
+                    rows: off.map((u) => ({ username: u.username, role: u.role, employee: u.employee_name || '—' })),
+                    emptyText: 'No accounts are currently deactivated.',
+                  },
+                });
+              }}
+            >
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>DEACTIVATED</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: '#ef4444' }}>{deactivatedCount}</div>
             </div>
@@ -553,7 +656,39 @@ export default function SecurityRBACTab() {
                 </thead>
                 <tbody>
                   {filteredUsers.map((u) => (
-                    <tr key={u.id}>
+                    <tr
+                      key={u.id}
+                      className="clickable-row"
+                      title="Click to inspect user account & permissions"
+                      onClick={(e) => {
+                        if (isInteractiveTarget(e)) return;
+                        const permList = (u.permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+                        setDetail({
+                          title: u.username,
+                          subtitle: u.employee_name ? `Linked Employee: ${u.employee_name}` : 'System User Account',
+                          badge: !u.is_active
+                            ? { label: 'Deactivated', tone: 'danger' }
+                            : u.is_online
+                              ? { label: 'Online', tone: 'ok' }
+                              : { label: 'Active', tone: 'info' },
+                          description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
+                          fields: [
+                            { label: 'Username', value: u.username },
+                            { label: 'Role', value: u.role },
+                            { label: 'Recovery Email', value: u.email || 'Not set' },
+                            { label: 'Linked Employee', value: u.employee_name || 'None' },
+                            { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
+                            { label: 'Online Status', value: u.is_online ? 'Online' : 'Offline' },
+                            {
+                              label: 'Login / Logout Hours Policy',
+                              value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
+                            },
+                            { label: `Authorized Screens (${permList.length})`, value: permList.join(', ') || 'None assigned', fullWidth: true },
+                          ],
+                          actions: isAdmin ? [{ label: '⚙️ Manage User & Permissions', primary: true, onClick: () => openUserDrawer(u) }] : undefined,
+                        });
+                      }}
+                    >
                       <td>
                         <strong>{u.username}</strong>
                         {u.employee_name && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{u.employee_name}</div>}
@@ -571,15 +706,31 @@ export default function SecurityRBACTab() {
                         </span>
                       </td>
                       <td>
-                        {!u.is_active ? (
-                          <span className="pill danger">Deactivated</span>
-                        ) : u.must_change_password ? (
-                          <span className="pill warn">First Login Pending</span>
-                        ) : u.is_online ? (
-                          <span className="pill ok">Online</span>
-                        ) : (
-                          <span className="pill ghost">Active</span>
-                        )}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                          {!u.is_active ? (
+                            <span className="pill danger">Deactivated</span>
+                          ) : u.must_change_password ? (
+                            <span className="pill warn">First Login Pending</span>
+                          ) : u.is_online ? (
+                            <span className="pill ok">Online</span>
+                          ) : (
+                            <span className="pill ghost">Active</span>
+                          )}
+                          {u.exempt_from_session_policy && (
+                            <span
+                              className="pill"
+                              title="Exempt from HR Daily Logout & Login Hours Policy"
+                              style={{
+                                background: 'rgba(92,189,185,0.16)',
+                                color: 'var(--teal)',
+                                border: '1px solid rgba(92,189,185,0.45)',
+                                fontSize: 10,
+                              }}
+                            >
+                              🔓 Policy Exempt
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td style={{ color: 'var(--muted)', fontSize: 12 }}>{u.email || '—'}</td>
                       <td style={{ textAlign: 'right' }}>
@@ -794,6 +945,21 @@ export default function SecurityRBACTab() {
                   ))}
                 </select>
               </div>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  id="create-user-exempt-session-policy"
+                  style={{ width: 16, height: 16, margin: '2px 0 0 0', accentColor: 'var(--teal)' }}
+                  checked={newExemptPolicy}
+                  onChange={(e) => setNewExemptPolicy(e.target.checked)}
+                />
+                <span style={{ fontSize: 13 }}>
+                  Exempt from Daily Logout / Login Hours Policy
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
+                    Master account is always exempt; all other users follow HR hours unless checked.
+                  </span>
+                </span>
+              </label>
               <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} disabled={creating}>
                 {creating ? 'Creating...' : 'Create & Generate Temp Password'}
               </button>
@@ -824,9 +990,25 @@ export default function SecurityRBACTab() {
               </div>
             </div>
 
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, cursor: 'pointer' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, cursor: 'pointer' }}>
               <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
               <span>Account Active (uncheck to deactivate)</span>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginBottom: 14, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                id="manage-user-exempt-session-policy"
+                style={{ width: 16, height: 16, margin: '2px 0 0 0', accentColor: 'var(--teal)' }}
+                checked={editExemptPolicy}
+                onChange={(e) => setEditExemptPolicy(e.target.checked)}
+              />
+              <span>
+                <span>Exempt from Daily Logout / Login Hours Policy</span>
+                <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
+                  Allow this user to stay signed in and log in outside HR scheduled hours (master account is always exempt).
+                </span>
+              </span>
             </label>
 
             <h4 style={{ marginBottom: 8, fontSize: 13 }}>Tab Permissions</h4>
@@ -916,6 +1098,7 @@ export default function SecurityRBACTab() {
           </div>
         </div>
       )}
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

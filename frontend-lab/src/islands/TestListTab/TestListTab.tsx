@@ -3,6 +3,7 @@ import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import ParametersModal from './ParametersModal';
 import { exportTestsWithParameters, processExcelImport } from './excelImportExport';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface LabTest {
   id: number;
@@ -24,6 +25,7 @@ const CLOSED_MODAL: ModalState = { open: false, editingId: null, name: '', sampl
 interface Panel {
   id: number;
   name: string;
+  color?: string;
   lab_test_ids: number[];
   tests: { id: number; name: string }[];
 }
@@ -31,10 +33,35 @@ interface Panel {
 interface PanelFormState {
   editingId: number | null;
   name: string;
+  color: string;
   selectedTestIds: Set<number>;
 }
 
-const NEW_PANEL_FORM: PanelFormState = { editingId: null, name: '', selectedTestIds: new Set() };
+const PANEL_COLOR_PRESETS = [
+  '#5cbdb9', // Teal
+  '#3b82f6', // Blue
+  '#8b5cf6', // Violet
+  '#ec4899', // Rose
+  '#f59e0b', // Amber
+  '#10b981', // Emerald
+  '#ef4444', // Crimson
+  '#06b6d4', // Cyan
+];
+
+const DEFAULT_PANEL_COLOR = PANEL_COLOR_PRESETS[0];
+
+const NEW_PANEL_FORM: PanelFormState = {
+  editingId: null,
+  name: '',
+  color: DEFAULT_PANEL_COLOR,
+  selectedTestIds: new Set(),
+};
+
+function pickNextPanelColor(existingPanels: Panel[]): string {
+  const used = new Set(existingPanels.map((p) => (p.color || '').toLowerCase()));
+  const unused = PANEL_COLOR_PRESETS.find((c) => !used.has(c.toLowerCase()));
+  return unused || PANEL_COLOR_PRESETS[existingPanels.length % PANEL_COLOR_PRESETS.length];
+}
 
 export default function TestListTab() {
   const { t } = useTranslations();
@@ -48,12 +75,14 @@ export default function TestListTab() {
   const [panels, setPanels] = useState<Panel[]>([]);
   const [panelsModalOpen, setPanelsModalOpen] = useState(false);
   const [panelForm, setPanelForm] = useState<PanelFormState>(NEW_PANEL_FORM);
+  const [panelTestSearch, setPanelTestSearch] = useState('');
 
   const [paramsModal, setParamsModal] = useState<{ open: boolean; testId: number | null; testName: string }>({
     open: false,
     testId: null,
     testName: '',
   });
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   async function refetch() {
     try {
@@ -67,12 +96,15 @@ export default function TestListTab() {
     }
   }
 
-  async function refetchPanels() {
+  async function refetchPanels(): Promise<Panel[]> {
     try {
       const res = await apiFetch('/api/panels');
-      setPanels(res.ok ? await res.json() : []);
+      const data: Panel[] = res.ok ? await res.json() : [];
+      setPanels(data);
+      return data;
     } catch {
       setPanels([]);
+      return [];
     }
   }
 
@@ -96,22 +128,45 @@ export default function TestListTab() {
   // Mirrors refetchEverywhere() above: the still-vanilla Book Test modal's quick-select
   // (applyPanelQuickSelect(), script_lab.js) reads the `availablePanels` global directly,
   // populated by window.fetchPanels() — call it after any write here too.
-  async function refetchPanelsEverywhere() {
-    await refetchPanels();
+  async function refetchPanelsEverywhere(): Promise<Panel[]> {
+    const fresh = await refetchPanels();
     window.fetchPanels();
+    return fresh;
   }
 
   function openPanelsModal() {
-    setPanelForm(NEW_PANEL_FORM);
+    setPanelForm({
+      editingId: null,
+      name: '',
+      color: pickNextPanelColor(panels),
+      selectedTestIds: new Set(),
+    });
+    setPanelTestSearch('');
     setPanelsModalOpen(true);
   }
 
   function closePanelsModal() {
     setPanelsModalOpen(false);
+    setPanelTestSearch('');
   }
 
   function editPanelForm(panel: Panel) {
-    setPanelForm({ editingId: panel.id, name: panel.name, selectedTestIds: new Set(panel.lab_test_ids) });
+    setPanelForm({
+      editingId: panel.id,
+      name: panel.name,
+      color: panel.color || DEFAULT_PANEL_COLOR,
+      selectedTestIds: new Set(panel.lab_test_ids),
+    });
+  }
+
+  function startNewPanelForm() {
+    setPanelForm({
+      editingId: null,
+      name: '',
+      color: pickNextPanelColor(panels),
+      selectedTestIds: new Set(),
+    });
+    setPanelTestSearch('');
   }
 
   function togglePanelTestId(id: number, checked: boolean) {
@@ -138,10 +193,17 @@ export default function TestListTab() {
     try {
       const url = panelForm.editingId ? `/api/panels/${panelForm.editingId}` : '/api/panels';
       const method = panelForm.editingId ? 'PUT' : 'POST';
-      const res = await apiFetch(url, { method, body: JSON.stringify({ name, lab_test_ids }) });
+      const color = panelForm.color || DEFAULT_PANEL_COLOR;
+      const res = await apiFetch(url, { method, body: JSON.stringify({ name, color, lab_test_ids }) });
       if (!res.ok) throw new Error('Server rejected panel save');
-      await refetchPanelsEverywhere();
-      setPanelForm(NEW_PANEL_FORM);
+      const freshPanels = await refetchPanelsEverywhere();
+      setPanelForm({
+        editingId: null,
+        name: '',
+        color: pickNextPanelColor(freshPanels),
+        selectedTestIds: new Set(),
+      });
+      setPanelTestSearch('');
       window.showAlert(t('alerts.panel_saved', 'Panel saved!'), 'success');
     } catch (err) {
       window.showAlert(t('alerts.panel_save_error', 'Error saving panel: {msg}', { msg: err instanceof Error ? err.message : String(err) }), 'error');
@@ -169,6 +231,28 @@ export default function TestListTab() {
         test.name.toLowerCase().includes(searchTerm) || (test.sample_type || '').toLowerCase().includes(searchTerm)
     );
   }, [tests, searchTerm]);
+
+  const panelTestSearchTerm = panelTestSearch.trim().toLowerCase();
+  const filteredPanelTests = useMemo(() => {
+    if (!panelTestSearchTerm) return tests;
+    return tests.filter(
+      (test) =>
+        test.name.toLowerCase().includes(panelTestSearchTerm) ||
+        (test.sample_type || '').toLowerCase().includes(panelTestSearchTerm)
+    );
+  }, [tests, panelTestSearchTerm]);
+
+  const panelsByTestId = useMemo(() => {
+    const map = new Map<number, Panel[]>();
+    for (const p of panels) {
+      for (const tid of p.lab_test_ids || []) {
+        const list = map.get(tid) || [];
+        list.push(p);
+        map.set(tid, list);
+      }
+    }
+    return map;
+  }, [panels]);
 
   // Nudges toward "+ Add New Test" when a search turns up nothing — see openAddModal(),
   // which pre-fills the search term into the name field so acting on it is one click.
@@ -398,14 +482,73 @@ export default function TestListTab() {
             </thead>
             <tbody>
               {filtered.map((test) => (
-                <tr key={test.id}>
+                <tr
+                  key={test.id}
+                  className="clickable-row"
+                  title="Click to inspect test details"
+                  onClick={(e) => {
+                    if (isInteractiveTarget(e)) return;
+                    setDetail({
+                      title: test.name,
+                      subtitle: `Catalog Test #${test.id}`,
+                      badge: { label: `${Number(test.price).toFixed(2)} EGP`, tone: 'ok' },
+                      description: 'Catalog definition used during test booking, sample-tube barcode generation, pricing quotes, and structured result entry.',
+                      fields: [
+                        { label: 'Test Name', value: test.name },
+                        { label: 'Required Sample Type', value: test.sample_type || 'Unspecified' },
+                        { label: 'Standard Price', value: `${Number(test.price).toFixed(2)} EGP` },
+                        { label: 'Catalog ID', value: `#${test.id}` },
+                        ...((panelsByTestId.get(test.id)?.length || 0) > 0
+                          ? [{
+                              label: 'Assigned Panels',
+                              value: (panelsByTestId.get(test.id) || []).map((p) => p.name).join(', '),
+                              fullWidth: true,
+                            }]
+                          : []),
+                      ],
+                      actions: [
+                        { label: '🧪 Configure Parameters', primary: true, onClick: () => setParamsModal({ open: true, testId: test.id, testName: test.name }) },
+                        { label: '✏️ Edit Test', onClick: () => openEditModal(test) },
+                      ],
+                    });
+                  }}
+                >
                   <td>
                     <input type="checkbox" checked={selectedIds.has(test.id)} onChange={(e) => toggleSelect(test.id, e.target.checked)} />
                   </td>
                   <td>
                     <strong>{test.id}</strong>
                   </td>
-                  <td>{test.name}</td>
+                  <td>
+                    <div>{test.name}</div>
+                    {(panelsByTestId.get(test.id)?.length || 0) > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
+                        {(panelsByTestId.get(test.id) || []).map((p) => {
+                          const pColor = p.color || DEFAULT_PANEL_COLOR;
+                          return (
+                            <span
+                              key={p.id}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: '1px 7px',
+                                borderRadius: 999,
+                                background: `${pColor}20`,
+                                color: pColor,
+                                border: `1px solid ${pColor}66`,
+                              }}
+                            >
+                              <span style={{ width: 6, height: 6, borderRadius: '50%', background: pColor }} />
+                              {p.name}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </td>
                   <td style={{ color: 'var(--muted)' }}>{test.sample_type || 'Unspecified'}</td>
                   <td style={{ color: 'var(--ok)', fontWeight: 600 }}>{Number(test.price).toFixed(2)} EGP</td>
                   <td style={{ textAlign: 'right' }}>
@@ -493,70 +636,193 @@ export default function TestListTab() {
       </div>
 
       <div id="panels-modal" className="modal" style={{ display: panelsModalOpen ? 'block' : 'none' }}>
-        <div className="modal-content glass-panel" style={{ maxWidth: 700 }}>
+        <div className="modal-content glass-panel" style={{ maxWidth: 780 }}>
           <span className="close" onClick={closePanelsModal}>
             &times;
           </span>
           <h2 style={{ marginBottom: 5, color: 'var(--text)' }}>Test Panels</h2>
           <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 15 }}>
-            Bundle tests that are commonly ordered together (e.g. "Lipid Profile") for quick-select while booking.
+            Bundle tests that are commonly ordered together (e.g. "Lipid Profile") with a custom color for quick-select while booking.
             Purely a shortcut — the technician can still add/remove individual tests afterward.
           </p>
 
           <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap' }}>
-            <div style={{ flex: 1, minWidth: 200 }}>
+            <div style={{ flex: 1, minWidth: 210 }}>
               <h4 style={{ color: 'var(--muted)', marginBottom: 8, fontSize: 12, textTransform: 'uppercase' }}>Existing Panels</h4>
-              <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+              <div style={{ maxHeight: 360, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
                 {panels.length === 0 ? (
                   <p style={{ color: 'var(--muted)', fontSize: 13 }}>
                     {t('alerts.empty_no_panels', 'No panels yet — create one on the right.')}
                   </p>
                 ) : (
-                  panels.map((p) => (
-                    <div
-                      key={p.id}
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        padding: 8,
-                        borderBottom: '1px solid rgba(255,255,255,0.05)',
-                      }}
-                    >
-                      <span>
-                        {p.name} <span style={{ color: 'var(--muted)', fontSize: 11 }}>({p.tests.length} tests)</span>
-                      </span>
-                      <div>
-                        <span style={{ cursor: 'pointer', marginRight: 10 }} onClick={() => editPanelForm(p)} title="Edit">
-                          ✏️
+                  panels.map((p) => {
+                    const pColor = p.color || DEFAULT_PANEL_COLOR;
+                    const isEditing = panelForm.editingId === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          borderLeft: `4px solid ${pColor}`,
+                          border: `1px solid ${isEditing ? pColor : `${pColor}44`}`,
+                          borderLeftWidth: 4,
+                          background: isEditing ? `${pColor}22` : `${pColor}10`,
+                          cursor: 'pointer',
+                        }}
+                        onClick={() => editPanelForm(p)}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                          <span
+                            style={{
+                              width: 10,
+                              height: 10,
+                              borderRadius: '50%',
+                              background: pColor,
+                              flexShrink: 0,
+                              boxShadow: `0 0 0 2px ${pColor}33`,
+                            }}
+                          />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            <strong>{p.name}</strong>{' '}
+                            <span style={{ color: 'var(--muted)', fontSize: 11 }}>({p.tests.length} tests)</span>
+                          </span>
                         </span>
-                        <span style={{ cursor: 'pointer', color: 'var(--danger)' }} onClick={() => handleDeletePanel(p.id)} title="Delete">
-                          🗑️
-                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                          <span style={{ cursor: 'pointer' }} onClick={() => editPanelForm(p)} title="Edit">
+                            ✏️
+                          </span>
+                          <span style={{ cursor: 'pointer', color: 'var(--danger)' }} onClick={() => handleDeletePanel(p.id)} title="Delete">
+                            🗑️
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
-              <button type="button" className="btn ghost" style={{ marginTop: 12, width: '100%' }} onClick={() => setPanelForm(NEW_PANEL_FORM)}>
+              <button type="button" className="btn ghost" style={{ marginTop: 12, width: '100%' }} onClick={startNewPanelForm}>
                 + New Panel
               </button>
             </div>
-            <div style={{ flex: 1.4, minWidth: 260, background: 'rgba(0,0,0,0.2)', padding: 15, borderRadius: 8 }}>
-              <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>
-                Panel Name
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Lipid Profile"
-                style={{ width: '100%', marginBottom: 15 }}
-                value={panelForm.name}
-                onChange={(e) => setPanelForm((f) => ({ ...f, name: e.target.value }))}
-              />
+            <div style={{ flex: 1.5, minWidth: 290, background: 'var(--subpanel-bg)', padding: 15, borderRadius: 8, border: '1px solid var(--border)' }}>
+              <div style={{ display: 'flex', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
+                <div style={{ flex: 1 }}>
+                  <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>
+                    Panel Name
+                  </label>
+                  <input
+                    type="text"
+                    id="panel-name-input"
+                    placeholder="e.g. Lipid Profile"
+                    style={{ width: '100%' }}
+                    value={panelForm.name}
+                    onChange={(e) => setPanelForm((f) => ({ ...f, name: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>
+                    Color
+                  </label>
+                  <input
+                    type="color"
+                    id="panel-color-input"
+                    aria-label="Panel custom color"
+                    value={panelForm.color || DEFAULT_PANEL_COLOR}
+                    onChange={(e) => setPanelForm((f) => ({ ...f, color: e.target.value }))}
+                    style={{ height: 38, width: 48, padding: 2, cursor: 'pointer', borderRadius: 6 }}
+                  />
+                </div>
+              </div>
 
-              <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase', display: 'block', marginBottom: 5 }}>
-                Member Tests
-              </label>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  {PANEL_COLOR_PRESETS.map((preset) => {
+                    const active = (panelForm.color || DEFAULT_PANEL_COLOR).toLowerCase() === preset.toLowerCase();
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        title={`Use color ${preset}`}
+                        onClick={() => setPanelForm((f) => ({ ...f, color: preset }))}
+                        style={{
+                          width: 22,
+                          height: 22,
+                          borderRadius: '50%',
+                          background: preset,
+                          border: active ? '2px solid var(--text)' : '2px solid transparent',
+                          boxShadow: active ? `0 0 0 2px ${preset}66` : 'none',
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+                <span
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    padding: '3px 10px',
+                    borderRadius: 999,
+                    background: `${panelForm.color || DEFAULT_PANEL_COLOR}22`,
+                    color: panelForm.color || DEFAULT_PANEL_COLOR,
+                    border: `1px solid ${panelForm.color || DEFAULT_PANEL_COLOR}88`,
+                  }}
+                >
+                  <span style={{ width: 8, height: 8, borderRadius: '50%', background: panelForm.color || DEFAULT_PANEL_COLOR }} />
+                  {panelForm.name.trim() || 'Panel Preview'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase', margin: 0 }}>
+                  Member Tests
+                </label>
+                <span style={{ fontSize: 11, color: 'var(--teal)', fontWeight: 600 }}>
+                  Selected: {panelForm.selectedTestIds.size}
+                </span>
+              </div>
+
+              <div className="search-box" style={{ margin: '0 0 10px 0', width: '100%', maxWidth: '100%' }}>
+                <span className="search-icon">⌕</span>
+                <input
+                  id="panel-tests-search"
+                  type="text"
+                  placeholder={t('tests.panel_search_placeholder', 'Search tests by name or sample type...')}
+                  value={panelTestSearch}
+                  onChange={(e) => setPanelTestSearch(e.target.value)}
+                  style={{ paddingRight: panelTestSearch ? 28 : undefined }}
+                />
+                {panelTestSearch && (
+                  <button
+                    type="button"
+                    aria-label="Clear test search"
+                    onClick={() => setPanelTestSearch('')}
+                    style={{
+                      position: 'absolute',
+                      right: 8,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'transparent',
+                      border: 'none',
+                      color: 'var(--muted)',
+                      cursor: 'pointer',
+                      fontSize: 14,
+                      padding: 2,
+                    }}
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
+
               <div
                 style={{
                   maxHeight: 220,
@@ -564,26 +830,56 @@ export default function TestListTab() {
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: 6,
-                  background: 'rgba(0,0,0,0.2)',
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
                   padding: 10,
                   borderRadius: 6,
                 }}
               >
-                {tests.map((test) => (
-                  <label key={test.id} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={panelForm.selectedTestIds.has(test.id)}
-                      onChange={(e) => togglePanelTestId(test.id, e.target.checked)}
-                    />
-                    {test.name}
-                  </label>
-                ))}
+                {filteredPanelTests.length === 0 ? (
+                  <div style={{ gridColumn: '1 / -1', textAlign: 'center', color: 'var(--muted)', fontSize: 12, padding: 12 }}>
+                    No tests match &ldquo;{panelTestSearch.trim()}&rdquo;.
+                  </div>
+                ) : (
+                  filteredPanelTests.map((test) => {
+                    const checked = panelForm.selectedTestIds.has(test.id);
+                    const pColor = panelForm.color || DEFAULT_PANEL_COLOR;
+                    return (
+                      <label
+                        key={test.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          fontSize: 13,
+                          cursor: 'pointer',
+                          padding: '4px 6px',
+                          borderRadius: 6,
+                          background: checked ? `${pColor}22` : 'transparent',
+                          border: checked ? `1px solid ${pColor}66` : '1px solid transparent',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => togglePanelTestId(test.id, e.target.checked)}
+                          style={{ accentColor: pColor }}
+                        />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {test.name}
+                          {test.sample_type ? (
+                            <span style={{ display: 'block', fontSize: 10, color: 'var(--muted)' }}>{test.sample_type}</span>
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })
+                )}
               </div>
 
               <div style={{ textAlign: 'right', marginTop: 15 }}>
                 <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} onClick={handleSavePanel}>
-                  Save Panel
+                  {panelForm.editingId ? 'Update Panel' : 'Save Panel'}
                 </button>
               </div>
             </div>
@@ -597,6 +893,7 @@ export default function TestListTab() {
         testName={paramsModal.testName}
         onClose={() => setParamsModal({ open: false, testId: null, testName: '' })}
       />
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

@@ -486,6 +486,8 @@ with app.app_context():
             "ALTER TABLE lab_config ADD COLUMN lockout_duration_minutes INTEGER DEFAULT 5",
             "ALTER TABLE lab_config ADD COLUMN login_notice TEXT DEFAULT ''",
             "ALTER TABLE lab_config ADD COLUMN show_demo_accounts BOOLEAN DEFAULT 0",
+            "ALTER TABLE test_panels ADD COLUMN color VARCHAR(20) DEFAULT '#5cbdb9'",
+            "ALTER TABLE users ADD COLUMN exempt_from_session_policy BOOLEAN DEFAULT 0",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -628,14 +630,25 @@ def before_request_interceptor():
     # configured window started (the client-side timer in script_lab.js handles the common
     # case of an open tab, but this covers a backgrounded/idle tab that never gets the memo,
     # and is authoritative either way). Mirrors the matching check in login() for new logins;
-    # admins/masters are exempt from both.
+    # applies to ALL users except master accounts and users explicitly marked exempt in
+    # Security -> Manage Access.
     if request.path.startswith('/api/') and request.path not in ['/api/auth/login', '/api/auth/logout']:
-        role = (session.get('role') or '').lower()
         user_id = str(session.get('user_id', ''))
-        if 'user_id' in session and role != 'admin' and not user_id.startswith('master_'):
-            if is_login_blocked_for_regular_users(LabConfig.get_config()):
+        if 'user_id' in session and not user_id.startswith('master_'):
+            u_policy = db.session.get(User, session['user_id'])
+            uname = (u_policy.username or '').lower() if u_policy else ''
+            urole = (u_policy.role or '').lower() if u_policy else ''
+            is_exempt = bool(
+                u_policy and (
+                    bool(u_policy.exempt_from_session_policy)
+                    or uname.endswith('_master')
+                    or urole.endswith('_master')
+                    or uname in ('lab_master', 'clnc_master')
+                )
+            )
+            if not is_exempt and is_login_blocked_for_regular_users(LabConfig.get_config()):
                 session.clear()
-                return jsonify({'error': 'System access is currently restricted for non-admin accounts.'}), 401
+                return jsonify({'error': 'System access is currently restricted outside allowed login hours.'}), 401
 
     # 4. ROLE SIGN-IN SUSPENSION & ACCOUNT DEACTIVATION (master_* always exempt)
     if request.path.startswith('/api/') and request.path not in PUBLIC_API_PATHS:
@@ -808,10 +821,58 @@ def save_lab_settings():
     if 'require_results_approval' in data:
         config.require_results_approval = bool(data['require_results_approval'])
     # --- NEW SECURITY POLICIES ---
-    if 'force_logout_time' in data:
-        config.force_logout_time = data['force_logout_time']
-    if 'login_resume_time' in data:
-        config.login_resume_time = data['login_resume_time']
+    if 'force_logout_time' in data or 'login_resume_time' in data:
+        logout_val = (data.get('force_logout_time', config.force_logout_time) or '').strip()
+        resume_val = (data.get('login_resume_time', config.login_resume_time) or '').strip()
+
+        if bool(logout_val) != bool(resume_val):
+            return jsonify({
+                'error': 'Both Daily Logout Time and Login Allowed Again From must be set together (or leave both empty to disable).'
+            }), 400
+
+        if logout_val and resume_val:
+            def _parse_time_to_hhmm(val):
+                import re
+                s = val.strip().upper()
+                m12 = re.match(r'^(\d{1,2}):(\d{2})\s*(AM|PM)$', s)
+                if m12:
+                    h, mins, mer = int(m12.group(1)), int(m12.group(2)), m12.group(3)
+                    if not (1 <= h <= 12 and 0 <= mins <= 59):
+                        return None
+                    if mer == 'AM':
+                        h = 0 if h == 12 else h
+                    else:
+                        h = 12 if h == 12 else h + 12
+                    return h * 60 + mins, f'{h:02d}:{mins:02d}'
+                m24 = re.match(r'^(\d{1,2}):(\d{2})$', s)
+                if m24:
+                    h, mins = int(m24.group(1)), int(m24.group(2))
+                    if not (0 <= h <= 23 and 0 <= mins <= 59):
+                        return None
+                    return h * 60 + mins, f'{h:02d}:{mins:02d}'
+                return None
+
+            parsed_logout = _parse_time_to_hhmm(logout_val)
+            parsed_resume = _parse_time_to_hhmm(resume_val)
+            if parsed_logout is None or parsed_resume is None:
+                return jsonify({'error': 'Times must use valid HH:MM or hh:mm AM/PM format (e.g. 22:00 / 10:00PM).'}), 400
+
+            logout_mins, logout_norm = parsed_logout
+            resume_mins, resume_norm = parsed_resume
+
+            lockout_mins = (resume_mins - logout_mins) % (24 * 60)
+            if lockout_mins == 0:
+                return jsonify({'error': 'Daily Logout Time and Login Allowed Again From cannot be the same time.'}), 400
+            if lockout_mins < 15:
+                return jsonify({'error': 'Lockout window is too short (minimum 15 minutes). Please choose a reasonable login resume time.'}), 400
+            if lockout_mins > 20 * 60:
+                return jsonify({'error': 'Lockout window exceeds 20 hours (would block staff almost all day). Please choose a reasonable login resume time.'}), 400
+
+            logout_val = logout_norm
+            resume_val = resume_norm
+
+        config.force_logout_time = logout_val or None
+        config.login_resume_time = resume_val or None
     if 'idle_logout_timeout' in data:
         config.idle_logout_timeout = int(data['idle_logout_timeout'])
     if 'theme' in data and data['theme'] in VALID_THEMES:
@@ -1388,6 +1449,13 @@ def delete_test(test_id):
 # Purely a UI convenience: member tests are just regular VisitTest rows, same as if checked
 # one at a time. Starts empty; admin creates/edits/deletes freely (no seeded defaults). ---
 
+def _sanitize_panel_color(raw_color, default='#5cbdb9'):
+    val = (raw_color or '').strip()
+    if re.fullmatch(r'#[0-9a-fA-F]{6}|#[0-9a-fA-F]{3}', val):
+        return val
+    return default
+
+
 @app.route('/api/panels', methods=['GET'])
 def get_all_panels():
     panels = TestPanel.query.all()
@@ -1397,12 +1465,18 @@ def get_all_panels():
     tests_by_panel = {}
     for it in items:
         tests_by_panel.setdefault(it.panel_id, []).append(it.lab_test_id)
-    lab_tests_by_id = {t.id: t.name for t in LabTest.query.all()}
+    lab_tests_by_id = {t.id: t for t in LabTest.query.all()}
     return jsonify([{
         'id': p.id,
         'name': p.name,
+        'color': p.color or '#5cbdb9',
         'lab_test_ids': tests_by_panel.get(p.id, []),
-        'tests': [{'id': tid, 'name': lab_tests_by_id.get(tid)} for tid in tests_by_panel.get(p.id, [])],
+        'tests': [{
+            'id': tid,
+            'name': lab_tests_by_id[tid].name if tid in lab_tests_by_id else None,
+            'price': lab_tests_by_id[tid].price if tid in lab_tests_by_id else 0,
+            'sample_type': lab_tests_by_id[tid].sample_type if tid in lab_tests_by_id else 'Unspecified',
+        } for tid in tests_by_panel.get(p.id, [])],
     } for p in panels])
 
 
@@ -1411,13 +1485,13 @@ def create_panel():
     data = request.json or {}
     if not data.get('name'):
         return jsonify({'error': 'Missing required field: name'}), 400
-    panel = TestPanel(name=data['name'])
+    panel = TestPanel(name=data['name'], color=_sanitize_panel_color(data.get('color')))
     db.session.add(panel)
     db.session.commit()
     for i, test_id in enumerate(data.get('lab_test_ids', [])):
         db.session.add(TestPanelItem(panel_id=panel.id, lab_test_id=test_id, position=i))
     db.session.commit()
-    return jsonify({'success': True, 'id': panel.id}), 201
+    return jsonify({'success': True, 'id': panel.id, 'color': panel.color}), 201
 
 
 @app.route('/api/panels/<int:panel_id>', methods=['PUT'])
@@ -1427,11 +1501,13 @@ def update_panel(panel_id):
         return jsonify({'error': 'Panel not found'}), 404
     data = request.json or {}
     panel.name = data.get('name', panel.name)
+    if 'color' in data:
+        panel.color = _sanitize_panel_color(data.get('color'), default=panel.color or '#5cbdb9')
     TestPanelItem.query.filter_by(panel_id=panel_id).delete()
     for i, test_id in enumerate(data.get('lab_test_ids', [])):
         db.session.add(TestPanelItem(panel_id=panel_id, lab_test_id=test_id, position=i))
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'color': panel.color})
 
 
 @app.route('/api/panels/<int:panel_id>', methods=['DELETE'])

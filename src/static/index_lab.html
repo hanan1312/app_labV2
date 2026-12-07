@@ -158,16 +158,16 @@
                         
                         <div style="flex: 1;">
                             <label style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block;">Daily Logout Time</label>
-                            <input type="text" id="hr-force-logout-time" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
+                            <input type="text" id="hr-force-logout-time" placeholder="HH:MM (e.g. 22:00)" oninput="updateSessionPolicyValidation()" onchange="updateSessionPolicyValidation()" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
                             <p id="display-logout-time" style="font-size: 10px; color: var(--teal); margin-top: 5px;"></p>
-                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Admins and master accounts are never force-logged-out by this.</p>
+                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Applies to all users except the master account and users exempted in Security → Manage Access.</p>
                         </div>
 
                         <div style="flex: 1;">
                             <label style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block;">Login Allowed Again From</label>
-                            <input type="text" id="hr-login-resume-time" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
+                            <input type="text" id="hr-login-resume-time" placeholder="HH:MM (e.g. 06:00)" oninput="updateSessionPolicyValidation()" onchange="updateSessionPolicyValidation()" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
                             <p id="display-resume-time" style="font-size: 10px; color: var(--teal); margin-top: 5px;"></p>
-                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Non-admin staff can't log back in between the daily logout time and this time.</p>
+                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Required whenever Daily Logout Time is set (reasonable window: 15 mins – 20 hrs).</p>
                         </div>
 
                         <div>
@@ -180,7 +180,8 @@
                             </select>
                         </div>
                         
-                        <button class="btn" style="background: var(--surface-2); color: white; border: 1px solid var(--border);" onclick="saveSessionPolicies()">💾 Save Policies</button>
+                        <button id="hr-save-policies-btn" class="btn" style="background: var(--surface-2); color: var(--text); border: 1px solid var(--border);" onclick="saveSessionPolicies()">💾 Save Policies</button>
+                        <div id="hr-policy-validation-msg" style="flex-basis: 100%; font-size: 12px; margin-top: -6px; display: none;"></div>
                     </div>
 
                     <!-- Attendance Policy + Holidays migrated to React — portaled by

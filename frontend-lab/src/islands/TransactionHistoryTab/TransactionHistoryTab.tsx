@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import CompletePaymentModal from './CompletePaymentModal';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 export interface TransactionRow {
   id: number;
@@ -58,6 +59,7 @@ export default function TransactionHistoryTab() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [deleting, setDeleting] = useState(false);
   const [completePaymentRow, setCompletePaymentRow] = useState<TransactionRow | null>(null);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   useEffect(() => {
     const params = new URLSearchParams({ page: String(page), per_page: '100' });
@@ -197,15 +199,64 @@ export default function TransactionHistoryTab() {
       </div>
 
       <div style={{ display: 'flex', gap: 15, marginBottom: 20, flexWrap: 'wrap' }}>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for details about today's collections"
+          onClick={() =>
+            setDetail({
+              title: t('history.total_today', 'Total Paid Today'),
+              badge: { label: `${summary.today.toFixed(2)} EGP`, tone: 'ok' },
+              description: 'Total cash/card/transfer payments collected from patients today (based on Cairo local date).',
+              fields: [
+                { label: 'Collected Today', value: `${summary.today.toFixed(2)} EGP` },
+                { label: 'Collected This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Collected This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+                { label: 'Unpaid in Current Filter', value: `${data.total_remaining.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('history.total_today', 'Total Paid Today')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--ok)' }}>{summary.today.toFixed(2)} EGP</div>
         </div>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for details about this week's collections"
+          onClick={() =>
+            setDetail({
+              title: t('history.total_week', 'Total Paid This Week'),
+              badge: { label: `${summary.this_week.toFixed(2)} EGP`, tone: 'ok' },
+              description: 'Cumulative patient payments received over the last 7 days across all payment methods.',
+              fields: [
+                { label: 'Collected This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Collected Today', value: `${summary.today.toFixed(2)} EGP` },
+                { label: 'Collected This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('history.total_week', 'Total Paid This Week')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--ok)' }}>{summary.this_week.toFixed(2)} EGP</div>
         </div>
-        <div className="card" style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}>
+        <div
+          className="card clickable-card"
+          style={{ flex: 1, minWidth: 160, padding: 16, textAlign: 'center' }}
+          title="Click for details about this month's collections"
+          onClick={() =>
+            setDetail({
+              title: t('history.total_month', 'Total Paid This Month'),
+              badge: { label: `${summary.this_month.toFixed(2)} EGP`, tone: 'ok' },
+              description: 'Total patient payments collected during the current calendar month.',
+              fields: [
+                { label: 'Collected This Month', value: `${summary.this_month.toFixed(2)} EGP` },
+                { label: 'Collected This Week', value: `${summary.this_week.toFixed(2)} EGP` },
+                { label: 'Collected Today', value: `${summary.today.toFixed(2)} EGP` },
+              ],
+            })
+          }
+        >
           <div style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)' }}>{t('history.total_month', 'Total Paid This Month')}</div>
           <div style={{ fontSize: 22, fontWeight: 'bold', color: 'var(--ok)' }}>{summary.this_month.toFixed(2)} EGP</div>
         </div>
@@ -304,7 +355,39 @@ export default function TransactionHistoryTab() {
                   {data.items.map((row) => {
                     const remaining = row.remaining_fees || 0;
                     return (
-                      <tr key={row.id}>
+                      <tr
+                        key={row.id}
+                        className="clickable-row"
+                        title="Click to inspect full payment breakdown"
+                        onClick={(e) => {
+                          if (isInteractiveTarget(e)) return;
+                          const paid = row.amount_paid ?? row.final_payment;
+                          setDetail({
+                            title: `Transaction ${row.transaction_id}`,
+                            subtitle: `${row.patient_name} • ${window.formatCairoDateTime(row.date, false)}`,
+                            badge: remaining > 0 ? { label: `${remaining.toFixed(2)} EGP Owed`, tone: 'danger' } : { label: 'Fully Paid', tone: 'ok' },
+                            description:
+                              remaining > 0
+                                ? 'This billing record has an unpaid balance remaining. Use "Complete Payment" to collect a follow-up installment or settle it in full.'
+                                : 'This billing record has been paid in full.',
+                            fields: [
+                              { label: 'Patient', value: row.patient_name },
+                              { label: 'Transaction ID', value: row.transaction_id },
+                              { label: 'Payment Date', value: window.formatCairoDateTime(row.date, false) },
+                              { label: 'Payment Method', value: row.payment_method || '—' },
+                              { label: 'Discount Applied', value: `${row.discount_percentage}%` },
+                              { label: 'Total Due (After Discount)', value: `${row.final_payment.toFixed(2)} EGP` },
+                              { label: 'Amount Paid', value: `${paid.toFixed(2)} EGP` },
+                              { label: 'Remaining Fees', value: `${remaining.toFixed(2)} EGP` },
+                              { label: 'Tests Included', value: row.tests.join(', ') || '—', fullWidth: true },
+                            ],
+                            actions:
+                              remaining > 0
+                                ? [{ label: '💰 Complete Payment', primary: true, onClick: () => setCompletePaymentRow(row) }]
+                                : undefined,
+                          });
+                        }}
+                      >
                         <td>
                           <input type="checkbox" checked={selected.has(row.id)} onChange={(e) => toggleRow(row.id, e.target.checked)} />
                         </td>
@@ -354,6 +437,7 @@ export default function TransactionHistoryTab() {
           }}
         />
       )}
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

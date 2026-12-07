@@ -22,6 +22,7 @@ class User(db.Model):
     employee_id = db.Column(db.Integer, db.ForeignKey('employees.id', ondelete='SET NULL'), nullable=True)
     failed_login_attempts = db.Column(db.Integer, default=0)
     locked_until = db.Column(db.DateTime, nullable=True)
+    exempt_from_session_policy = db.Column(db.Boolean, default=False)
     # permissions used to live here as a comma-separated string; now in user_permissions
     # (see src/models/junctions.py) — DEFAULT_PERMISSIONS there replaces this column's default=.
 
@@ -48,6 +49,7 @@ class User(db.Model):
             'email': self.email,
             'role': self.role,
             'is_active': self.is_active,
+            'exempt_from_session_policy': bool(self.exempt_from_session_policy),
             'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
             'last_login': utc_to_cairo(self.last_login).isoformat() if self.last_login else None
         }

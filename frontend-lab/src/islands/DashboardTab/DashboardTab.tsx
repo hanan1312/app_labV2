@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import VisitsTable, { type VisitRow } from './VisitsTable';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface ClientRow {
   id: number;
@@ -111,6 +112,7 @@ export default function DashboardTab() {
   const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', unfinishedOnly: false });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [pagedVisits, setPagedVisits] = useState<PagedVisits>(EMPTY_PAGED);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   // Full clients+visits fetch — needed for the default view's KPI counts/chart/latest-clients
   // list, and the 'total'/'tests' drill-downs (still client-side aggregated, matching
@@ -415,7 +417,29 @@ export default function DashboardTab() {
                     </tr>
                   ) : (
                     latestClients.map((c) => (
-                      <tr key={c.id}>
+                      <tr
+                        key={c.id}
+                        className="clickable-row"
+                        title="Click to view patient details"
+                        onClick={(e) => {
+                          if (isInteractiveTarget(e)) return;
+                          setDetail({
+                            title: `${c.first_name} ${c.last_name}`,
+                            subtitle: `Patient ID: 2024${String(c.id).padStart(4, '0')}`,
+                            description: 'Recently registered patient. Use the actions below to book lab tests, open visit history, or edit their profile.',
+                            fields: [
+                              { label: 'Patient Code', value: `2024${String(c.id).padStart(4, '0')}` },
+                              { label: 'Phone', value: c.phone || 'N/A' },
+                              { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
+                            ],
+                            actions: [
+                              { label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) },
+                              { label: '📑 Visit History', onClick: () => window.openPatientHistoryModal(c.id) },
+                              { label: '✏️ Edit Patient', onClick: () => window.quickEditPatient(c.id) },
+                            ],
+                          });
+                        }}
+                      >
                         <td>
                           <strong>2024{String(c.id).padStart(4, '0')}</strong>
                         </td>
@@ -573,7 +597,23 @@ export default function DashboardTab() {
                       </tr>
                     ) : (
                       testsRows.map((row) => (
-                        <tr key={row.name}>
+                        <tr
+                          key={row.name}
+                          className="clickable-row"
+                          title="Click to view ordered test breakdown"
+                          onClick={() =>
+                            setDetail({
+                              title: row.name,
+                              subtitle: 'Ordered Test Volume Breakdown',
+                              description: 'Shows how many times this test was booked across visits, split between samples still awaiting collection and samples already collected or delivered.',
+                              fields: [
+                                { label: 'Total Demanded', value: `${row.total} order(s)` },
+                                { label: 'Pending Collection', value: `${row.pending} sample(s)` },
+                                { label: 'Collected / In Lab / Delivered', value: `${row.collected} sample(s)` },
+                              ],
+                            })
+                          }
+                        >
                           <td>{row.id}</td>
                           <td>
                             <strong>{row.name}</strong>
@@ -635,6 +675,7 @@ export default function DashboardTab() {
           )}
         </>
       )}
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

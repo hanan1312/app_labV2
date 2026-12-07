@@ -3,15 +3,20 @@ import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface ActivityEntry {
   timestamp?: string;
   username?: string;
+  role?: string;
+  workspace?: string;
   event_type?: string;
   resource?: string;
   resource_id?: string | number;
   description?: string;
   status?: string;
+  method?: string;
+  path?: string;
   ip_address?: string;
 }
 
@@ -92,6 +97,7 @@ export default function ActivityLogTab() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [data, setData] = useState<ActivityResponse>(EMPTY);
   const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
   const [usernames, setUsernames] = useState<string[]>([]);
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
 
@@ -339,7 +345,33 @@ export default function ActivityLogTab() {
               </tr>
             ) : (
               data.items.map((entry, index) => (
-                <tr key={startIndex + index}>
+                <tr
+                  key={startIndex + index}
+                  className="clickable-row"
+                  title="Click to inspect full audit log entry"
+                  onClick={(e) => {
+                    if (isInteractiveTarget(e)) return;
+                    setDetail({
+                      title: `${eventLabel(entry.event_type)} — ${entry.resource || 'System'}`,
+                      subtitle: window.formatCairoDateTime(entry.timestamp) || '',
+                      badge: {
+                        label: (entry.status || 'success').toUpperCase(),
+                        tone: entry.status === 'failed' ? 'danger' : 'ok',
+                      },
+                      description: entry.description || 'Recorded audit event.',
+                      fields: [
+                        { label: 'Timestamp', value: window.formatCairoDateTime(entry.timestamp) || '—' },
+                        { label: 'User', value: entry.username || '—' },
+                        { label: 'Role', value: entry.role || '—' },
+                        { label: 'Workspace', value: entry.workspace || '—' },
+                        { label: 'Event Type', value: eventLabel(entry.event_type) },
+                        { label: 'Resource', value: `${entry.resource || '—'}${entry.resource_id ? ` #${entry.resource_id}` : ''}` },
+                        { label: 'HTTP Request', value: entry.method && entry.path ? `${entry.method} ${entry.path}` : '—' },
+                        { label: 'IP Address', value: entry.ip_address || '—' },
+                      ],
+                    });
+                  }}
+                >
                   <td>
                     <input type="checkbox" checked={selected.has(index)} onChange={(e) => toggleRow(index, e.target.checked)} />
                   </td>
@@ -364,6 +396,7 @@ export default function ActivityLogTab() {
         </table>
       </div>
       <PaginationControls state={data} onPageChange={setPage} />
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }

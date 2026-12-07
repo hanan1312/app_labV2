@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface TransactionRow {
   date: string;
@@ -179,6 +180,7 @@ export default function FinancialOverviewTab() {
   const [transactions, setTransactions] = useState<TransactionRow[]>([]);
   const [clients, setClients] = useState<ClientRow[]>([]);
   const [refreshTick, setRefreshTick] = useState(0);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -302,19 +304,76 @@ export default function FinancialOverviewTab() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 20, marginBottom: 30 }}>
-        <div className="glass-panel" style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}>
+        <div
+          className="glass-panel clickable-card"
+          style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}
+          title="Click to expand daily revenue explanation"
+          onClick={() =>
+            setDetail({
+              title: t('financials.daily_revenue', 'Daily Revenue'),
+              subtitle: `Date: ${stats.todayStr}`,
+              badge: { label: `${stats.dailyRev.toFixed(2)} EGP`, tone: 'ok' },
+              description: 'Total billed revenue recorded today across all patient lab orders. Open Transaction History to inspect individual receipts or unpaid balances.',
+              fields: [
+                { label: 'Today Revenue', value: `${stats.dailyRev.toFixed(2)} EGP` },
+                { label: 'This Month Revenue', value: `${stats.monthlyRev.toFixed(2)} EGP` },
+                { label: 'This Year Revenue', value: `${stats.yearlyRev.toFixed(2)} EGP` },
+                { label: 'Total Transactions Loaded', value: String(transactions.length) },
+              ],
+              actions: [{ label: '🧾 Open Transaction History', primary: true, onClick: () => window.showTab('transaction-history') }],
+            })
+          }
+        >
           <h3 style={{ color: 'var(--muted)', marginBottom: 10, fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>
             {t('financials.daily_revenue', 'Daily Revenue')}
           </h3>
           <div style={{ fontSize: 36, fontWeight: 'bold', color: 'var(--ok)' }}>{stats.dailyRev.toFixed(2)} EGP</div>
         </div>
-        <div className="glass-panel" style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}>
+        <div
+          className="glass-panel clickable-card"
+          style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}
+          title="Click to expand monthly revenue explanation"
+          onClick={() =>
+            setDetail({
+              title: t('financials.monthly_revenue', 'Monthly Revenue'),
+              subtitle: `Month: ${stats.todayStr.slice(0, 7)}`,
+              badge: { label: `${stats.monthlyRev.toFixed(2)} EGP`, tone: 'info' },
+              description: 'Total billed revenue accumulated during the current calendar month across all ordered lab tests.',
+              fields: [
+                { label: 'Monthly Revenue', value: `${stats.monthlyRev.toFixed(2)} EGP` },
+                { label: 'Daily Revenue', value: `${stats.dailyRev.toFixed(2)} EGP` },
+                { label: 'Yearly Revenue', value: `${stats.yearlyRev.toFixed(2)} EGP` },
+                { label: 'Top Demanded Test', value: stats.sortedTests[0] ? `${stats.sortedTests[0][0]} (${stats.sortedTests[0][1]})` : '—' },
+              ],
+              actions: [{ label: '🗓️ Open Day Close', primary: true, onClick: () => window.showTab('day-close') }],
+            })
+          }
+        >
           <h3 style={{ color: 'var(--muted)', marginBottom: 10, fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>
             {t('financials.monthly_revenue', 'Monthly Revenue')}
           </h3>
           <div style={{ fontSize: 36, fontWeight: 'bold', color: 'var(--teal)' }}>{stats.monthlyRev.toFixed(2)} EGP</div>
         </div>
-        <div className="glass-panel" style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}>
+        <div
+          className="glass-panel clickable-card"
+          style={{ padding: 25, textAlign: 'center', borderRadius: 12 }}
+          title="Click to expand yearly revenue explanation"
+          onClick={() =>
+            setDetail({
+              title: t('financials.yearly_revenue', 'Yearly Revenue'),
+              subtitle: `Year: ${stats.todayStr.slice(0, 4)}`,
+              badge: { label: `${stats.yearlyRev.toFixed(2)} EGP`, tone: 'info' },
+              description: 'Year-to-date laboratory revenue across all completed checkout transactions, alongside patient demographic counts.',
+              fields: [
+                { label: 'Yearly Revenue', value: `${stats.yearlyRev.toFixed(2)} EGP` },
+                { label: 'Monthly Revenue', value: `${stats.monthlyRev.toFixed(2)} EGP` },
+                { label: 'Registered Male / Female', value: `${stats.males} Male / ${stats.females} Female` },
+                { label: 'Total Patients', value: String(clients.length) },
+              ],
+              actions: [{ label: '🧾 Open Transaction History', primary: true, onClick: () => window.showTab('transaction-history') }],
+            })
+          }
+        >
           <h3 style={{ color: 'var(--muted)', marginBottom: 10, fontSize: 14, textTransform: 'uppercase', letterSpacing: 1 }}>
             {t('financials.yearly_revenue', 'Yearly Revenue')}
           </h3>
@@ -343,6 +402,7 @@ export default function FinancialOverviewTab() {
           <TestDemandBarChart data={stats.sortedTests} />
         </div>
       </div>
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );
 }
