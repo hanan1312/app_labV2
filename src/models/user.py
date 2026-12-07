@@ -68,6 +68,9 @@ class AdminNotification(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     message = db.Column(db.String(300), nullable=False)
     type = db.Column(db.String(20), default='info')  # info | success | danger
+    target_tab = db.Column(db.String(60), default='security')
+    permission = db.Column(db.String(60), default='security')
+    action = db.Column(db.String(60), default='')
     is_read = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 

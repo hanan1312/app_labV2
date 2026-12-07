@@ -243,7 +243,10 @@ def login():
             user.recovery_pending = False
             db.session.add(AdminNotification(
                 message=f"User '{user.username}' successfully logged in after account recovery.",
-                type='success'
+                type='success',
+                target_tab='security',
+                permission='security',
+                action='open-security-users',
             ))
 
         db.session.commit()
@@ -263,7 +266,10 @@ def login():
     if user.recovery_pending:
         db.session.add(AdminNotification(
             message=f"User '{user.username}' FAILED to log in after account recovery.",
-            type='danger'
+            type='danger',
+            target_tab='security',
+            permission='security',
+            action='open-security-users',
         ))
 
     user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
@@ -613,7 +619,10 @@ def forgot_password():
         req = PasswordResetRequest(user_id=user.id, username=user.username, status='pending')
         notif = AdminNotification(
             message=f"User '{user.username}' is requesting account retrieval (forgot password).",
-            type='info'
+            type='info',
+            target_tab='security',
+            permission='security',
+            action='open-security-users',
         )
         db.session.add_all([req, notif])
         db.session.commit()
@@ -751,7 +760,12 @@ def get_admin_notifications():
     db.session.bind = current_app.lab_engine
     items = AdminNotification.query.filter_by(is_read=False).order_by(AdminNotification.id.desc()).all()
     return jsonify([{
-        'id': n.id, 'message': n.message, 'type': n.type,
+        'id': n.id,
+        'message': n.message,
+        'type': n.type,
+        'target_tab': n.target_tab or 'security',
+        'permission': n.permission or 'security',
+        'action': n.action or '',
         'created_at': n.created_at.isoformat()
     } for n in items])
 

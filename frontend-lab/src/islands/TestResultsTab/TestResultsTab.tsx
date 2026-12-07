@@ -90,13 +90,21 @@ export default function TestResultsTab() {
       setRefreshTick((n) => n + 1);
     };
     const onExternalRefresh = () => setRefreshTick((n) => n + 1);
+    const onOpenApprovals = () => {
+      setFilters((f) => ({ ...f, status: 'awaiting_approval' }));
+      setPage(1);
+      if (canApprove) openApprovalModal();
+    };
     const offTabClick = onNavTabClick('test-results', onTabClick);
     window.addEventListener('lab:refresh-test-results', onExternalRefresh);
+    window.addEventListener('lab:open-pending-approvals', onOpenApprovals);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-test-results', onExternalRefresh);
+      window.removeEventListener('lab:open-pending-approvals', onOpenApprovals);
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canApprove]);
 
   function updateFilter(patch: Partial<typeof filters>) {
     setFilters((f) => ({ ...f, ...patch }));

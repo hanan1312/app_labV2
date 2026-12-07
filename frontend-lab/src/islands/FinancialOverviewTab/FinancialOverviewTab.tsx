@@ -279,7 +279,12 @@ export default function FinancialOverviewTab() {
             today: stats.dailyRev.toFixed(2),
             yesterday: yesterdayRev.toFixed(2),
           }),
-          'success'
+          'success',
+          {
+            key: 'revenue-milestone',
+            targetTab: 'financial-overview',
+            permission: 'financial-overview',
+          }
         );
         localStorage.setItem('last_rev_notif_date', stats.todayStr);
       }

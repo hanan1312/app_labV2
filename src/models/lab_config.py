@@ -20,7 +20,7 @@ class LabConfig(db.Model):
     # When True, a completed visit's results-ready message is held for a permitted user to
     # approve (Test Results > Check) instead of being auto-sent — see PatientVisit.approval_status.
     require_results_approval = db.Column(db.Boolean, default=False)
-    theme = db.Column(db.String(10), default='dark')
+    theme = db.Column(db.String(40), default='dark')
 
     # Report branding — lab_director/lab_phone/lab_address above double as the doctor's name /
     # header contact info on the generated report.
@@ -94,6 +94,17 @@ class LabConfig(db.Model):
     login_notice = db.Column(db.Text, default='')
     show_demo_accounts = db.Column(db.Boolean, default=False)
 
+    # Automatic Google Drive Database Backup (Settings -> Database Backup)
+    gdrive_backup_enabled = db.Column(db.Boolean, default=False)
+    gdrive_backup_frequency = db.Column(db.String(20), default='24h')  # '24h' | '1w' | '1m'
+    gdrive_client_id = db.Column(db.String(300), default='')
+    gdrive_client_secret = db.Column(db.String(300), default='')
+    gdrive_refresh_token = db.Column(db.Text, default='')
+    gdrive_folder_id = db.Column(db.String(200), default='')
+    gdrive_last_backup_at = db.Column(db.String(40), default='')
+    gdrive_last_backup_status = db.Column(db.String(20), default='')
+    gdrive_last_backup_message = db.Column(db.Text, default='')
+
     @staticmethod
     def get_config():
         """Get or create the lab configuration."""
@@ -156,7 +167,25 @@ class LabConfig(db.Model):
             'smtp_password_set': bool(self.smtp_password),
             'smtp_from': self.smtp_from or '',
             'smtp_ssl': bool(self.smtp_ssl),
+            'gdrive_backup_enabled': bool(self.gdrive_backup_enabled),
+            'gdrive_backup_frequency': self.gdrive_backup_frequency or '24h',
+            'gdrive_client_id': self.gdrive_client_id or '',
+            'gdrive_client_secret_set': bool(self.gdrive_client_secret),
+            'gdrive_refresh_token_set': bool(self.gdrive_refresh_token),
+            'gdrive_folder_id': self.gdrive_folder_id or '',
+            'gdrive_last_backup_at': self.gdrive_last_backup_at or '',
+            'gdrive_last_backup_status': self.gdrive_last_backup_status or '',
+            'gdrive_last_backup_message': self.gdrive_last_backup_message or '',
+            'gdrive_next_backup_at': self._compute_next_gdrive_backup(),
         }
+
+    def _compute_next_gdrive_backup(self):
+        from src.utils.gdrive_backup import compute_next_backup_at
+        return compute_next_backup_at(
+            bool(self.gdrive_backup_enabled),
+            self.gdrive_backup_frequency or '24h',
+            self.gdrive_last_backup_at or '',
+        )
 
     def to_public_policy_dict(self):
         return {

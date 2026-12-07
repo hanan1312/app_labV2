@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { useCurrentUser } from '../../lib/useCurrentUser';
 
 interface LabSettings {
+  theme: string;
   lab_name: string;
   lab_subtitle: string;
   msg_enabled: boolean;
@@ -36,9 +37,20 @@ interface LabSettings {
   smtp_password_set: boolean;
   smtp_from: string;
   smtp_ssl: boolean;
+  gdrive_backup_enabled: boolean;
+  gdrive_backup_frequency: string;
+  gdrive_client_id: string;
+  gdrive_client_secret_set: boolean;
+  gdrive_refresh_token_set: boolean;
+  gdrive_folder_id: string;
+  gdrive_last_backup_at: string;
+  gdrive_last_backup_status: string;
+  gdrive_last_backup_message: string;
+  gdrive_next_backup_at: string;
 }
 
 const EMPTY_SETTINGS: LabSettings = {
+  theme: 'dark',
   lab_name: '',
   lab_subtitle: '',
   msg_enabled: false,
@@ -72,6 +84,16 @@ const EMPTY_SETTINGS: LabSettings = {
   smtp_password_set: false,
   smtp_from: '',
   smtp_ssl: false,
+  gdrive_backup_enabled: false,
+  gdrive_backup_frequency: '24h',
+  gdrive_client_id: '',
+  gdrive_client_secret_set: false,
+  gdrive_refresh_token_set: false,
+  gdrive_folder_id: '',
+  gdrive_last_backup_at: '',
+  gdrive_last_backup_status: '',
+  gdrive_last_backup_message: '',
+  gdrive_next_backup_at: '',
 };
 
 const SMTP_PRESETS: Record<string, { host: string; port: number; ssl: boolean; note: string }> = {
@@ -79,6 +101,90 @@ const SMTP_PRESETS: Record<string, { host: string; port: number; ssl: boolean; n
   outlook: { host: 'smtp.office365.com', port: 587, ssl: false, note: 'Requires an Outlook/Microsoft App Password.' },
   other: { host: '', port: 587, ssl: false, note: 'Enter your custom SMTP server details.' },
 };
+
+interface ThemePaletteOption {
+  id: string;
+  nameKey: string;
+  nameFallback: string;
+  taglineKey: string;
+  taglineFallback: string;
+  modeLabel: string;
+  previewBg: string;
+  previewSidebar: string;
+  previewCard: string;
+  previewAccent: string;
+  swatches: [string, string, string, string];
+}
+
+const THEME_PALETTES: ThemePaletteOption[] = [
+  {
+    id: 'midnight-teal',
+    nameKey: 'settings.theme_midnight_name',
+    nameFallback: 'Midnight Clinical',
+    taglineKey: 'settings.theme_midnight_desc',
+    taglineFallback: 'Obsidian navy glass with surgical cyan & luminous mint accents.',
+    modeLabel: 'Dark',
+    previewBg: 'linear-gradient(135deg, #06101e 0%, #0d2742 100%)',
+    previewSidebar: '#0a192c',
+    previewCard: 'rgba(14, 34, 58, 0.92)',
+    previewAccent: 'linear-gradient(135deg, #0284c7, #2dd4bf)',
+    swatches: ['#06101e', '#0e223a', '#0284c7', '#5eead4'],
+  },
+  {
+    id: 'royal-obsidian',
+    nameKey: 'settings.theme_royal_name',
+    nameFallback: 'Royal Obsidian & Gold',
+    taglineKey: 'settings.theme_royal_desc',
+    taglineFallback: 'Smoked onyx charcoal paired with brushed champagne gold highlights.',
+    modeLabel: 'Dark',
+    previewBg: 'linear-gradient(135deg, #0d0e17 0%, #241d35 100%)',
+    previewSidebar: '#141522',
+    previewCard: 'rgba(27, 29, 46, 0.92)',
+    previewAccent: 'linear-gradient(135deg, #b88435, #ebd08f)',
+    swatches: ['#0d0e17', '#1b1d2e', '#c9973e', '#f3d79e'],
+  },
+  {
+    id: 'emerald-noir',
+    nameKey: 'settings.theme_emerald_name',
+    nameFallback: 'Emerald Biotech',
+    taglineKey: 'settings.theme_emerald_desc',
+    taglineFallback: 'Deep pine-slate surfaces accented with calm biotech jade & emerald.',
+    modeLabel: 'Dark',
+    previewBg: 'linear-gradient(135deg, #051513 0%, #0d3630 100%)',
+    previewSidebar: '#091f1c',
+    previewCard: 'rgba(14, 43, 39, 0.92)',
+    previewAccent: 'linear-gradient(135deg, #059669, #34d399)',
+    swatches: ['#051513', '#0e2b27', '#0d9488', '#6ee7b7'],
+  },
+  {
+    id: 'arctic-pearl',
+    nameKey: 'settings.theme_arctic_name',
+    nameFallback: 'Arctic Pearl',
+    taglineKey: 'settings.theme_arctic_desc',
+    taglineFallback: 'Crisp clinical alabaster & frosted white cards with sapphire-teal depth.',
+    modeLabel: 'Light',
+    previewBg: 'linear-gradient(135deg, #eef4f9 0%, #dceaf5 100%)',
+    previewSidebar: '#ffffff',
+    previewCard: 'rgba(255, 255, 255, 0.95)',
+    previewAccent: 'linear-gradient(135deg, #0f766e, #0284c7)',
+    swatches: ['#eef4f9', '#ffffff', '#0f766e', '#0284c7'],
+  },
+  {
+    id: 'warm-ivory',
+    nameKey: 'settings.theme_ivory_name',
+    nameFallback: 'Champagne Ivory',
+    taglineKey: 'settings.theme_ivory_desc',
+    taglineFallback: 'Warm porcelain & linen tones accented with burgundy rose and burnished bronze.',
+    modeLabel: 'Light',
+    previewBg: 'linear-gradient(135deg, #f7f2ea 0%, #efe2d1 100%)',
+    previewSidebar: '#fffdf9',
+    previewCard: 'rgba(255, 253, 249, 0.96)',
+    previewAccent: 'linear-gradient(135deg, #8b3a52, #c48436)',
+    swatches: ['#f7f2ea', '#fffdf9', '#8b3a52', '#c48436'],
+  },
+];
+
+const CUSTOM_THEME_IDS = new Set(THEME_PALETTES.map((p) => p.id));
 
 function fileToDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -95,9 +201,9 @@ const textInputStyle = {
   width: '100%',
   padding: '10px',
   borderRadius: 4,
-  border: '1px solid rgba(255,255,255,0.1)',
-  background: 'rgba(0,0,0,0.3)',
-  color: 'white',
+  border: '1px solid var(--border-strong)',
+  background: 'rgba(0,0,0,0.22)',
+  color: 'var(--text)',
 };
 
 const fieldLabelStyle = {
@@ -110,10 +216,10 @@ const fieldLabelStyle = {
 
 const panelStyle = {
   marginBottom: 30,
-  background: 'rgba(0,0,0,0.2)',
+  background: 'var(--subpanel-bg)',
   padding: 20,
-  borderRadius: 8,
-  border: '1px solid rgba(255,255,255,0.05)',
+  borderRadius: 10,
+  border: '1px solid var(--border)',
 };
 
 // One row per settings.report_branding field -> its LabSettings key, matches the fixed
@@ -142,6 +248,11 @@ export default function SettingsTab() {
   const [smtpPassword, setSmtpPassword] = useState('');
   const [testEmailTo, setTestEmailTo] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
+  const [gdriveClientSecret, setGdriveClientSecret] = useState('');
+  const [gdriveRefreshToken, setGdriveRefreshToken] = useState('');
+  const [testingGdrive, setTestingGdrive] = useState(false);
+  const [backingUpGdrive, setBackingUpGdrive] = useState(false);
+  const [customThemeEnabled, setCustomThemeEnabled] = useState(false);
 
   useEffect(() => {
     apiFetch('/api/lab/settings')
@@ -151,9 +262,40 @@ export default function SettingsTab() {
       })
       .then((data: Partial<LabSettings>) => {
         setSettings((prev) => ({ ...prev, ...data }));
+        if (data.theme && CUSTOM_THEME_IDS.has(data.theme)) {
+          setCustomThemeEnabled(true);
+        } else if (data.theme === 'light') {
+          setCustomThemeEnabled(true);
+        }
       })
       .catch(() => setLoadError(true));
   }, []);
+
+  async function handleToggleCustomTheme(enabled: boolean) {
+    setCustomThemeEnabled(enabled);
+    if (!enabled) {
+      setField('theme', 'dark');
+      await window.setTheme('dark');
+      window.showAlert(t('settings.theme_reset_ok', 'Restored classic default theme.'), 'success');
+    } else {
+      const nextTheme = CUSTOM_THEME_IDS.has(settings.theme) ? settings.theme : 'midnight-teal';
+      setField('theme', nextTheme);
+      await window.setTheme(nextTheme);
+    }
+  }
+
+  async function handleSelectPalette(themeId: string) {
+    setCustomThemeEnabled(true);
+    setField('theme', themeId);
+    await window.setTheme(themeId);
+    const chosen = THEME_PALETTES.find((p) => p.id === themeId);
+    window.showAlert(
+      t('settings.theme_applied', 'Theme changed to {name}!', {
+        name: chosen ? t(chosen.nameKey, chosen.nameFallback) : themeId,
+      }),
+      'success'
+    );
+  }
 
   function setField<K extends keyof LabSettings>(key: K, value: LabSettings[K]) {
     setSettings((prev) => ({ ...prev, [key]: value }));
@@ -174,13 +316,22 @@ export default function SettingsTab() {
       const payload = {
         ...settings,
         ...(smtpPassword ? { smtp_password: smtpPassword } : {}),
+        ...(gdriveClientSecret ? { gdrive_client_secret: gdriveClientSecret } : {}),
+        ...(gdriveRefreshToken ? { gdrive_refresh_token: gdriveRefreshToken } : {}),
       };
       const res = await apiFetch('/api/lab/settings', { method: 'POST', body: JSON.stringify(payload) });
       if (res.ok) {
-        if (smtpPassword) {
-          setField('smtp_password_set', true);
-          setSmtpPassword('');
+        const body = await res.json().catch(() => ({}));
+        if (body.settings) {
+          setSettings((prev) => ({ ...prev, ...body.settings }));
+        } else {
+          if (smtpPassword) setField('smtp_password_set', true);
+          if (gdriveClientSecret) setField('gdrive_client_secret_set', true);
+          if (gdriveRefreshToken) setField('gdrive_refresh_token_set', true);
         }
+        if (smtpPassword) setSmtpPassword('');
+        if (gdriveClientSecret) setGdriveClientSecret('');
+        if (gdriveRefreshToken) setGdriveRefreshToken('');
         window.showAlert(t('alerts.settings_saved_server', 'Settings saved to server!'), 'success');
         await window.applyGlobalSettings();
       } else {
@@ -240,6 +391,64 @@ export default function SettingsTab() {
     }
   }
 
+  async function handleTestGdrive() {
+    setTestingGdrive(true);
+    try {
+      const res = await apiFetch('/api/lab/settings/gdrive/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          gdrive_client_id: settings.gdrive_client_id,
+          gdrive_folder_id: settings.gdrive_folder_id,
+          ...(gdriveClientSecret ? { gdrive_client_secret: gdriveClientSecret } : {}),
+          ...(gdriveRefreshToken ? { gdrive_refresh_token: gdriveRefreshToken } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showAlert(data.error || t('settings.gdrive_test_failed', 'Google Drive connection test failed.'), 'error');
+        return;
+      }
+      window.showAlert(data.message || t('settings.gdrive_test_ok', 'Connected to Google Drive!'), 'success');
+    } catch {
+      window.showAlert(t('alerts.server_connect_error', 'Error connecting to server.'), 'error');
+    } finally {
+      setTestingGdrive(false);
+    }
+  }
+
+  async function handleBackupNow() {
+    setBackingUpGdrive(true);
+    try {
+      const res = await apiFetch('/api/lab/settings/gdrive/backup-now', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data.error || t('settings.gdrive_backup_failed', 'Google Drive backup failed.');
+        setSettings((prev) => ({
+          ...prev,
+          gdrive_last_backup_status: 'error',
+          gdrive_last_backup_message: msg,
+        }));
+        window.showAlert(msg, 'error');
+        return;
+      }
+      setSettings((prev) => ({
+        ...prev,
+        gdrive_last_backup_at: data.last_backup_at || prev.gdrive_last_backup_at,
+        gdrive_last_backup_status: data.last_backup_status || 'success',
+        gdrive_last_backup_message: data.last_backup_message || '',
+        gdrive_next_backup_at: data.next_backup_at ?? prev.gdrive_next_backup_at,
+      }));
+      window.showAlert(
+        data.last_backup_message || t('settings.gdrive_backup_ok', 'Database backed up to Google Drive!'),
+        'success'
+      );
+    } catch {
+      window.showAlert(t('alerts.server_connect_error', 'Error connecting to server.'), 'error');
+    } finally {
+      setBackingUpGdrive(false);
+    }
+  }
+
   return (
     <>
       <div style={{ marginBottom: 24 }}>
@@ -251,11 +460,88 @@ export default function SettingsTab() {
 
       <form onSubmit={handleSubmit} className="settings-panel">
         <div style={{ padding: 20 }}>
-          <div className="setting-item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-            <span>{t('settings.theme_mode', 'Theme Mode')}</span>
-            <button type="button" className="btn" onClick={() => window.toggleTheme()}>
-              {t('settings.toggle_theme', 'Toggle Light/Dark')}
-            </button>
+          <div style={panelStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 8 }}>
+              <div>
+                <h3 style={{ color: 'var(--text)', marginBottom: 4 }}>
+                  🎨 {t('settings.appearance_title', 'Appearance & Color Themes')}
+                </h3>
+                <p style={{ color: 'var(--muted)', fontSize: 12, margin: 0 }}>
+                  {t('settings.appearance_desc', 'Optional — keep the classic default look or choose one of 5 curated professional color palettes.')}
+                </p>
+              </div>
+              {customThemeEnabled && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => handleToggleCustomTheme(false)}
+                  style={{ fontSize: 12, padding: '6px 12px' }}
+                >
+                  ↺ {t('settings.theme_reset_btn', 'Reset to Default')}
+                </button>
+              )}
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', color: 'var(--text)', margin: '12px 0 4px' }}>
+              <input
+                type="checkbox"
+                checked={customThemeEnabled}
+                onChange={(e) => handleToggleCustomTheme(e.target.checked)}
+                style={{ width: 16, height: 16, margin: 0, padding: 0 }}
+              />
+              <span>{t('settings.theme_enable_custom', 'Enable Custom Color Palette (Optional)')}</span>
+            </label>
+
+            {customThemeEnabled && (
+              <div className="theme-palette-grid">
+                {THEME_PALETTES.map((palette) => {
+                  const isActive =
+                    settings.theme === palette.id ||
+                    (settings.theme === 'light' && palette.id === 'arctic-pearl');
+                  return (
+                    <button
+                      key={palette.id}
+                      type="button"
+                      className={`theme-palette-card${isActive ? ' active' : ''}`}
+                      onClick={() => handleSelectPalette(palette.id)}
+                    >
+                      <div className="theme-mini-preview" style={{ background: palette.previewBg }}>
+                        <div className="theme-mini-sidebar" style={{ background: palette.previewSidebar }}>
+                          <div className="theme-mini-bar" style={{ background: palette.swatches[3], width: '90%' }} />
+                          <div className="theme-mini-bar" style={{ background: palette.swatches[2], width: '70%' }} />
+                          <div className="theme-mini-bar" style={{ background: palette.swatches[2], width: '80%', opacity: 0.4 }} />
+                        </div>
+                        <div className="theme-mini-content">
+                          <div className="theme-mini-card" style={{ background: palette.previewCard }}>
+                            <div className="theme-mini-bar" style={{ background: palette.swatches[2], width: '48%' }} />
+                            <div className="theme-mini-pill" style={{ background: palette.previewAccent }} />
+                          </div>
+                          <div className="theme-mini-card" style={{ background: palette.previewCard, opacity: 0.85 }}>
+                            <div className="theme-mini-bar" style={{ background: palette.swatches[3], width: '65%' }} />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="theme-card-head">
+                        <span className="theme-card-name">{t(palette.nameKey, palette.nameFallback)}</span>
+                        {isActive && (
+                          <span className="theme-active-badge">✓ {t('settings.theme_active', 'Active')}</span>
+                        )}
+                      </div>
+                      <div className="theme-card-tagline">{t(palette.taglineKey, palette.taglineFallback)}</div>
+                      <div className="theme-swatches">
+                        {palette.swatches.map((hex, i) => (
+                          <span key={i} className="theme-swatch-dot" style={{ background: hex }} title={hex} />
+                        ))}
+                        <span style={{ marginLeft: 'auto', fontSize: 10.5, color: 'var(--muted)', fontWeight: 600 }}>
+                          {palette.modeLabel}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <div style={panelStyle}>
@@ -409,6 +695,175 @@ export default function SettingsTab() {
                 {sendingTest ? 'Sending...' : 'Send Test Email'}
               </button>
             </div>
+          </div>
+
+          <div style={panelStyle}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 8 }}>
+              <div>
+                <h3 style={{ color: 'var(--text)', marginBottom: 4 }}>
+                  ☁️ {t('settings.gdrive_backup_title', 'Automatic Google Drive Backup')}
+                </h3>
+                <p style={{ color: 'var(--muted)', fontSize: 12, margin: 0 }}>
+                  {t('settings.gdrive_backup_desc', 'Automatically upload a consistent snapshot of the laboratory SQLite database to Google Drive.')}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <label style={{ color: 'var(--muted)', fontSize: 12, margin: 0 }}>
+                  {t('settings.gdrive_frequency', 'Backup Every:')}
+                </label>
+                <select
+                  value={settings.gdrive_backup_frequency}
+                  onChange={(e) => setField('gdrive_backup_frequency', e.target.value)}
+                  style={{ padding: '7px 12px', borderRadius: 4, background: 'rgba(0,0,0,0.3)', color: 'white', border: '1px solid rgba(255,255,255,0.1)' }}
+                >
+                  <option value="24h">{t('settings.gdrive_freq_24h', 'Every 24 Hours')}</option>
+                  <option value="1w">{t('settings.gdrive_freq_1w', 'Every 1 Week')}</option>
+                  <option value="1m">{t('settings.gdrive_freq_1m', 'Every 1 Month')}</option>
+                </select>
+              </div>
+            </div>
+
+            <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', color: 'var(--text)', margin: '14px 0 16px' }}>
+              <input
+                type="checkbox"
+                checked={settings.gdrive_backup_enabled}
+                onChange={(e) => setField('gdrive_backup_enabled', e.target.checked)}
+                style={{ width: 16, height: 16, margin: 0, padding: 0 }}
+              />
+              <span>{t('settings.gdrive_enable', 'Enable Automatic Google Drive Backup')}</span>
+            </label>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 15, marginBottom: 15 }}>
+              <div>
+                <label style={fieldLabelStyle}>{t('settings.gdrive_client_id', 'Google OAuth Client ID')}</label>
+                <input
+                  type="text"
+                  style={textInputStyle}
+                  placeholder="123456789-xxxx.apps.googleusercontent.com"
+                  value={settings.gdrive_client_id}
+                  onChange={(e) => setField('gdrive_client_id', e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>{t('settings.gdrive_client_secret', 'Google OAuth Client Secret')}</label>
+                <input
+                  type="password"
+                  style={textInputStyle}
+                  placeholder={
+                    settings.gdrive_client_secret_set
+                      ? '•••••••• (saved — leave blank to keep)'
+                      : 'GOCSPX-...'
+                  }
+                  value={gdriveClientSecret}
+                  onChange={(e) => setGdriveClientSecret(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>{t('settings.gdrive_refresh_token', 'OAuth Refresh Token')}</label>
+                <input
+                  type="password"
+                  style={textInputStyle}
+                  placeholder={
+                    settings.gdrive_refresh_token_set
+                      ? '•••••••• (saved — leave blank to keep)'
+                      : '1//04...'
+                  }
+                  value={gdriveRefreshToken}
+                  onChange={(e) => setGdriveRefreshToken(e.target.value)}
+                />
+              </div>
+              <div>
+                <label style={fieldLabelStyle}>{t('settings.gdrive_folder_id', 'Google Drive Folder ID (optional)')}</label>
+                <input
+                  type="text"
+                  style={textInputStyle}
+                  placeholder="Leave blank for My Drive root"
+                  value={settings.gdrive_folder_id}
+                  onChange={(e) => setField('gdrive_folder_id', e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 12,
+                padding: '12px 14px',
+                borderRadius: 6,
+                background: 'rgba(0,0,0,0.22)',
+                border: '1px solid rgba(255,255,255,0.08)',
+                marginBottom: 14,
+                fontSize: 12,
+              }}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ color: 'var(--text)' }}>
+                  <strong>{t('settings.gdrive_last_backup', 'Last Backup')}:</strong>{' '}
+                  {settings.gdrive_last_backup_at ? (
+                    <>
+                      <span>{settings.gdrive_last_backup_at}</span>{' '}
+                      {settings.gdrive_last_backup_status === 'success' && (
+                        <span className="pill ok" style={{ marginLeft: 6, fontSize: 11 }}>
+                          {t('settings.gdrive_status_ok', 'Success')}
+                        </span>
+                      )}
+                      {settings.gdrive_last_backup_status === 'error' && (
+                        <span className="pill danger" style={{ marginLeft: 6, fontSize: 11 }}>
+                          {t('settings.gdrive_status_error', 'Failed')}
+                        </span>
+                      )}
+                    </>
+                  ) : (
+                    <span style={{ color: 'var(--muted)' }}>{t('settings.gdrive_never', 'Never')}</span>
+                  )}
+                </div>
+                {settings.gdrive_last_backup_message && (
+                  <div style={{ color: settings.gdrive_last_backup_status === 'error' ? 'var(--danger)' : 'var(--muted)' }}>
+                    {settings.gdrive_last_backup_message}
+                  </div>
+                )}
+                {settings.gdrive_backup_enabled && settings.gdrive_next_backup_at && (
+                  <div style={{ color: 'var(--teal)' }}>
+                    <strong>{t('settings.gdrive_next_backup', 'Next Scheduled Backup')}:</strong> {settings.gdrive_next_backup_at}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={handleTestGdrive}
+                  disabled={!canEdit || testingGdrive || backingUpGdrive}
+                >
+                  {testingGdrive ? t('settings.gdrive_testing', 'Testing...') : `🔌 ${t('settings.gdrive_test_btn', 'Test Connection')}`}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ background: 'var(--teal)', color: '#04121d' }}
+                  onClick={handleBackupNow}
+                  disabled={!canEdit || backingUpGdrive || testingGdrive}
+                >
+                  {backingUpGdrive ? t('settings.gdrive_backing_up', 'Backing up...') : `☁️ ${t('settings.gdrive_backup_now', 'Backup Now')}`}
+                </button>
+              </div>
+            </div>
+
+            <details style={{ fontSize: 12, color: 'var(--muted)' }}>
+              <summary style={{ cursor: 'pointer', color: 'var(--teal)', fontWeight: 600 }}>
+                {t('settings.gdrive_setup_help', 'How to get Google Drive OAuth credentials (4 steps)')}
+              </summary>
+              <ol style={{ marginTop: 8, paddingLeft: 18, lineHeight: 1.7 }}>
+                <li>In Google Cloud Console, enable the <strong>Google Drive API</strong> and create an <strong>OAuth 2.0 Web Client ID</strong> with authorized redirect URI <code>https://developers.google.com/oauthplayground</code>.</li>
+                <li>Open <strong>OAuth 2.0 Playground</strong>, click the gear icon (⚙️), tick <em>Use your own OAuth credentials</em>, and enter your Client ID &amp; Client Secret.</li>
+                <li>Select scope <code>https://www.googleapis.com/auth/drive</code>, authorize with your Google account, and click <strong>Exchange authorization code for tokens</strong> to copy the <strong>Refresh Token</strong>.</li>
+                <li>Paste the credentials above, click <strong>Update</strong> to save, then click <strong>Test Connection</strong> or <strong>Backup Now</strong>. (For a specific Drive folder, copy the ID from <code>drive.google.com/drive/folders/&lt;FOLDER_ID&gt;</code>.)</li>
+              </ol>
+            </details>
           </div>
           
           <div style={panelStyle}>

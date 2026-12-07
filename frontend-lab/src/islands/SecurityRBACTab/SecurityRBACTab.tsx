@@ -150,6 +150,20 @@ export default function SecurityRBACTab() {
   const reload = () => setRefreshTick((n) => n + 1);
 
   useEffect(() => {
+    const onRefresh = () => setRefreshTick((n) => n + 1);
+    const onOpenUsers = () => {
+      setActiveSubTab('users');
+      setRefreshTick((n) => n + 1);
+    };
+    window.addEventListener('lab:refresh-security', onRefresh);
+    window.addEventListener('lab:open-security-users', onOpenUsers);
+    return () => {
+      window.removeEventListener('lab:refresh-security', onRefresh);
+      window.removeEventListener('lab:open-security-users', onOpenUsers);
+    };
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     Promise.all([
       apiFetch('/api/auth/users').then((r) => (r.ok ? r.json() : Promise.reject())),

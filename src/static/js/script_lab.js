@@ -446,7 +446,8 @@ async function main() {
         
         // 5. Apply UI restrictions AFTER user is fully loaded
         setupUIForRole();
-        startAdminNotificationPolling();
+        loadUserNotifications();
+        startNotificationPolling();
 
         // 6. Reveal the sidebar only after permissions are applied
         const sidebar = document.querySelector('.sidebar');
@@ -985,93 +986,322 @@ function refreshAfterResultsEntry() {
 }
 
 // ==========================================
-// NOTIFICATIONS SYSTEM
+// NOTIFICATIONS SYSTEM (PER-USER, AUTHORIZED & CLICKABLE)
 // ==========================================
-let notifications = JSON.parse(localStorage.getItem('lab_notifications')) || [];
+let notifications = [];
 
-function addNotification(text, type = 'info') {
-    notifications.unshift({ 
-        text: text, 
-        type: type, 
-        date: new Date().toISOString(), 
-        read: false 
-    });
-    
-    // Keep only the last 30 notifications to save memory
-    if (notifications.length > 30) notifications.pop();
-    
-    localStorage.setItem('lab_notifications', JSON.stringify(notifications));
+function getNotificationStorageKey() {
+    const uname = (currentUser?.username || 'anonymous').toLowerCase();
+    return `lab_notifications_${uname}`;
+}
+
+function saveUserNotifications() {
+    if (!currentUser?.username) return;
+    localStorage.setItem(getNotificationStorageKey(), JSON.stringify(notifications));
+}
+
+function loadUserNotifications() {
+    if (!currentUser?.username) {
+        notifications = [];
+        renderNotifications();
+        return;
+    }
+    try {
+        notifications = JSON.parse(localStorage.getItem(getNotificationStorageKey()) || '[]') || [];
+    } catch (_) {
+        notifications = [];
+    }
+    // Clean up legacy shared key so notifications never bleed between users on one machine
+    localStorage.removeItem('lab_notifications');
     renderNotifications();
+}
+
+function getNotificationTabLabel(tabId) {
+    if (!tabId) return '';
+    const tabBtn = document.querySelector(`.nav-tab[data-tab="${tabId}"] span:last-child`);
+    if (tabBtn && tabBtn.textContent) return tabBtn.textContent.trim();
+    const fallbacks = {
+        dashboard: 'Dashboard',
+        clients: 'Patients',
+        'add-client': 'Add Patient',
+        'pending-samples': 'Pending Samples',
+        'tech-screen': 'Tech Screen',
+        'test-results': 'Test Results',
+        reports: 'Reports',
+        statistics: 'Statistics',
+        warehouse: 'Warehouse',
+        'transaction-history': 'Transaction History',
+        'financial-overview': 'Financials',
+        payments: 'Payments',
+        'day-close': 'Day Close',
+        'hr-management': 'HR & Staff',
+        settings: 'Settings',
+        security: 'Security',
+        'activity-log': 'Activity Log',
+    };
+    return fallbacks[tabId] || tabId;
+}
+
+function canUserSeeNotification(n) {
+    if (!currentUser) return false;
+    const role = (currentUser.role || '').toLowerCase();
+    const isMaster = String(currentUser.id || '').startsWith('master_') || role === 'lab_master';
+    const isAdmin = isMaster || role === 'admin';
+    const perms = new Set(
+        (currentUser.permissions || '').split(',').map(p => p.trim()).filter(Boolean)
+    );
+
+    // Honor the master's "View As" simulator when active
+    if (typeof currentActiveRole !== 'undefined' && currentActiveRole) {
+        if (currentActiveRole === 'User') {
+            if (n.adminOnly) return false;
+            if (['settings', 'security', 'financial-overview', 'transaction-history'].includes(n.targetTab)) {
+                return false;
+            }
+        } else if (currentActiveRole === 'Admin' && n.targetTab === 'settings') {
+            return false;
+        }
+    }
+
+    if (n.adminOnly && !isAdmin) return false;
+
+    if (n.permission) {
+        if (n.permission === 'approve_results') {
+            if (!isAdmin && !perms.has('approve_results')) return false;
+        } else if (!isMaster && !perms.has(n.permission)) {
+            return false;
+        }
+    }
+
+    if (n.targetTab) {
+        if (typeof resolvedSkin !== 'undefined' && resolvedSkin && resolvedSkin.disabledScreens?.has(n.targetTab)) {
+            return false;
+        }
+        // Ensure the user can actually open the target tab
+        const allowedForTarget =
+            isMaster ||
+            perms.has(n.targetTab) ||
+            (n.permission === 'approve_results' && isAdmin);
+        if (!allowedForTarget) return false;
+    }
+
+    return true;
+}
+
+function addNotification(text, type = 'info', options = {}) {
+    const opts = options || {};
+    const entry = {
+        id: opts.id || `n_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        key: opts.key || null,
+        live: Boolean(opts.live),
+        text: text,
+        type: type,
+        targetTab: opts.targetTab || null,
+        permission: opts.permission || null,
+        action: opts.action || '',
+        adminOnly: Boolean(opts.adminOnly),
+        date: opts.date || new Date().toISOString(),
+        read: false,
+    };
+
+    // Never store or show notifications the current user is not authorized for
+    if (currentUser && !canUserSeeNotification(entry)) return;
+
+    if (entry.key) {
+        const existingIdx = notifications.findIndex(n => n.key === entry.key);
+        if (existingIdx !== -1) {
+            const existing = notifications[existingIdx];
+            if (existing.text === entry.text && existing.type === entry.type) {
+                // Keep existing read state & metadata synced without spamming unread
+                existing.targetTab = entry.targetTab;
+                existing.permission = entry.permission;
+                existing.action = entry.action;
+                existing.adminOnly = entry.adminOnly;
+                saveUserNotifications();
+                renderNotifications();
+                return;
+            }
+            // Count or message changed — replace at top as unread
+            notifications.splice(existingIdx, 1);
+        }
+    }
+
+    notifications.unshift(entry);
+    if (notifications.length > 30) notifications.pop();
+
+    saveUserNotifications();
+    renderNotifications();
+}
+
+function notificationIcon(n) {
+    if (n.action === 'open-whatsapp') return '💬';
+    if (n.targetTab === 'security') return '🔒';
+    if (n.targetTab === 'test-results') return '🔬';
+    if (n.targetTab === 'pending-samples') return '🧪';
+    if (n.targetTab === 'warehouse') return '📦';
+    if (n.targetTab === 'transaction-history' || n.targetTab === 'financial-overview') return '💰';
+    if (n.targetTab === 'day-close') return '🗓️';
+    if (n.targetTab === 'settings') return '⚙️';
+    if (n.type === 'success' || n.type === 'ok') return '📈';
+    if (n.type === 'danger') return '🚨';
+    if (n.type === 'warn') return '⚠️';
+    return '🔔';
+}
+
+function escapeNotifHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 }
 
 function renderNotifications() {
     const list = document.getElementById('notifications-list');
     const badge = document.getElementById('notif-badge');
     if (!list || !badge) return;
-    
-    // 1. Calculate how many are unread
-    const unreadCount = notifications.filter(n => !n.read).length;
-    
-    // 2. Update the red counter badge
+
+    // Only show notifications authorized for the currently logged-in user
+    const visible = notifications.filter(canUserSeeNotification);
+    const unreadCount = visible.filter(n => !n.read).length;
+
     if (unreadCount > 0) {
         badge.style.display = 'inline-block';
-        badge.textContent = unreadCount > 99 ? '99+' : unreadCount; // Caps the number at 99+
+        badge.textContent = unreadCount > 99 ? '99+' : unreadCount;
     } else {
         badge.style.display = 'none';
     }
 
-    // 3. Render the list inside the dropdown
-    if (notifications.length === 0) {
-        list.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--muted); font-size: 13px;">No new notifications</div>`;
+    if (visible.length === 0) {
+        list.innerHTML = `<div style="padding: 20px; text-align: center; color: var(--muted); font-size: 13px;">${escapeNotifHtml(t('no_new_notifications', 'No new notifications'))}</div>`;
         return;
     }
 
-    list.innerHTML = notifications.map((n) => `
-        <div style="padding: 12px 15px; border-bottom: 1px solid var(--border); background: ${n.read ? 'transparent' : 'rgba(92, 189, 185, 0.05)'};">
-            <div style="font-size: 13px; margin-bottom: 4px; color: var(--text);">
-                ${n.type === 'success' || n.type === 'ok' ? '📈' : '👤'} ${n.text}
+    list.innerHTML = visible.map((n) => {
+        const clickable = Boolean(n.targetTab || n.action);
+        const destLabel = n.action === 'open-whatsapp'
+            ? 'WhatsApp'
+            : (n.targetTab ? getNotificationTabLabel(n.targetTab) : '');
+        return `
+            <div class="notif-item${clickable ? ' notif-clickable' : ''}${n.read ? '' : ' notif-unread'}"
+                 data-notif-id="${escapeNotifHtml(n.id)}"
+                 ${clickable ? `role="button" tabindex="0" onclick="handleNotificationClick('${escapeNotifHtml(n.id)}')"` : ''}>
+                <div class="notif-body">
+                    <span class="notif-icon">${notificationIcon(n)}</span>
+                    <span class="notif-text">${escapeNotifHtml(n.text)}</span>
+                </div>
+                <div class="notif-meta">
+                    <span>${new Date(n.date).toLocaleString()}</span>
+                    ${destLabel ? `<span class="notif-dest-tag">${escapeNotifHtml(destLabel)} ➔</span>` : ''}
+                </div>
             </div>
-            <div style="font-size: 11px; color: var(--muted);">${new Date(n.date).toLocaleString()}</div>
-        </div>
-    `).join('');
+        `;
+    }).join('');
 }
 
-async function pollAdminNotifications() {
-    if (!isAdminUser()) return;
-    try {
-        const response = await apiFetch('/api/auth/admin-notifications');
-        if (!response.ok) return;
-        const items = await response.json();
-        if (!Array.isArray(items) || items.length === 0) return;
+function handleNotificationClick(notifId) {
+    const n = notifications.find(item => item.id === notifId);
+    if (!n || !canUserSeeNotification(n)) return;
 
-        // Add oldest first so newest ends up at the top of the bell dropdown
+    n.read = true;
+    saveUserNotifications();
+    renderNotifications();
+
+    const dropdown = document.getElementById('notifications-dropdown');
+    if (dropdown) dropdown.style.display = 'none';
+
+    if (n.action === 'open-whatsapp') {
+        if (typeof openWhatsAppModal === 'function') openWhatsAppModal();
+        return;
+    }
+
+    if (n.targetTab) {
+        showTab(n.targetTab);
+        window.dispatchEvent(new CustomEvent(`lab:refresh-${n.targetTab}`));
+    }
+
+    // Deep-link into the exact modal/filter related to this notification
+    if (n.action) {
+        setTimeout(() => {
+            if (n.action === 'open-approvals') {
+                window.dispatchEvent(new CustomEvent('lab:open-pending-approvals'));
+            } else if (n.action === 'filter-unpaid-transactions') {
+                window.dispatchEvent(new CustomEvent('lab:filter-unpaid-transactions'));
+            } else if (n.action === 'filter-expired-warehouse') {
+                window.dispatchEvent(new CustomEvent('lab:filter-expired-warehouse'));
+            } else if (n.action === 'open-work-orders') {
+                window.dispatchEvent(new CustomEvent('lab:open-work-orders'));
+            } else if (n.action === 'open-security-users') {
+                window.dispatchEvent(new CustomEvent('lab:open-security-users'));
+            }
+        }, 60);
+    }
+}
+window.handleNotificationClick = handleNotificationClick;
+
+async function pollUserNotifications() {
+    if (!currentUser) return;
+    try {
+        const response = await apiFetch('/api/notifications');
+        if (!response.ok) return;
+        const payload = await response.json();
+        const items = Array.isArray(payload?.items) ? payload.items : [];
+        const activeLiveKeys = new Set(Array.isArray(payload?.active_live_keys) ? payload.active_live_keys : []);
+
+        // Remove stale live operational alerts whose underlying items were resolved
+        const beforeLen = notifications.length;
+        notifications = notifications.filter(n => !n.live || (n.key && activeLiveKeys.has(n.key)));
+        if (notifications.length !== beforeLen) {
+            saveUserNotifications();
+            renderNotifications();
+        }
+
+        let hasUnreadAdminAlert = false;
         [...items].reverse().forEach(n => {
-            addNotification(n.message, n.type || 'info');
-            showAlert(n.message, n.type || 'info');
+            const isNew = !n.key || !notifications.some(existing => existing.key === n.key);
+            addNotification(n.message, n.type || 'info', {
+                key: n.key,
+                live: Boolean(n.live),
+                targetTab: n.target_tab || null,
+                permission: n.permission || null,
+                action: n.action || '',
+                adminOnly: Boolean(n.admin_only),
+                date: n.created_at || new Date().toISOString(),
+            });
+            if (n.admin_notif_id) {
+                hasUnreadAdminAlert = true;
+                if (isNew) showAlert(n.message, n.type || 'info');
+            }
         });
 
-        await apiFetch('/api/auth/admin-notifications/mark-read', { method: 'POST' });
+        if (hasUnreadAdminAlert) {
+            await apiFetch('/api/auth/admin-notifications/mark-read', { method: 'POST' });
+        }
     } catch (err) {
-        console.warn('Admin notification poll failed:', err);
+        console.warn('Notification poll failed:', err);
     }
 }
 
-let adminNotifInterval = null;
-function startAdminNotificationPolling() {
-    if (!isAdminUser() || adminNotifInterval) return;
-    pollAdminNotifications(); // check immediately on load
-    adminNotifInterval = setInterval(pollAdminNotifications, 15000); // then every 15s
+let notifPollInterval = null;
+function startNotificationPolling() {
+    if (notifPollInterval) return;
+    pollUserNotifications();
+    notifPollInterval = setInterval(pollUserNotifications, 20000);
 }
+// Legacy alias
+const startAdminNotificationPolling = startNotificationPolling;
 
 function toggleNotifications(event) {
     if (event) event.stopPropagation(); // Prevent closing immediately
     const dropdown = document.getElementById('notifications-dropdown');
-    
+
     if (dropdown.style.display === 'none') {
         dropdown.style.display = 'block';
-        // Mark all as read when opened
-        notifications.forEach(n => n.read = true);
-        localStorage.setItem('lab_notifications', JSON.stringify(notifications));
+        // Mark visible notifications as read when opened
+        notifications.forEach(n => {
+            if (canUserSeeNotification(n)) n.read = true;
+        });
+        saveUserNotifications();
         renderNotifications();
     } else {
         dropdown.style.display = 'none';
@@ -1080,6 +1310,9 @@ function toggleNotifications(event) {
 
 function clearNotifications() {
     notifications = [];
+    if (currentUser?.username) {
+        localStorage.removeItem(getNotificationStorageKey());
+    }
     localStorage.removeItem('lab_notifications');
     renderNotifications();
 }
@@ -1221,32 +1454,53 @@ function setupUIForRole() {
 //     const checkApprovalsBtn = document.getElementById('check-approvals-btn');
 //     if (checkApprovalsBtn) checkApprovalsBtn.style.display = userCanApproveResults ? 'inline-block' : 'none';
 // }
+const VALID_THEMES = ['dark', 'light', 'midnight-teal', 'royal-obsidian', 'emerald-noir', 'arctic-pearl', 'warm-ivory'];
+
+function applyThemeToDOM(themeName) {
+    const safeTheme = VALID_THEMES.includes(themeName) ? themeName : 'dark';
+    const isLight = safeTheme === 'light' || safeTheme === 'arctic-pearl' || safeTheme === 'warm-ivory';
+
+    if (isLight) {
+        document.body.classList.add('light-mode');
+    } else {
+        document.body.classList.remove('light-mode');
+    }
+
+    if (safeTheme === 'dark' || safeTheme === 'light') {
+        document.body.removeAttribute('data-theme');
+    } else {
+        document.body.setAttribute('data-theme', safeTheme);
+    }
+    return safeTheme;
+}
+
 document.addEventListener('DOMContentLoaded', () => {
     const savedTheme = localStorage.getItem('theme');
-    if (savedTheme === 'light') {
-        document.body.classList.add('light-mode');
+    if (savedTheme) {
+        applyThemeToDOM(savedTheme);
     }
 });
 
-// 2. Updated Toggle: Saves to BOTH local storage and database
-async function toggleTheme() {
-    const isLight = document.body.classList.toggle('light-mode');
-    const newTheme = isLight ? 'light' : 'dark';
-    
-    // Save to local storage for instant feedback on this device
-    localStorage.setItem('theme', newTheme);
-    
-    // Sync to database so other devices get the update on refresh. Its own endpoint since
-    // it's a personal preference any logged-in user can set, unlike the rest of
-    // /api/lab/settings (admin-only lab branding/security policy).
+// Set a specific theme palette (or 'dark' default) and sync to localStorage + database
+async function setTheme(themeName) {
+    const safeTheme = applyThemeToDOM(themeName);
+    localStorage.setItem('theme', safeTheme);
+
     try {
         await apiFetch('/api/lab/settings/theme', {
             method: 'POST',
-            body: JSON.stringify({ theme: newTheme })
+            body: JSON.stringify({ theme: safeTheme })
         });
     } catch (error) {
         console.error('Failed to sync theme to database:', error);
     }
+    return safeTheme;
+}
+
+// Legacy toggle helper kept for backward compatibility
+async function toggleTheme() {
+    const isCurrentlyLight = document.body.classList.contains('light-mode');
+    await setTheme(isCurrentlyLight ? 'midnight-teal' : 'arctic-pearl');
 }
 // if (localStorage.getItem('theme') === 'light') document.body.classList.add('light-mode');
 
@@ -2325,7 +2579,11 @@ async function checkWhatsAppStatus() {
 
         if (data.status === 'connected') {
             if (window.lastWaStatus !== 'connected') {
-                addNotification(t('whatsapp_paired', 'WhatsApp: Device is paired and ready!'), 'success');
+                addNotification(t('whatsapp_paired', 'WhatsApp: Device is paired and ready!'), 'success', {
+                    key: 'whatsapp-status',
+                    action: 'open-whatsapp',
+                    permission: 'settings',
+                });
                 window.lastWaStatus = 'connected';
             }
             // Success State
@@ -2360,7 +2618,11 @@ async function checkWhatsAppStatus() {
         } else {
             // Offline / Error State
             if (window.lastWaStatus !== 'disconnected') {
-                addNotification(t('whatsapp_prefix', 'WhatsApp: {msg}', {msg: data.message || t('connection_lost', 'Connection lost')}), 'warn');
+                addNotification(t('whatsapp_prefix', 'WhatsApp: {msg}', {msg: data.message || t('connection_lost', 'Connection lost')}), 'warn', {
+                    key: 'whatsapp-status',
+                    action: 'open-whatsapp',
+                    permission: 'settings',
+                });
                 window.lastWaStatus = 'disconnected';
             }
             statusMsg.textContent = `Status: ${data.message || data.status}`;
@@ -2372,7 +2634,11 @@ async function checkWhatsAppStatus() {
         statusMsg.textContent = "❌ Cannot reach Node.js server. Is it running?";
         statusMsg.style.color = "var(--danger)";
         qrContainer.style.display = 'none';
-        addNotification(t('whatsapp_prefix', 'WhatsApp: {msg}', {msg: data.message || t('cannot_reach_node', '❌ Cannot reach Node.js server. Is it running?')}), 'warn');
+        addNotification(t('whatsapp_prefix', 'WhatsApp: {msg}', {msg: data.message || t('cannot_reach_node', '❌ Cannot reach Node.js server. Is it running?')}), 'warn', {
+            key: 'whatsapp-status',
+            action: 'open-whatsapp',
+            permission: 'settings',
+        });
         // Stop polling if the server is completely dead
         if (waPollInterval) clearInterval(waPollInterval);
         waPollInterval = null;
@@ -3241,13 +3507,8 @@ async function applyGlobalSettings() {
             if (sidebarLogo) sidebarLogo.src = logoUrl;
         }
         if (settings.theme) {
-            localStorage.setItem('theme', settings.theme);
-
-            if (settings.theme === 'light') {
-                document.body.classList.add('light-mode');
-            } else {
-                document.body.classList.remove('light-mode');
-            }
+            const safeTheme = applyThemeToDOM(settings.theme);
+            localStorage.setItem('theme', safeTheme);
         }
 
         // Drives the topbar WhatsApp connect button's visibility — see toggleMessagingOptions()'s
@@ -3563,6 +3824,9 @@ function switchRole(role, isInitialLoad = false) {
             document.querySelector('.nav-tab[data-tab="dashboard"]').click();
         }
     
+    }
+    if (typeof renderNotifications === 'function') {
+        renderNotifications();
     }
     if (!isInitialLoad) {
         showAlert(t('role_switched', 'Role switched to {role}. Interface updated.', {role: role}), 'success');

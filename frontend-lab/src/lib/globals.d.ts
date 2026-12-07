@@ -80,10 +80,11 @@ declare global {
     // every .tab-content, DOM-mutated directly), still vanilla. ReportsTab's "View Details"
     // calls this instead of porting the modal itself — see globals.d.ts's file header.
     openPatientHistoryModal: (clientId: number) => void;
-    // script_lab.js — toggles document.body's light/dark class + persists via
+    // script_lab.js — toggles or sets a curated theme palette + persists via
     // POST /api/lab/settings/theme. Cross-cutting (affects every page, not just Settings),
-    // stays vanilla; SettingsTab's "Toggle Light/Dark" button calls this directly.
+    // stays vanilla; SettingsTab's theme picker calls setTheme() directly.
     toggleTheme: () => Promise<void>;
+    setTheme: (themeName: string) => Promise<string>;
     // script_lab.js — re-applies fetched LabConfig to the sidebar logo/name/subtitle, page
     // background, and body theme class app-wide. Still the one function doing that (it now
     // gracefully no-ops on the settings-form fields it used to also populate, since
@@ -160,6 +161,19 @@ declare global {
     // (a persistent dismissible history) — FinancialOverviewTab calls this for the
     // once-a-day "today beat yesterday" revenue-milestone notice, matching the vanilla
     // calculateFinancials()'s own addNotification() call exactly.
-    addNotification: (text: string, type?: string) => void;
+    addNotification: (
+      text: string,
+      type?: string,
+      options?: {
+        id?: string;
+        key?: string;
+        live?: boolean;
+        targetTab?: string;
+        permission?: string;
+        action?: string;
+        adminOnly?: boolean;
+        date?: string;
+      }
+    ) => void;
   }
 }

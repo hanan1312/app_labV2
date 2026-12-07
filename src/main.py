@@ -62,6 +62,12 @@ from src.utils.audit import (
     GENERIC_LOG_EXCLUDED_PATHS,
 )
 from src.utils.email_sender import is_email_configured, send_email
+from src.utils.gdrive_backup import (
+    VALID_FREQUENCIES,
+    perform_gdrive_backup,
+    start_backup_scheduler,
+    test_gdrive_connection,
+)
 from src.utils.timezone import now_cairo, utc_to_cairo
 
 
@@ -446,6 +452,25 @@ with app.app_context():
             except Exception:
                 db.session.rollback()
 
+        # Google Drive Automatic Database Backup settings (Settings -> Database Backup)
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE lab_config ADD COLUMN gdrive_backup_enabled BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_backup_frequency VARCHAR(20) DEFAULT '24h'",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_client_id VARCHAR(300) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_client_secret VARCHAR(300) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_refresh_token TEXT DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_folder_id VARCHAR(200) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_last_backup_at VARCHAR(40) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_last_backup_status VARCHAR(20) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN gdrive_last_backup_message TEXT DEFAULT ''",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+
         db.session.bind = engine
         for statement in [
             "ALTER TABLE users ADD COLUMN password_changed_at DATETIME",
@@ -499,6 +524,19 @@ with app.app_context():
         db.Model.metadata.create_all(bind=engine, tables=[
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
         ])
+
+        # Clickable / permission-scoped notification metadata on admin_notifications
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE admin_notifications ADD COLUMN target_tab VARCHAR(60) DEFAULT 'security'",
+            "ALTER TABLE admin_notifications ADD COLUMN permission VARCHAR(60) DEFAULT 'security'",
+            "ALTER TABLE admin_notifications ADD COLUMN action VARCHAR(60) DEFAULT ''",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
     '/api/auth/reset-password','/api/auth/policy',}
 
@@ -776,7 +814,7 @@ def save_lab_settings():
         config.login_resume_time = data['login_resume_time']
     if 'idle_logout_timeout' in data:
         config.idle_logout_timeout = int(data['idle_logout_timeout'])
-    if 'theme' in data:
+    if 'theme' in data and data['theme'] in VALID_THEMES:
         config.theme = data['theme']
 
     # --- SMTP EMAIL SETTINGS ---
@@ -790,8 +828,65 @@ def save_lab_settings():
     # Only overwrite password if a new non-empty value is sent
     if data.get('smtp_password'):
         config.smtp_password = data['smtp_password']
+
+    # --- GOOGLE DRIVE AUTOMATIC DATABASE BACKUP ---
+    if 'gdrive_backup_enabled' in data:
+        config.gdrive_backup_enabled = bool(data['gdrive_backup_enabled'])
+    if 'gdrive_backup_frequency' in data:
+        freq = (data['gdrive_backup_frequency'] or '24h').strip()
+        if freq in VALID_FREQUENCIES:
+            config.gdrive_backup_frequency = freq
+    for field in ('gdrive_client_id', 'gdrive_folder_id'):
+        if field in data:
+            setattr(config, field, (data[field] or '').strip())
+    # Only overwrite secrets when a new non-empty value is sent
+    if data.get('gdrive_client_secret'):
+        config.gdrive_client_secret = data['gdrive_client_secret'].strip()
+    if data.get('gdrive_refresh_token'):
+        config.gdrive_refresh_token = data['gdrive_refresh_token'].strip()
+
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'settings': config.to_dict()})
+
+
+@app.route('/api/lab/settings/gdrive/test', methods=['POST'])
+@require_permission('settings')
+def test_gdrive_backup_connection():
+    data = request.json or {}
+    config = LabConfig.get_config()
+    client_id = (data.get('gdrive_client_id') or config.gdrive_client_id or '').strip()
+    client_secret = (data.get('gdrive_client_secret') or config.gdrive_client_secret or '').strip()
+    refresh_token = (data.get('gdrive_refresh_token') or config.gdrive_refresh_token or '').strip()
+    folder_id = (
+        data['gdrive_folder_id'].strip()
+        if 'gdrive_folder_id' in data and data['gdrive_folder_id'] is not None
+        else (config.gdrive_folder_id or '').strip()
+    )
+    if not (client_id and client_secret and refresh_token):
+        return jsonify({'error': 'Enter and save Client ID, Client Secret, and Refresh Token first.'}), 400
+    try:
+        info = test_gdrive_connection(client_id, client_secret, refresh_token, folder_id=folder_id)
+        folder_part = f' (folder: {info["folder_name"]})' if info.get('folder_name') else ' (My Drive root)'
+        return jsonify({
+            'success': True,
+            'message': f'Connected to Google Drive as {info["account"]}{folder_part}!',
+            **info,
+        })
+    except Exception as e:
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/api/lab/settings/gdrive/backup-now', methods=['POST'])
+@require_permission('settings')
+def trigger_gdrive_backup_now():
+    username = session.get('username') or 'admin'
+    try:
+        result = perform_gdrive_backup(app, triggered_by=username)
+        return jsonify(result)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    except Exception as e:
+        return jsonify({'error': f'Backup failed: {str(e)}'}), 500
 
 
 @app.route('/api/lab/settings/test-email', methods=['POST'])
@@ -815,16 +910,209 @@ def send_test_email():
 # Split out from save_lab_settings() above: that route is admin-only (lab branding, security
 # policy, contact info), but light/dark theme is a personal preference every logged-in user
 # toggles from the topbar, not an admin setting — it shouldn't require admin privileges.
+VALID_THEMES = {'dark', 'light', 'midnight-teal', 'royal-obsidian', 'emerald-noir', 'arctic-pearl', 'warm-ivory'}
+
+
 @app.route('/api/lab/settings/theme', methods=['POST'])
 def save_theme_preference():
     data = request.json or {}
     theme = data.get('theme')
-    if theme not in ('light', 'dark'):
+    if theme not in VALID_THEMES:
         return jsonify({'error': 'Invalid theme'}), 400
     config = LabConfig.get_config()
     config.theme = theme
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'theme': theme})
+
+
+@app.route('/api/notifications', methods=['GET'])
+def get_user_notifications():
+    """Return live operational & admin notifications filtered strictly to what the
+    current logged-in user is authorized to access. Each item carries target_tab,
+    permission, and optional action so clicking it redirects straight to the source."""
+    user_id = session.get('user_id')
+    if not user_id:
+        return jsonify({'error': 'Authentication required'}), 401
+
+    role = (session.get('role') or '').lower()
+    is_master = str(user_id).startswith('master_') or role == 'lab_master'
+    is_admin = is_master or role == 'admin'
+
+    perms = set()
+    if not is_master:
+        rows = UserPermission.query.filter_by(user_id=user_id).all()
+        perms = {r.permission for r in rows}
+
+    def has_perm(perm_name):
+        return is_master or (perm_name in perms)
+
+    items = []
+    active_keys = []
+    now_iso = now_cairo().isoformat()
+
+    # 1. Admin / Security alerts (account recovery & unread AdminNotification rows)
+    if is_admin and has_perm('security'):
+        unread_admin = AdminNotification.query.filter_by(is_read=False).order_by(AdminNotification.id.desc()).all()
+        for n in unread_admin:
+            key = f'admin-notif-{n.id}'
+            items.append({
+                'key': key,
+                'admin_notif_id': n.id,
+                'message': n.message,
+                'type': n.type or 'info',
+                'target_tab': n.target_tab or 'security',
+                'permission': n.permission or 'security',
+                'action': n.action or 'open-security-users',
+                'admin_only': True,
+                'created_at': n.created_at.isoformat() if n.created_at else now_iso,
+            })
+
+        pending_resets = PasswordResetRequest.query.filter_by(status='pending').count()
+        if pending_resets > 0:
+            key = 'pending-password-resets'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{pending_resets} password recovery request(s) awaiting admin action.',
+                'type': 'warn',
+                'target_tab': 'security',
+                'permission': 'security',
+                'action': 'open-security-users',
+                'admin_only': True,
+                'created_at': now_iso,
+            })
+
+    # 2. Pending Results Approvals (approve_results permission or admin)
+    if is_admin or has_perm('approve_results'):
+        pending_approvals = PatientVisit.query.filter_by(approval_status='pending_approval').count()
+        if pending_approvals > 0:
+            key = 'pending-approvals'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{pending_approvals} visit(s) waiting for results approval.',
+                'type': 'warn',
+                'target_tab': 'test-results',
+                'permission': 'approve_results',
+                'action': 'open-approvals',
+                'created_at': now_iso,
+            })
+
+    # 3. Pending Samples waiting for collection
+    if has_perm('pending-samples'):
+        pending_samples = PatientVisit.query.filter_by(status='pending').count()
+        if pending_samples > 0:
+            key = 'pending-samples'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{pending_samples} sample(s) waiting for collection.',
+                'type': 'info',
+                'target_tab': 'pending-samples',
+                'permission': 'pending-samples',
+                'action': '',
+                'created_at': now_iso,
+            })
+
+    # 4. Warehouse alerts (expired batches + work orders awaiting approval)
+    if has_perm('warehouse'):
+        today_str = now_cairo().strftime('%Y-%m-%d')
+        expired_batches = WarehouseBatch.query.filter(
+            WarehouseBatch.status == 'active',
+            WarehouseBatch.quantity_remaining > 0,
+            WarehouseBatch.expiry_date < today_str,
+        ).count()
+        if expired_batches > 0:
+            key = 'warehouse-expired'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{expired_batches} warehouse batch(es) have expired and need review.',
+                'type': 'danger',
+                'target_tab': 'warehouse',
+                'permission': 'warehouse',
+                'action': 'filter-expired-warehouse',
+                'created_at': now_iso,
+            })
+
+        if is_admin:
+            pending_wos = WarehouseWorkOrder.query.filter_by(status='requested').count()
+            if pending_wos > 0:
+                key = 'warehouse-wo-pending'
+                active_keys.append(key)
+                items.append({
+                    'key': key,
+                    'live': True,
+                    'message': f'{pending_wos} warehouse work order(s) awaiting approval.',
+                    'type': 'warn',
+                    'target_tab': 'warehouse',
+                    'permission': 'warehouse',
+                    'action': 'open-work-orders',
+                    'admin_only': True,
+                    'created_at': now_iso,
+                })
+
+    # 5. Unpaid patient transactions
+    if has_perm('transaction-history'):
+        unpaid_txns = TransactionList.query.filter(TransactionList.remaining_fees > 0).count()
+        if unpaid_txns > 0:
+            key = 'unpaid-transactions'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{unpaid_txns} transaction(s) have unpaid remaining balances.',
+                'type': 'warn',
+                'target_tab': 'transaction-history',
+                'permission': 'transaction-history',
+                'action': 'filter-unpaid-transactions',
+                'created_at': now_iso,
+            })
+
+    # 6. External Lab-to-Lab referrals pending or awaiting fee payment
+    if has_perm('day-close'):
+        pending_refs = LabReferral.query.filter(
+            db.or_(
+                LabReferral.status == 'sent',
+                db.and_(LabReferral.status == 'received', LabReferral.fee.isnot(None), LabReferral.fee > 0, LabReferral.fee_payment_status != 'paid'),
+            )
+        ).count()
+        if pending_refs > 0:
+            key = 'day-close-referrals'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'{pending_refs} lab-to-lab referral(s) pending or awaiting fee payment.',
+                'type': 'info',
+                'target_tab': 'day-close',
+                'permission': 'day-close',
+                'action': '',
+                'created_at': now_iso,
+            })
+
+    # 7. Google Drive automatic backup error
+    if has_perm('settings'):
+        config = LabConfig.get_config()
+        if config.gdrive_backup_enabled and config.gdrive_last_backup_status == 'error':
+            key = 'gdrive-backup-error'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': 'Google Drive automatic backup failed — click to check Settings.',
+                'type': 'danger',
+                'target_tab': 'settings',
+                'permission': 'settings',
+                'action': '',
+                'created_at': now_iso,
+            })
+
+    return jsonify({'items': items, 'active_live_keys': active_keys})
 
 # --- REQUEST INTERCEPTOR ---
 @app.before_request
@@ -3213,4 +3501,6 @@ def serve_app(path):
       
     # return jsonify({"error": "Invalid file type"}), 400
 if __name__ == '__main__':
+    if not app.debug or os.environ.get('WERKZEUG_RUN_MAIN') == 'true':
+        start_backup_scheduler(app)
     app.run(host='0.0.0.0', port=int(os.environ.get('BACKEND_PORT', 9050)))

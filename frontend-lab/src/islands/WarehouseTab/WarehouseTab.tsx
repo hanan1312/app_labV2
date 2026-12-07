@@ -78,11 +78,23 @@ export default function WarehouseTab() {
           .catch((err) => console.error('Failed to refresh bills history:', err));
       }
     };
+    const onFilterExpired = () => {
+      setFilters((f) => ({ ...f, expiredOnly: true }));
+      setRefreshTick((n) => n + 1);
+    };
+    const onOpenWorkOrders = () => {
+      setWorkOrdersHistoryOpen(true);
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('warehouse', onTabClick);
     window.addEventListener('lab:refresh-warehouse', onExternalRefresh);
+    window.addEventListener('lab:filter-expired-warehouse', onFilterExpired);
+    window.addEventListener('lab:open-work-orders', onOpenWorkOrders);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-warehouse', onExternalRefresh);
+      window.removeEventListener('lab:filter-expired-warehouse', onFilterExpired);
+      window.removeEventListener('lab:open-work-orders', onOpenWorkOrders);
     };
   }, []);
 

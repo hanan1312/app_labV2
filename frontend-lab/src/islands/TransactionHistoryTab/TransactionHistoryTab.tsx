@@ -100,11 +100,18 @@ export default function TransactionHistoryTab() {
       setRefreshTick((n) => n + 1);
     };
     const onExternalRefresh = () => setRefreshTick((n) => n + 1);
+    const onFilterUnpaid = () => {
+      setFilters((f) => ({ ...f, unpaidOnly: true }));
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('transaction-history', onTabClick);
     window.addEventListener('lab:refresh-transaction-history', onExternalRefresh);
+    window.addEventListener('lab:filter-unpaid-transactions', onFilterUnpaid);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-transaction-history', onExternalRefresh);
+      window.removeEventListener('lab:filter-unpaid-transactions', onFilterUnpaid);
     };
   }, []);
 

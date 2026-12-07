@@ -16,22 +16,161 @@
     --warn: #f4b860;
     --ok: #5cd1a3;
     --grad: linear-gradient(135deg, #2d8a9e 0%, #5cbdb9 100%);
+    --btn-text: #04121d;
+    --glass-bg: rgba(15, 23, 42, 0.55);
+    --glass-border: rgba(255, 255, 255, 0.08);
+    --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3);
+    --subpanel-bg: rgba(0, 0, 0, 0.18);
+    --accent-soft: rgba(92, 189, 185, 0.18);
+    --accent-glow: rgba(92, 189, 185, 0.4);
+    --bg-glow-1: rgba(92, 189, 185, 0.15);
+    --bg-glow-2: rgba(45, 137, 158, 0.671);
     --shadow: 0 12px 40px -20px rgba(0,0,0,.6);
     --radius: 18px;
 }
 
-.app-body.light-mode {
+/* =========================================
+   CURATED PROFESSIONAL COLOR PALETTES
+   ========================================= */
+
+/* 1. Midnight Clinical — Deep Obsidian Navy + Surgical Cyan/Teal */
+.app-body[data-theme="midnight-teal"] {
+    --bg: #06101e;
+    --bg-2: #0a192c;
+    --surface: #0e223a;
+    --surface-2: #132c4a;
+    --border: rgba(125, 211, 252, 0.10);
+    --border-strong: rgba(125, 211, 252, 0.22);
+    --text: #ebf5fb;
+    --muted: #8ea9c4;
+    --brand: #0ea5e9;
+    --teal: #38bdf8;
+    --mint: #5eead4;
+    --gold: #f5c97a;
+    --ok: #34d399;
+    --grad: linear-gradient(135deg, #0284c7 0%, #2dd4bf 100%);
+    --btn-text: #031524;
+    --glass-bg: rgba(10, 25, 44, 0.72);
+    --glass-border: rgba(125, 211, 252, 0.14);
+    --glass-shadow: 0 12px 38px 0 rgba(2, 8, 23, 0.48);
+    --accent-soft: rgba(56, 189, 248, 0.18);
+    --accent-glow: rgba(45, 212, 191, 0.45);
+    --bg-glow-1: rgba(45, 212, 191, 0.18);
+    --bg-glow-2: rgba(14, 165, 233, 0.28);
+}
+
+/* 2. Royal Obsidian — Charcoal Onyx + Champagne Gold */
+.app-body[data-theme="royal-obsidian"] {
+    --bg: #0d0e17;
+    --bg-2: #141522;
+    --surface: #1b1d2e;
+    --surface-2: #23263b;
+    --border: rgba(232, 192, 122, 0.12);
+    --border-strong: rgba(232, 192, 122, 0.28);
+    --text: #f5f1e8;
+    --muted: #a6a1b5;
+    --brand: #c9973e;
+    --teal: #e8c07a;
+    --mint: #f3d79e;
+    --gold: #f0c97d;
+    --ok: #5cd1a3;
+    --grad: linear-gradient(135deg, #b88435 0%, #ebd08f 100%);
+    --btn-text: #161108;
+    --glass-bg: rgba(22, 23, 38, 0.76);
+    --glass-border: rgba(232, 192, 122, 0.16);
+    --glass-shadow: 0 14px 42px 0 rgba(4, 4, 10, 0.55);
+    --accent-soft: rgba(232, 192, 122, 0.18);
+    --accent-glow: rgba(232, 192, 122, 0.45);
+    --bg-glow-1: rgba(232, 192, 122, 0.16);
+    --bg-glow-2: rgba(114, 82, 180, 0.26);
+}
+
+/* 3. Emerald Biotech — Deep Pine Noir + Luminous Jade */
+.app-body[data-theme="emerald-noir"] {
+    --bg: #051513;
+    --bg-2: #091f1c;
+    --surface: #0e2b27;
+    --surface-2: #143832;
+    --border: rgba(52, 211, 153, 0.12);
+    --border-strong: rgba(52, 211, 153, 0.26);
+    --text: #e8f7f2;
+    --muted: #8ab5a9;
+    --brand: #0d9488;
+    --teal: #34d399;
+    --mint: #6ee7b7;
+    --gold: #e9c46a;
+    --ok: #34d399;
+    --grad: linear-gradient(135deg, #059669 0%, #34d399 100%);
+    --btn-text: #031a13;
+    --glass-bg: rgba(10, 33, 29, 0.74);
+    --glass-border: rgba(52, 211, 153, 0.15);
+    --glass-shadow: 0 12px 38px 0 rgba(2, 14, 11, 0.52);
+    --accent-soft: rgba(52, 211, 153, 0.18);
+    --accent-glow: rgba(52, 211, 153, 0.45);
+    --bg-glow-1: rgba(52, 211, 153, 0.18);
+    --bg-glow-2: rgba(13, 148, 136, 0.30);
+}
+
+/* 4. Arctic Pearl — Crisp Clinical Light + Sapphire Teal */
+.app-body.light-mode,
+.app-body[data-theme="arctic-pearl"] {
     /* LIGHT MODE VARIABLES */
-    --bg: #08361a;
-    --bg-2: #ffffff75;
+    --bg: #eef4f9;
+    --bg-2: #f8fbfe;
     --surface: #ffffff;
-    --surface-2: #f8fafc;
-    --border: rgba(0,0,0,.1);
-    --border-strong: rgba(0,0,0,.15);
-    --text: #1a202c;
-    --muted: #64748b;
-    --shadow: 0 8px 30px -10px rgba(0,0,0,.1);
-    --ok: #16a34a;
+    --surface-2: #f1f5f9;
+    --border: rgba(15, 23, 42, 0.10);
+    --border-strong: rgba(15, 23, 42, 0.18);
+    --text: #0f172a;
+    --muted: #52657a;
+    --brand: #0f766e;
+    --teal: #0d9488;
+    --mint: #14b8a6;
+    --gold: #b45309;
+    --ok: #059669;
+    --warn: #d97706;
+    --danger: #dc2626;
+    --grad: linear-gradient(135deg, #0f766e 0%, #0284c7 100%);
+    --btn-text: #ffffff;
+    --glass-bg: rgba(255, 255, 255, 0.88);
+    --glass-border: rgba(15, 23, 42, 0.10);
+    --glass-shadow: 0 8px 30px 0 rgba(15, 23, 42, 0.07);
+    --subpanel-bg: rgba(15, 23, 42, 0.035);
+    --accent-soft: rgba(13, 148, 136, 0.12);
+    --accent-glow: rgba(13, 148, 136, 0.25);
+    --bg-glow-1: rgba(14, 165, 233, 0.14);
+    --bg-glow-2: rgba(20, 184, 166, 0.14);
+    --shadow: 0 8px 30px -10px rgba(15, 23, 42, 0.10);
+}
+
+/* 5. Champagne Ivory — Warm Porcelain Light + Burnished Bronze & Plum */
+.app-body[data-theme="warm-ivory"] {
+    --bg: #f6efe4;
+    --bg-2: #fbf5eb;
+    --surface: #fffbf4;
+    --surface-2: #f1e6d6;
+    --border: rgba(88, 56, 30, 0.13);
+    --border-strong: rgba(88, 56, 30, 0.24);
+    --text: #221912;
+    --muted: #705c4a;
+    --brand: #9a5b1a;
+    --teal: #b06d24;
+    --mint: #c98a36;
+    --gold: #a16207;
+    --ok: #15803d;
+    --warn: #b45309;
+    --danger: #b91c1c;
+    --grad: linear-gradient(135deg, #8b3a52 0%, #c48436 100%);
+    --btn-text: #ffffff;
+    --glass-bg: rgba(255, 249, 240, 0.92);
+    --glass-border: rgba(138, 92, 48, 0.18);
+    --glass-shadow: 0 8px 30px 0 rgba(78, 50, 26, 0.09);
+    --subpanel-bg: rgba(154, 91, 26, 0.055);
+    --accent-soft: rgba(176, 109, 36, 0.15);
+    --accent-glow: rgba(176, 109, 36, 0.30);
+    --bg-glow-1: rgba(196, 132, 54, 0.18);
+    --bg-glow-2: rgba(139, 58, 82, 0.14);
+    --shadow: 0 8px 30px -10px rgba(78, 50, 26, 0.12);
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -51,17 +190,76 @@ html, body {
    page to a font that actually covers Arabic instead of silently falling back to whatever
    generic sans-serif the OS happens to ship. */
 body.arabic-layout,
+body.arabic-layout h1,
+body.arabic-layout h2,
+body.arabic-layout h3,
+body.arabic-layout h4,
+body.arabic-layout button,
+body.arabic-layout input,
+body.arabic-layout select,
+body.arabic-layout textarea,
 body.arabic-layout .brand-name,
-body.arabic-layout .logo {
+body.arabic-layout .logo,
+body.arabic-layout .nav-tab,
+body.arabic-layout .nav-section-label {
     font-family: 'Cairo', 'DM Sans', system-ui, sans-serif;
+    letter-spacing: 0;
+}
+
+body.arabic-layout .sidebar {
+    border-right: none;
+    border-left: 1px solid var(--border);
+}
+
+body.arabic-layout .brand {
+    text-align: right;
+}
+
+body.arabic-layout .nav-section-label {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0;
+    text-transform: none;
+    text-align: right;
+    padding: 16px 14px 6px;
+    opacity: 0.85;
+}
+
+body.arabic-layout .nav-section-label:first-child {
+    padding-top: 6px;
+}
+
+body.arabic-layout .nav-tab {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.45;
+    text-align: right;
+    justify-content: flex-start;
+    padding: 10px 14px;
+    gap: 12px;
+}
+
+body.arabic-layout .nav-tab span:last-child {
+    flex: 1;
+    text-align: right;
+}
+
+body.arabic-layout .nav-tab.active {
+    background: linear-gradient(270deg, var(--accent-soft), transparent);
+}
+
+body.arabic-layout th {
+    text-align: right;
+    letter-spacing: 0;
+    font-size: 12.5px;
 }
 
 body.app-body {
     background: 
-      radial-gradient(900px 600px at 80% -10%, rgba(92,189,185,.15), transparent 60%),
-      radial-gradient(700px 500px at -10% 110%, rgba(45, 137, 158, 0.671), transparent 60%),
+      radial-gradient(900px 600px at 80% -10%, var(--bg-glow-1), transparent 60%),
+      radial-gradient(700px 500px at -10% 110%, var(--bg-glow-2), transparent 60%),
       var(--bg);
-    transition: background 0.3s, color 0.3s;
+    transition: background 0.35s ease, color 0.3s ease;
 }
 
 h1, h2, h3, h4 { 
@@ -151,20 +349,23 @@ h1, h2, h3, h4 {
 
 .nav-icon {
     font-size: 16px;
-    opacity: 0.6;
+    width: 22px;
+    text-align: center;
+    flex-shrink: 0;
+    opacity: 0.7;
     transition: all 0.3s cubic-bezier(0.175, 0.885, 0.32, 1.275); /* Smooth bounce */
 }
 
 /* Active State Magic */
 .nav-tab.active {
-    background: linear-gradient(90deg, rgba(92, 189, 185, 0.18), transparent);
+    background: linear-gradient(90deg, var(--accent-soft), transparent);
     color: var(--text);
 }
 
 .nav-tab.active .nav-icon {
     opacity: 1;
     transform: scale(1.2); /* Makes the icon slightly bigger when active */
-    filter: drop-shadow(0 0 8px rgba(92, 189, 185, 0.4)); /* Gives it a slight glow */
+    filter: drop-shadow(0 0 8px var(--accent-glow)); /* Gives it a slight glow */
 }
 
 /* Hide the old dot just in case it's still lying around in the CSS */
@@ -251,13 +452,13 @@ tbody tr:hover { background: rgba(128,128,128,.05); }
 .form-group { margin-bottom: 20px; }
 label { display: block; margin-bottom: 8px; font-weight: 500; color: var(--muted); font-size: 13px; }
 input, textarea, select { width: 100%; padding: 12px 16px; background: var(--bg-2); border: 1px solid var(--border); color: var(--text); border-radius: 10px; font-size: 14px; font-family: inherit; transition: .2s; }
-input:focus, select:focus, textarea:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 2px rgba(92,189,185,.2); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--teal); box-shadow: 0 0 0 2px var(--accent-soft); }
 .search-box { position: relative; margin-bottom: 20px; max-width: 500px; }
 .search-box input { padding-left: 40px; }
 .search-icon { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); font-size: 18px; }
 
 /* Buttons & Pills */
-.btn { background: var(--grad); color: #04121d; border: 0; padding: 10px 18px; border-radius: 10px; font-weight: 600; font-family: inherit; cursor: pointer; font-size: 13px; transition: .2s; }
+.btn { background: var(--grad); color: var(--btn-text); border: 0; padding: 10px 18px; border-radius: 10px; font-weight: 600; font-family: inherit; cursor: pointer; font-size: 13px; transition: .2s; }
 .btn:hover { opacity: 0.9; transform: translateY(-1px); }
 .btn.ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
 .btn-danger { background: rgba(239,107,107,.15); color: var(--danger); border: 1px solid rgba(239,107,107,.3); }
@@ -383,13 +584,13 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
    ========================================= */
 html, body, .main-content, .content-wrapper, .app-container, .tab-content { background-color: transparent !important; }
 
-/* Glass elements for Dark Mode */
+/* Glass elements driven by active theme tokens */
 .glass-panel, .table-container, .admin-panel, .card, .settings-panel, .admin-controls, .admin-panel-header {
-    background: rgba(15, 23, 42, 0.55) !important;
+    background: var(--glass-bg) !important;
     backdrop-filter: blur(16px) !important;
     -webkit-backdrop-filter: blur(16px) !important;
-    border: 1px solid rgba(255, 255, 255, 0.08) !important;
-    box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.3) !important;
+    border: 1px solid var(--glass-border) !important;
+    box-shadow: var(--glass-shadow) !important;
 }
 
 .admin-table { background: transparent !important; }
@@ -416,9 +617,9 @@ input::placeholder { color: rgba(255, 255, 255, 0.4) !important; }
 .app-body.light-mode .admin-controls,
 .app-body.light-mode .admin-panel-header,
 .app-body.light-mode .sidebar {
-    background: rgba(255, 255, 255, 0.85) !important;
-    border: 1px solid rgba(0, 0, 0, 0.1) !important;
-    box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.05) !important;
+    background: var(--glass-bg) !important;
+    border: 1px solid var(--glass-border) !important;
+    box-shadow: var(--glass-shadow) !important;
     color: var(--text) !important;
 }
 
@@ -440,15 +641,21 @@ input::placeholder { color: rgba(255, 255, 255, 0.4) !important; }
 }
 
 /* Fix Inputs & Selects for Light Mode */
-.app-body.light-mode input[type="text"], 
-.app-body.light-mode input[type="date"], 
-.app-body.light-mode select, 
+.app-body.light-mode input[type="text"],
+.app-body.light-mode input[type="email"],
+.app-body.light-mode input[type="password"],
+.app-body.light-mode input[type="tel"],
+.app-body.light-mode input[type="number"],
+.app-body.light-mode input[type="date"],
+.app-body.light-mode textarea,
+.app-body.light-mode select,
 .app-body.light-mode .search-box input {
-    background: rgba(255, 255, 255, 0.9) !important;
-    border: 1px solid rgba(0, 0, 0, 0.15) !important;
+    background: rgba(255, 255, 255, 0.92) !important;
+    border: 1px solid rgba(15, 23, 42, 0.16) !important;
     color: var(--text) !important;
 }
-.app-body.light-mode input::placeholder {
+.app-body.light-mode input::placeholder,
+.app-body.light-mode textarea::placeholder {
     color: var(--muted) !important;
 }
 
@@ -721,6 +928,169 @@ input::placeholder { color: rgba(255, 255, 255, 0.4) !important; }
     border-top: 1px solid var(--border);
     opacity: 0.85;
     flex-shrink: 0;
+}
+
+/* =========================================
+   SETTINGS — CURATED THEME PALETTE PICKER
+   ========================================= */
+.theme-palette-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 16px;
+    margin-top: 14px;
+}
+.theme-palette-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    padding: 14px;
+    border-radius: 14px;
+    background: rgba(0, 0, 0, 0.22);
+    border: 1.5px solid var(--border-strong);
+    color: var(--text);
+    cursor: pointer;
+    transition: transform 0.18s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    font-family: inherit;
+    overflow: hidden;
+}
+.app-body.light-mode .theme-palette-card {
+    background: rgba(255, 255, 255, 0.72);
+}
+.theme-palette-card:hover {
+    transform: translateY(-2px);
+    border-color: var(--teal);
+    box-shadow: 0 10px 26px -10px var(--accent-glow);
+}
+.theme-palette-card.active {
+    border-color: var(--teal);
+    box-shadow: 0 0 0 2px var(--accent-soft), 0 12px 28px -10px var(--accent-glow);
+}
+.theme-mini-preview {
+    height: 76px;
+    border-radius: 10px;
+    padding: 8px;
+    display: grid;
+    grid-template-columns: 38px 1fr;
+    gap: 8px;
+    margin-bottom: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    overflow: hidden;
+}
+.theme-mini-sidebar {
+    border-radius: 6px;
+    padding: 6px 5px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.theme-mini-bar {
+    height: 4px;
+    border-radius: 999px;
+    opacity: 0.7;
+}
+.theme-mini-content {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.theme-mini-card {
+    flex: 1;
+    border-radius: 6px;
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.theme-mini-pill {
+    width: 34px;
+    height: 10px;
+    border-radius: 999px;
+}
+.theme-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+.theme-card-name {
+    font-weight: 700;
+    font-size: 14px;
+    color: var(--text);
+}
+.theme-active-badge {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--grad);
+    color: var(--btn-text);
+    white-space: nowrap;
+}
+.theme-card-tagline {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 10px;
+    line-height: 1.4;
+}
+.theme-swatches {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: auto;
+}
+.theme-swatch-dot {
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    border: 1.5px solid rgba(255, 255, 255, 0.25);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+/* =========================================
+   CLICKABLE BELL NOTIFICATIONS
+   ========================================= */
+.notif-item {
+    padding: 12px 15px;
+    border-bottom: 1px solid var(--border);
+    transition: background 0.15s ease;
+}
+.notif-item.notif-unread {
+    background: var(--accent-soft);
+}
+.notif-item.notif-clickable {
+    cursor: pointer;
+}
+.notif-item.notif-clickable:hover {
+    background: var(--surface-2);
+}
+.notif-body {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text);
+    margin-bottom: 6px;
+}
+.notif-icon {
+    flex-shrink: 0;
+    font-size: 14px;
+}
+.notif-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+}
+.notif-dest-tag {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--teal);
+    white-space: nowrap;
 }
 
 
