@@ -2,7 +2,7 @@ import os
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from flask import has_app_context
+from flask import has_app_context, jsonify
 from werkzeug.exceptions import HTTPException
 import logging
 
