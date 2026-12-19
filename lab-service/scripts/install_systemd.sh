@@ -36,9 +36,12 @@ if [ -z "${BACKEND_PORT:-}" ]; then
 fi
 BACKEND_PORT="${BACKEND_PORT:-9050}"
 
-if [ ! -x "$VENV_PYTHON" ]; then
-    echo "ERROR: $VENV_PYTHON not found. Run ./setup_and_run.sh first as $APP_USER." >&2
-    exit 1
+if [ ! -x "$VENV_PYTHON" ] || ! "$VENV_PYTHON" -c "import flask, sqlalchemy" >/dev/null 2>&1; then
+    echo "--> Virtualenv '$ENV_NAME' is missing or incomplete (e.g. moved directory) — rebuilding & installing requirements.txt..."
+    rm -rf "$SCRIPT_DIR/$ENV_NAME"
+    sudo -u "$APP_USER" python3 -m venv "$SCRIPT_DIR/$ENV_NAME"
+    sudo -u "$APP_USER" "$VENV_PYTHON" -m pip install --upgrade pip --quiet
+    sudo -u "$APP_USER" "$VENV_PYTHON" -m pip install -r "$SCRIPT_DIR/requirements.txt"
 fi
 
 # Stop and disable legacy V1.0.0 systemd unit if present so it doesn't conflict over the port
