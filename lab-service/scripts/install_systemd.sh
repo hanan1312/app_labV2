@@ -17,14 +17,52 @@ fi
 
 APP_USER="${SUDO_USER:-$(logname 2>/dev/null || whoami)}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ENV_NAME="lab_app"
 VENV_PYTHON="$SCRIPT_DIR/$ENV_NAME/bin/python"
 LOG_DIR="/var/log/lab_service"
+
+# Load BACKEND_PORT from .env if not explicitly provided in the environment
+if [ -z "${BACKEND_PORT:-}" ]; then
+    for env_file in "$SCRIPT_DIR/.env" "$REPO_ROOT/.env"; do
+        if [ -f "$env_file" ]; then
+            ENV_PORT="$(grep -E '^BACKEND_PORT=' "$env_file" | tail -n 1 | cut -d= -f2- | tr -d '"\r ' || true)"
+            if [ -n "$ENV_PORT" ]; then
+                BACKEND_PORT="$ENV_PORT"
+                break
+            fi
+        fi
+    done
+fi
 BACKEND_PORT="${BACKEND_PORT:-9050}"
 
 if [ ! -x "$VENV_PYTHON" ]; then
     echo "ERROR: $VENV_PYTHON not found. Run ./setup_and_run.sh first as $APP_USER." >&2
     exit 1
+fi
+
+# Stop and disable legacy V1.0.0 systemd unit if present so it doesn't conflict over the port
+if systemctl list-unit-files lab_python_port.service >/dev/null 2>&1; then
+    echo "--> Stopping legacy lab_python_port.service..."
+    systemctl stop lab_python_port.service 2>/dev/null || true
+    systemctl disable lab_python_port.service 2>/dev/null || true
+fi
+
+# Ensure database/ and reports/ exist and are writable by APP_USER (handles sudo cp of app.db)
+mkdir -p "$SCRIPT_DIR/database" "$SCRIPT_DIR/src/static/reports"
+if [ -f "$SCRIPT_DIR/app.db" ] && [ ! -f "$SCRIPT_DIR/database/app.db" ]; then
+    echo "--> Moving $SCRIPT_DIR/app.db into $SCRIPT_DIR/database/app.db..."
+    mv "$SCRIPT_DIR/app.db" "$SCRIPT_DIR/database/app.db"
+elif [ -f "$REPO_ROOT/database/app.db" ] && [ ! -f "$SCRIPT_DIR/database/app.db" ]; then
+    echo "--> Copying existing $REPO_ROOT/database/app.db into $SCRIPT_DIR/database/app.db..."
+    cp -a "$REPO_ROOT/database/app.db" "$SCRIPT_DIR/database/app.db"
+fi
+chown -R "$APP_USER":"$APP_USER" "$SCRIPT_DIR/database" "$SCRIPT_DIR/src/static/reports"
+
+# Ensure frontend React bundle exists
+if [ ! -f "$SCRIPT_DIR/src/static/react/lab-islands.js" ]; then
+    echo "WARNING: $SCRIPT_DIR/src/static/react/lab-islands.js not found." >&2
+    echo "         Run: cd $SCRIPT_DIR/frontend-lab && npm install && npm run build" >&2
 fi
 
 # Stop any PM2 instance pointing at this lab-service directory so PM2 and systemd don't fight over the port.
@@ -67,6 +105,7 @@ After=network.target
 [Service]
 User=$APP_USER
 WorkingDirectory=$SCRIPT_DIR
+EnvironmentFile=-$SCRIPT_DIR/.env
 Environment=BACKEND_PORT=$BACKEND_PORT
 ExecStart=$VENV_PYTHON -m src.main
 Restart=always
@@ -95,5 +134,14 @@ systemctl daemon-reload
 systemctl enable lab_service.service
 systemctl restart lab_service.service
 
-echo "Installed and started lab_service.service on port $BACKEND_PORT."
-echo "Logs: tail -f $LOG_DIR/out.log"
+sleep 2
+if systemctl is-active --quiet lab_service.service; then
+    echo "Installed and started lab_service.service on port $BACKEND_PORT."
+    echo "Status: systemctl status lab_service.service"
+    echo "Logs:   tail -f $LOG_DIR/out.log $LOG_DIR/err.log"
+else
+    echo "ERROR: lab_service.service failed to stay running! Recent error log:" >&2
+    tail -n 40 "$LOG_DIR/err.log" >&2 || true
+    systemctl status lab_service.service --no-pager >&2 || true
+    exit 1
+fi

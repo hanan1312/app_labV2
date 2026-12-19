@@ -69,6 +69,13 @@ if [ -n "$PM2_BIN" ]; then
     fi
 fi
 
+# Stop and disable legacy V1.0.0 systemd unit if present
+if systemctl list-unit-files lab_node_port.service >/dev/null 2>&1; then
+    echo "--> Stopping legacy lab_node_port.service..."
+    systemctl stop lab_node_port.service 2>/dev/null || true
+    systemctl disable lab_node_port.service 2>/dev/null || true
+fi
+
 mkdir -p "$LOG_DIR"
 chown "$APP_USER":"$APP_USER" "$LOG_DIR"
 
@@ -80,6 +87,7 @@ After=network.target
 [Service]
 User=$APP_USER
 WorkingDirectory=$SCRIPT_DIR
+EnvironmentFile=-$SCRIPT_DIR/.env
 Environment=NODE_PORT=$NODE_PORT
 Environment=PUPPETEER_EXECUTABLE_PATH=${PUPPETEER_EXECUTABLE_PATH:-/usr/bin/chromium}
 Environment=WA_API_KEY=${WA_API_KEY:-}
