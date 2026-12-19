@@ -22,6 +22,8 @@ from src.utils.access_control import (
 )
 from src.utils.whatsapp_client import (
     DEFAULT_WA_CENTER_ID,
+    VALID_WA_API_MODES,
+    derive_gateway_api_base,
     get_whatsapp_config,
     get_whatsapp_status,
     logout_whatsapp_session,
@@ -64,12 +66,17 @@ def _serialize_whatsapp_config(config):
     can_manage = user_can_manage_whatsapp()
     can_pair = user_can_pair_whatsapp()
     show_msg_in_pairing = bool(config.wa_show_custom_msg_in_pairing)
+    effective_url = effective['service_url']
+    if effective.get('api_mode') == 'v1_gateway':
+        effective_url = derive_gateway_api_base(effective_url) or effective_url
     return {
         'msg_enabled': bool(config.msg_enabled),
         'msg_method': config.msg_method or 'whatsapp',
         'msg_phone': config.msg_phone or '',
         'wa_service_url': config.wa_service_url or '',
-        'effective_service_url': effective['service_url'],
+        'wa_api_mode': effective.get('api_mode', 'builtin'),
+        'wa_pairing_url': effective.get('pairing_url', ''),
+        'effective_service_url': effective_url,
         'wa_api_key_set': bool(config.wa_api_key),
         'wa_center_id': config.wa_center_id or DEFAULT_WA_CENTER_ID,
         'wa_public_base_url': config.wa_public_base_url or '',
@@ -98,11 +105,36 @@ def save_config():
     data = request.get_json(silent=True) or {}
     config = LabConfig.get_config()
 
+    if 'wa_api_mode' in data:
+        mode = str(data.get('wa_api_mode') or 'builtin').strip().lower()
+        if mode not in VALID_WA_API_MODES:
+            return jsonify({'error': f'API mode must be one of: {", ".join(VALID_WA_API_MODES)}.'}), 400
+        config.wa_api_mode = mode
+
     if 'wa_service_url' in data:
-        ok, res = validate_service_url(data.get('wa_service_url'))
+        raw_url = str(data.get('wa_service_url') or '').strip()
+        ok, res = validate_service_url(raw_url)
         if not ok:
             return jsonify({'error': res}), 400
-        config.wa_service_url = res
+        # If using v1_gateway and someone pasted .../admin/, auto-clean API base and keep pairing URL if blank
+        if (config.wa_api_mode or 'builtin') == 'v1_gateway' and res:
+            cleaned_base = derive_gateway_api_base(res)
+            if cleaned_base and cleaned_base != res and not str(data.get('wa_pairing_url') or config.wa_pairing_url or '').strip():
+                config.wa_pairing_url = raw_url
+            config.wa_service_url = cleaned_base or res
+        else:
+            config.wa_service_url = res
+
+    if 'wa_pairing_url' in data:
+        raw_pair = str(data.get('wa_pairing_url') or '').strip()
+        if raw_pair:
+            ok, err_or_clean = validate_service_url(raw_pair)
+            if not ok:
+                return jsonify({'error': err_or_clean.replace('WhatsApp Service URL', 'External QR Pairing URL')}), 400
+            # Preserve trailing slash if user explicitly provided one (e.g. /admin/)
+            config.wa_pairing_url = raw_pair
+        else:
+            config.wa_pairing_url = ''
 
     if 'wa_public_base_url' in data:
         ok, res = validate_service_url(data.get('wa_public_base_url'))
@@ -211,11 +243,17 @@ def test_connection():
 
     override_key = (data.get('wa_api_key') or '').strip() or None
     override_center = (data.get('wa_center_id') or '').strip() or None
+    override_mode = (data.get('wa_api_mode') or '').strip().lower() or None
+    override_pairing = data.get('wa_pairing_url')
+    if override_pairing is not None:
+        override_pairing = str(override_pairing).strip()
 
     ok, code, resp = test_whatsapp_connection(
         override_url=override_url,
         override_api_key=override_key,
         override_center_id=override_center,
+        override_api_mode=override_mode,
+        override_pairing_url=override_pairing,
     )
     if ok:
         return jsonify({

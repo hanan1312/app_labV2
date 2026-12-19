@@ -1,12 +1,15 @@
-"""HTTP client helper for talking to the standalone WhatsApp / SMS service.
+"""HTTP client helper for talking to the standalone WhatsApp / SMS service
+or an external v1 WhatsApp Gateway (`POST /api/v1/messages/send`).
 
 Reads connection settings from `LabConfig` first, falling back to environment variables
-(`WA_SERVICE_URL`, `WA_API_KEY`, `WA_CENTER_ID`, `WA_PUBLIC_BASE_URL`). Uses Python's
-standard library (`urllib.request`) so `lab-service` requires no extra runtime packages.
+(`WA_SERVICE_URL`, `WA_API_MODE`, `WA_PAIRING_URL`, `WA_API_KEY`, `WA_CENTER_ID`,
+`WA_PUBLIC_BASE_URL`). Uses Python's standard library (`urllib.request`) so `lab-service`
+requires no extra runtime packages.
 """
 
 import json
 import os
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -17,12 +20,53 @@ from flask import has_app_context
 
 DEFAULT_WA_SERVICE_URL = 'http://localhost:5050'
 DEFAULT_WA_CENTER_ID = 'lab'
+VALID_WA_API_MODES = ('builtin', 'v1_gateway')
 
 
 def normalize_base_url(url):
     """Strip whitespace and trailing slash; return '' if empty."""
     cleaned = (url or '').strip().rstrip('/')
     return cleaned
+
+
+def derive_gateway_api_base(url):
+    """Strip common UI/endpoint suffixes (e.g. /admin, /api/v1/messages/send) to get the API origin."""
+    cleaned = normalize_base_url(url)
+    if not cleaned:
+        return ''
+    parsed = urllib.parse.urlparse(cleaned)
+    path = (parsed.path or '').rstrip('/')
+    for suffix in ('/api/v1/messages/send', '/api/v1/messages', '/api/v1', '/admin'):
+        if path.lower().endswith(suffix):
+            path = path[: -len(suffix)].rstrip('/')
+            break
+    return urllib.parse.urlunparse((parsed.scheme, parsed.netloc, path, '', '', '')).rstrip('/')
+
+
+def normalize_whatsapp_recipient(phone):
+    """Normalize a phone number to international digits-only format (e.g. 201212345678)."""
+    digits = re.sub(r'\D+', '', str(phone or ''))
+    if digits.startswith('00') and len(digits) > 4:
+        digits = digits[2:]
+    # Egyptian local mobile format: 01XXXXXXXXX (11 digits) -> 201XXXXXXXXX
+    if len(digits) == 11 and digits.startswith('01'):
+        digits = '2' + digits
+    return digits
+
+
+def _clean_error_text(raw, fallback):
+    """Turn an HTML error page (e.g. Express 404) into a concise plain-text error."""
+    text = (raw or '').strip()
+    if not text:
+        return fallback
+    pre_match = re.search(r'<pre[^>]*>(.*?)</pre>', text, flags=re.IGNORECASE | re.DOTALL)
+    if pre_match:
+        return re.sub(r'\s+', ' ', pre_match.group(1)).strip()
+    if '<html' in text.lower() or '<!doctype' in text.lower():
+        stripped = re.sub(r'<[^>]+>', ' ', text)
+        stripped = re.sub(r'\s+', ' ', stripped).strip()
+        return stripped[:240] or fallback
+    return text[:300]
 
 
 def validate_service_url(url):
@@ -41,10 +85,15 @@ def get_whatsapp_config(config=None):
     env_url = normalize_base_url(os.environ.get('WA_SERVICE_URL', ''))
     env_port = (os.environ.get('NODE_PORT') or '5050').strip()
     fallback_url = env_url or f'http://localhost:{env_port}'
+    env_mode = (os.environ.get('WA_API_MODE') or 'builtin').strip().lower()
+    if env_mode not in VALID_WA_API_MODES:
+        env_mode = 'builtin'
 
     cfg = {
         'service_url': fallback_url,
         'configured_service_url': '',
+        'api_mode': env_mode,
+        'pairing_url': (os.environ.get('WA_PAIRING_URL') or '').strip(),
         'api_key': (os.environ.get('WA_API_KEY') or '').strip(),
         'center_id': (os.environ.get('WA_CENTER_ID') or DEFAULT_WA_CENTER_ID).strip() or DEFAULT_WA_CENTER_ID,
         'public_base_url': normalize_base_url(os.environ.get('WA_PUBLIC_BASE_URL', '')),
@@ -66,6 +115,12 @@ def get_whatsapp_config(config=None):
         cfg['configured_service_url'] = db_url
         if db_url:
             cfg['service_url'] = db_url
+        db_mode = (getattr(db_cfg, 'wa_api_mode', '') or '').strip().lower()
+        if db_mode in VALID_WA_API_MODES:
+            cfg['api_mode'] = db_mode
+        db_pairing = (getattr(db_cfg, 'wa_pairing_url', '') or '').strip()
+        if db_pairing:
+            cfg['pairing_url'] = db_pairing
         db_key = (getattr(db_cfg, 'wa_api_key', '') or '').strip()
         if db_key:
             cfg['api_key'] = db_key
@@ -90,13 +145,16 @@ def request_whatsapp_service(
     timeout=15,
     override_url=None,
     override_api_key=None,
+    strip_ui_suffix=False,
+    send_bearer=True,
 ):
     """Issue an HTTP request to the configured standalone WhatsApp service.
 
     Returns a tuple: `(ok: bool, http_status: int, data: dict)`.
     """
     cfg = get_whatsapp_config()
-    base_url = normalize_base_url(override_url) if override_url is not None and override_url.strip() else cfg['service_url']
+    raw_base = override_url if (override_url is not None and override_url.strip()) else cfg['service_url']
+    base_url = derive_gateway_api_base(raw_base) if strip_ui_suffix else normalize_base_url(raw_base)
     api_key = override_api_key.strip() if override_api_key is not None and override_api_key.strip() else cfg['api_key']
 
     valid, normalized_or_err = validate_service_url(base_url)
@@ -112,7 +170,8 @@ def request_whatsapp_service(
     headers = {'Accept': 'application/json'}
     if api_key:
         headers['X-API-Key'] = api_key
-        headers['Authorization'] = f'Bearer {api_key}'
+        if send_bearer:
+            headers['Authorization'] = f'Bearer {api_key}'
 
     body_bytes = None
     if payload is not None:
@@ -137,7 +196,7 @@ def request_whatsapp_service(
         try:
             parsed = json.loads(raw) if raw else {}
         except json.JSONDecodeError:
-            parsed = {'error': raw or f'HTTP {e.code}'}
+            parsed = {'error': _clean_error_text(raw, f'WhatsApp service returned HTTP {e.code}')}
         if not isinstance(parsed, dict):
             parsed = {'error': str(parsed)}
         parsed.setdefault('error', f'WhatsApp service returned HTTP {e.code}')
@@ -155,8 +214,12 @@ def request_whatsapp_service(
         }
 
 
-def get_whatsapp_status(override_url=None, override_api_key=None, override_center_id=None):
+def get_whatsapp_status(override_url=None, override_api_key=None, override_center_id=None, override_api_mode=None):
     cfg = get_whatsapp_config()
+    mode = (override_api_mode or cfg['api_mode'] or 'builtin').strip().lower()
+    if mode == 'v1_gateway':
+        return _probe_v1_gateway(override_url=override_url or cfg['service_url'], pairing_url=cfg['pairing_url'])
+
     center_id = (override_center_id or cfg['center_id']).strip() or DEFAULT_WA_CENTER_ID
     return request_whatsapp_service(
         'GET',
@@ -168,20 +231,90 @@ def get_whatsapp_status(override_url=None, override_api_key=None, override_cente
     )
 
 
-def test_whatsapp_connection(override_url=None, override_api_key=None, override_center_id=None):
-    """Check connectivity to the standalone WhatsApp service (checks /api/whatsapp/status)."""
+def _probe_v1_gateway(override_url=None, pairing_url=None):
+    """Verify network reachability to an external v1 WhatsApp Gateway."""
+    cfg = get_whatsapp_config()
+    raw_target = (pairing_url or '').strip() or (override_url or '').strip() or cfg['service_url']
+    api_base = derive_gateway_api_base(override_url or cfg['service_url'] or raw_target)
+    valid, clean_target = validate_service_url(raw_target)
+    if not valid or not clean_target:
+        return False, 400, {'error': clean_target or 'WhatsApp Gateway URL is not configured.'}
+
+    req = urllib.request.Request(clean_target, method='GET')
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            return True, resp.status, {
+                'status': 'external_gateway',
+                'message': f'External WhatsApp Gateway reachable at {api_base} (send endpoint: /api/v1/messages/send). Use "Send Test" below to verify your X-API-Key.',
+                'latency_ms': elapsed_ms,
+                'pairing_url': (pairing_url or '').strip() or clean_target,
+            }
+    except urllib.error.HTTPError as e:
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        if e.code < 500:
+            return True, 200, {
+                'status': 'external_gateway',
+                'message': f'External WhatsApp Gateway reachable at {api_base} (HTTP {e.code}, send endpoint: /api/v1/messages/send). Use "Send Test" below to verify your X-API-Key.',
+                'latency_ms': elapsed_ms,
+                'pairing_url': (pairing_url or '').strip() or clean_target,
+            }
+        return False, e.code, {'status': 'error', 'error': f'Gateway returned HTTP {e.code}'}
+    except urllib.error.URLError as e:
+        reason = getattr(e, 'reason', e)
+        return False, 503, {
+            'status': 'unreachable',
+            'error': f'Cannot reach WhatsApp Gateway at {clean_target}: {reason}',
+        }
+    except Exception as e:
+        return False, 502, {'status': 'error', 'error': f'Gateway check failed: {e}'}
+
+
+def test_whatsapp_connection(
+    override_url=None,
+    override_api_key=None,
+    override_center_id=None,
+    override_api_mode=None,
+    override_pairing_url=None,
+):
+    """Check connectivity to the configured standalone WhatsApp service or external v1 gateway."""
+    cfg = get_whatsapp_config()
+    mode = (override_api_mode or cfg['api_mode'] or 'builtin').strip().lower()
+    if mode == 'v1_gateway':
+        return _probe_v1_gateway(
+            override_url=override_url or cfg['service_url'],
+            pairing_url=override_pairing_url if override_pairing_url is not None else cfg['pairing_url'],
+        )
     ok, code, data = get_whatsapp_status(
         override_url=override_url,
         override_api_key=override_api_key,
         override_center_id=override_center_id,
+        override_api_mode='builtin',
     )
-    if ok:
-        return True, code, data
-    return False, code, data
+    return ok, code, data
 
 
 def send_whatsapp_message(phone, message, pdf_url=None, center_id=None):
     cfg = get_whatsapp_config()
+    if cfg.get('api_mode') == 'v1_gateway':
+        to_digits = normalize_whatsapp_recipient(phone)
+        if not to_digits:
+            return False, 400, {'error': 'Invalid recipient phone number.'}
+        payload = {
+            'to': to_digits,
+            'text': str(message),
+            'sync': True,
+        }
+        return request_whatsapp_service(
+            'POST',
+            '/api/v1/messages/send',
+            payload=payload,
+            timeout=30,
+            strip_ui_suffix=True,
+            send_bearer=False,
+        )
+
     payload = {
         'centerId': (center_id or cfg['center_id']).strip() or DEFAULT_WA_CENTER_ID,
         'phone': str(phone).strip(),

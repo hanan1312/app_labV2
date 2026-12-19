@@ -62,6 +62,18 @@
                         <p id="qr-hint">Open WhatsApp → Linked Devices → Link a Device</p>
                     </div>
 
+                    <div id="external-pairing-box" style="display:none; margin:12px 0; padding:16px; border-radius:12px; background:var(--subpanel-bg); border:1px solid var(--border); text-align:center;">
+                        <p style="margin:0 0 12px; font-size:13px; color:var(--text);">
+                            Pair your laboratory's WhatsApp device using the external QR pairing portal below:
+                        </p>
+                        <div style="margin-bottom:14px;">
+                            <a id="external-pairing-link" href="#" target="_blank" rel="noopener" class="btn" style="text-decoration:none; display:inline-flex; align-items:center; gap:8px;">
+                                🔗 Open QR Pairing Page ↗
+                            </a>
+                        </div>
+                        <iframe id="external-pairing-frame" src="" title="External WhatsApp QR Pairing" style="width:100%; height:440px; border:1px solid var(--border); border-radius:10px; background:#ffffff;"></iframe>
+                    </div>
+
                     <div id="connected-banner" style="display:none; margin:14px 0 6px; padding:16px; border-radius:12px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); color:var(--ok); font-size:13.5px; font-weight:600; text-align:center;">
                         ✅ <span id="connected-banner-text">WhatsApp device is linked and ready to deliver patient reports.</span>
                     </div>
@@ -198,8 +210,10 @@
             let bg = 'rgba(239,107,107,0.16)', color = 'var(--danger)', border = 'rgba(239,107,107,0.45)';
             let pulse = false;
 
-            if (status === 'connected') {
-                label = tr('whatsapp.status_connected', 'Connected & Ready');
+            if (status === 'connected' || status === 'external_gateway') {
+                label = status === 'external_gateway'
+                    ? tr('whatsapp.status_external', 'External Gateway Ready')
+                    : tr('whatsapp.status_connected', 'Connected & Ready');
                 bg = 'rgba(92,209,163,0.16)'; color = 'var(--ok)'; border = 'rgba(92,209,163,0.5)';
             } else if (status === 'qr') {
                 label = tr('whatsapp.status_qr', 'Waiting for QR Scan');
@@ -372,6 +386,16 @@
             }
 
             applyStaticTranslations();
+            if (waConfig && waConfig.wa_pairing_url) {
+                const extBox = document.getElementById('external-pairing-box');
+                const extLink = document.getElementById('external-pairing-link');
+                const extFrame = document.getElementById('external-pairing-frame');
+                extLink.href = waConfig.wa_pairing_url;
+                extFrame.src = waConfig.wa_pairing_url;
+                extBox.style.display = 'block';
+                document.getElementById('restart-btn').style.display = 'none';
+                document.getElementById('disconnect-btn').style.display = 'none';
+            }
             await fetchStatus();
         }
 

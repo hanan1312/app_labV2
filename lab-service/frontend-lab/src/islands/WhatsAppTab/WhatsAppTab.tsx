@@ -9,6 +9,8 @@ interface WhatsAppConfig {
   msg_method: string;
   msg_phone: string;
   wa_service_url: string;
+  wa_api_mode: 'builtin' | 'v1_gateway';
+  wa_pairing_url: string;
   effective_service_url: string;
   wa_api_key_set: boolean;
   wa_center_id: string;
@@ -32,6 +34,8 @@ const EMPTY_CONFIG: WhatsAppConfig = {
   msg_method: 'whatsapp',
   msg_phone: '',
   wa_service_url: '',
+  wa_api_mode: 'builtin',
+  wa_pairing_url: '',
   effective_service_url: 'http://localhost:5050',
   wa_api_key_set: false,
   wa_center_id: 'lab',
@@ -171,6 +175,8 @@ export default function WhatsAppTab() {
         msg_method: config.msg_method,
         msg_phone: config.msg_phone,
         wa_service_url: config.wa_service_url,
+        wa_api_mode: config.wa_api_mode,
+        wa_pairing_url: config.wa_pairing_url,
         wa_center_id: config.wa_center_id,
         wa_public_base_url: config.wa_public_base_url,
         wa_message_template: config.wa_message_template,
@@ -215,6 +221,8 @@ export default function WhatsAppTab() {
     try {
       const payload: Record<string, string> = {
         wa_service_url: config.wa_service_url,
+        wa_api_mode: config.wa_api_mode,
+        wa_pairing_url: config.wa_pairing_url,
         wa_center_id: config.wa_center_id || 'lab',
       };
       if (apiKeyInput.trim()) {
@@ -337,42 +345,87 @@ export default function WhatsAppTab() {
               </div>
               <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
                 {t('whatsapp.active_endpoint', 'Active endpoint:')}{' '}
-                <code style={{ color: 'var(--teal)' }}>{config.effective_service_url}</code>
+                <code style={{ color: 'var(--teal)' }}>
+                  {config.wa_api_mode === 'v1_gateway'
+                    ? `${config.effective_service_url}/api/v1/messages/send`
+                    : config.effective_service_url}
+                </code>
               </span>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16 }}>
               <div>
-                <label style={fieldLabelStyle}>{t('whatsapp.service_url', 'WhatsApp Service URL')}</label>
-                <input
-                  type="url"
+                <label style={fieldLabelStyle}>{t('whatsapp.api_mode', 'WhatsApp Service API Mode')}</label>
+                <select
                   style={textInputStyle}
-                  placeholder="http://localhost:5050"
-                  value={config.wa_service_url}
-                  onChange={(e) => setField('wa_service_url', e.target.value)}
-                />
+                  value={config.wa_api_mode}
+                  onChange={(e) => setField('wa_api_mode', e.target.value as 'builtin' | 'v1_gateway')}
+                >
+                  <option value="v1_gateway">External Gateway (POST /api/v1/messages/send · X-API-Key)</option>
+                  <option value="builtin">Built-in Standalone Service (POST /api/whatsapp/send)</option>
+                </select>
                 <small style={{ color: 'var(--muted)', fontSize: 11 }}>
-                  {t('whatsapp.service_url_hint', 'Leave blank to use default/env (WA_SERVICE_URL or http://localhost:5050).')}
-                </small>
-              </div>
-
-              <div>
-                <label style={fieldLabelStyle}>{t('whatsapp.center_id', 'Center / Session ID')}</label>
-                <input
-                  type="text"
-                  style={textInputStyle}
-                  placeholder="lab"
-                  value={config.wa_center_id}
-                  onChange={(e) => setField('wa_center_id', e.target.value)}
-                />
-                <small style={{ color: 'var(--muted)', fontSize: 11 }}>
-                  {t('whatsapp.center_id_hint', 'Identifies which session to use when sharing one standalone WhatsApp server.')}
+                  {config.wa_api_mode === 'v1_gateway'
+                    ? 'Sends JSON { to, text, sync: true } with X-API-Key header to /api/v1/messages/send.'
+                    : 'Uses the companion whatsapp-service container/PM2 API.'}
                 </small>
               </div>
 
               <div>
                 <label style={fieldLabelStyle}>
-                  {t('whatsapp.api_key', 'API Key (Optional)')}{' '}
+                  {config.wa_api_mode === 'v1_gateway'
+                    ? t('whatsapp.gateway_base_url', 'WhatsApp Gateway Base URL')
+                    : t('whatsapp.service_url', 'WhatsApp Service URL')}
+                </label>
+                <input
+                  type="url"
+                  style={textInputStyle}
+                  placeholder={config.wa_api_mode === 'v1_gateway' ? 'http://143.47.244.219:5000' : 'http://localhost:5050'}
+                  value={config.wa_service_url}
+                  onChange={(e) => setField('wa_service_url', e.target.value)}
+                />
+                <small style={{ color: 'var(--muted)', fontSize: 11 }}>
+                  {config.wa_api_mode === 'v1_gateway'
+                    ? 'Root URL without /admin/ (e.g. http://143.47.244.219:5000 or http://127.0.0.1:5000).'
+                    : t('whatsapp.service_url_hint', 'Leave blank to use default/env (WA_SERVICE_URL or http://localhost:5050).')}
+                </small>
+              </div>
+
+              <div>
+                <label style={fieldLabelStyle}>{t('whatsapp.pairing_url', 'External QR Pairing Page URL (Optional)')}</label>
+                <input
+                  type="url"
+                  style={textInputStyle}
+                  placeholder="http://143.47.244.219:5000/admin/"
+                  value={config.wa_pairing_url}
+                  onChange={(e) => setField('wa_pairing_url', e.target.value)}
+                />
+                <small style={{ color: 'var(--muted)', fontSize: 11 }}>
+                  When set, clicking the top-bar 💬 WhatsApp button redirects authorized users directly to this QR pairing link.
+                </small>
+              </div>
+
+              {config.wa_api_mode !== 'v1_gateway' && (
+                <div>
+                  <label style={fieldLabelStyle}>{t('whatsapp.center_id', 'Center / Session ID')}</label>
+                  <input
+                    type="text"
+                    style={textInputStyle}
+                    placeholder="lab"
+                    value={config.wa_center_id}
+                    onChange={(e) => setField('wa_center_id', e.target.value)}
+                  />
+                  <small style={{ color: 'var(--muted)', fontSize: 11 }}>
+                    {t('whatsapp.center_id_hint', 'Identifies which session to use when sharing one standalone WhatsApp server.')}
+                  </small>
+                </div>
+              )}
+
+              <div>
+                <label style={fieldLabelStyle}>
+                  {config.wa_api_mode === 'v1_gateway'
+                    ? t('whatsapp.api_key_v1', 'X-API-Key (Live Key)')
+                    : t('whatsapp.api_key', 'API Key (Optional)')}{' '}
                   {config.wa_api_key_set && !clearApiKey && (
                     <span style={{ color: 'var(--ok)', fontWeight: 600 }}>• {t('whatsapp.key_configured', 'Configured')}</span>
                   )}

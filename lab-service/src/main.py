@@ -468,6 +468,8 @@ with app.app_context():
         db.session.bind = engine
         for statement in [
             "ALTER TABLE lab_config ADD COLUMN wa_service_url VARCHAR(300) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN wa_api_mode VARCHAR(30) DEFAULT 'builtin'",
+            "ALTER TABLE lab_config ADD COLUMN wa_pairing_url VARCHAR(400) DEFAULT ''",
             "ALTER TABLE lab_config ADD COLUMN wa_api_key VARCHAR(300) DEFAULT ''",
             "ALTER TABLE lab_config ADD COLUMN wa_center_id VARCHAR(60) DEFAULT 'lab'",
             "ALTER TABLE lab_config ADD COLUMN wa_public_base_url VARCHAR(300) DEFAULT ''",
@@ -4281,6 +4283,12 @@ def _serve_pairing_for_role(role_slug):
             'You do not have permission to access WhatsApp Device Connection & Pairing. Please ask the Master administrator to grant you WhatsApp Pairing access.',
             f'/{actual_slug}/dashboard',
         )
+
+    config = LabConfig.get_config()
+    pairing_url = (getattr(config, 'wa_pairing_url', '') or '').strip()
+    if pairing_url and pairing_url.lower().startswith(('http://', 'https://')):
+        if not bool(getattr(config, 'wa_show_custom_msg_in_pairing', False)):
+            return redirect(pairing_url)
 
     return send_from_directory(app.static_folder, 'whatsapp_pairing.html')
 

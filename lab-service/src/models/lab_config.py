@@ -19,6 +19,8 @@ class LabConfig(db.Model):
     msg_phone = db.Column(db.String(50), default='')
     # Standalone WhatsApp microservice connection settings (configured in WhatsApp tab)
     wa_service_url = db.Column(db.String(300), default='')
+    wa_api_mode = db.Column(db.String(30), default='builtin')  # 'builtin' | 'v1_gateway'
+    wa_pairing_url = db.Column(db.String(400), default='')
     wa_api_key = db.Column(db.String(300), default='')
     wa_center_id = db.Column(db.String(60), default='lab')
     wa_public_base_url = db.Column(db.String(300), default='')
@@ -155,6 +157,8 @@ class LabConfig(db.Model):
             'msg_method': self.msg_method,
             'msg_phone': self.msg_phone,
             'wa_service_url': self.wa_service_url or '',
+            'wa_api_mode': self.wa_api_mode or 'builtin',
+            'wa_pairing_url': self.wa_pairing_url or '',
             'wa_api_key_set': bool(self.wa_api_key),
             'wa_center_id': self.wa_center_id or 'lab',
             'wa_public_base_url': self.wa_public_base_url or '',
