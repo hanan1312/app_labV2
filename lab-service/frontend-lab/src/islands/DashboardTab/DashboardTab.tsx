@@ -1,0 +1,1043 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { apiFetch } from '../../lib/apiFetch';
+import { useTranslations } from '../../lib/i18n';
+import { PaginationControls } from '../../lib/PaginationControls';
+import VisitsTable, { type VisitRow } from './VisitsTable';
+import { onNavTabClick } from '../../lib/onNavTabClick';
+import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
+import { useCurrentUser } from '../../lib/useCurrentUser';
+import { useThemeTokens } from '../FinancialOverviewTab/financialCharts';
+import {
+  BUILTIN_CHART_IDS,
+  BUILTIN_CHART_LABELS,
+  PinnedFinancialChartBody,
+  resolvePinnedChartMeta,
+  type AnalyticsResponse,
+  type FinancialChartPrefs,
+  type RangeKey,
+} from '../FinancialOverviewTab/financialChartCatalog';
+import { resolveChartTitle } from '../FinancialOverviewTab/CustomGraphBuilder';
+
+interface ClientRow {
+  id: number;
+  first_name: string;
+  last_name: string;
+  phone?: string;
+  created_at?: string;
+}
+
+interface PagedVisits {
+  items: VisitRow[];
+  page: number;
+  per_page: number;
+  total_pages: number;
+  total: number;
+}
+
+interface TestSummaryRow {
+  id: number;
+  name: string;
+  pending: number;
+  collected: number;
+  total: number;
+}
+
+type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'tests';
+
+const EMPTY_PAGED: PagedVisits = { items: [], page: 1, per_page: 100, total_pages: 1, total: 0 };
+const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'results_delivered_by_link']);
+
+// Port of isDateInRange() (script_lab.js:171-186), used by the 'total' drill-down's date
+// filter — kept as its own helper (rather than reusing it for 'tests' too) because the
+// vanilla 'tests' branch does its own simpler inline date-string comparison instead; see
+// testsRows below.
+function isDateInRange(targetDateStr: string | undefined, from: string, to: string): boolean {
+  if (!targetDateStr) return false;
+  const targetDate = targetDateStr.includes('T') ? targetDateStr.split('T')[0] : targetDateStr.split(' ')[0];
+  if (from && targetDate < from) return false;
+  if (to && targetDate > to) return false;
+  return true;
+}
+
+// Reads the app's own theme tokens, same as AttendanceDrillDownModal's TrendChart — matches
+// the vanilla updateDashboard()'s dashboardTestDemandChart bar chart.
+function DemandChart({ data }: { data: [string, number][] }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const chartRef = useRef<{ destroy: () => void } | null>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || typeof window.Chart === 'undefined') return;
+    if (chartRef.current) {
+      chartRef.current.destroy();
+      chartRef.current = null;
+    }
+    const style = getComputedStyle(document.documentElement);
+    const muted = style.getPropertyValue('--muted').trim() || '#8aa6b8';
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    chartRef.current = new window.Chart(ctx, {
+      type: 'bar',
+      data: {
+        labels: data.map((d) => d[0]),
+        datasets: [
+          {
+            label: 'Times Demanded',
+            data: data.map((d) => d[1]),
+            backgroundColor: 'rgba(92, 189, 185, 0.8)',
+            borderColor: '#5cbdb9',
+            borderWidth: 1,
+            borderRadius: 4,
+          },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: true, grid: { color: 'rgba(255,255,255,0.05)' }, ticks: { precision: 0, color: muted } },
+          x: { grid: { display: false }, ticks: { color: muted } },
+        },
+      },
+    });
+
+    return () => {
+      chartRef.current?.destroy();
+      chartRef.current = null;
+    };
+  }, [data]);
+
+  return <canvas ref={canvasRef} />;
+}
+
+export default function DashboardTab() {
+  const { t } = useTranslations();
+  const { user, isMaster } = useCurrentUser();
+  const tokens = useThemeTokens();
+  const canViewFinancials = isMaster || Boolean(user?.permissions.includes('financial-overview'));
+
+  const [clients, setClients] = useState<ClientRow[]>([]);
+  const [allVisits, setAllVisits] = useState<VisitRow[]>([]);
+  const [refreshTick, setRefreshTick] = useState(0);
+
+  const [graphPrefs, setGraphPrefs] = useState<FinancialChartPrefs>({
+    customCharts: [],
+    builtInOverrides: {},
+    hiddenBuiltInIds: [],
+    dashboardPinnedIds: [],
+    dashboardRange: '30d',
+    hideDefaultDemandChart: false,
+  });
+  const [finAnalytics, setFinAnalytics] = useState<AnalyticsResponse | null>(null);
+  const [showGraphPicker, setShowGraphPicker] = useState(false);
+
+  const [view, setView] = useState<ViewType>('default');
+  const [page, setPage] = useState(1);
+  const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', unfinishedOnly: false });
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [pagedVisits, setPagedVisits] = useState<PagedVisits>(EMPTY_PAGED);
+  const [detail, setDetail] = useState<RecordDetailData | null>(null);
+
+  // Full clients+visits fetch — needed for the default view's KPI counts/chart/latest-clients
+  // list, and the 'total'/'tests' drill-downs (still client-side aggregated, matching
+  // script_lab.js's updateDashboard()/renderDashboardTable() exactly). 'pending'/'finished'
+  // don't need this — they're server-paginated below, same as the vanilla version already was.
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([apiFetch('/api/clients'), apiFetch('/api/visits')])
+      .then(async ([clientsRes, visitsRes]) => {
+        if (cancelled) return;
+        if (clientsRes.ok) setClients(await clientsRes.json());
+        if (visitsRes.ok) setAllVisits(await visitsRes.json());
+      })
+      .catch((err) => console.error('Failed to load dashboard data:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick]);
+
+  useEffect(() => {
+    if (view !== 'pending' && view !== 'finished') return;
+    const status = filters.unfinishedOnly ? 'partially_delivered' : filters.status || (view === 'pending' ? 'pending' : 'collected');
+    const params = new URLSearchParams({ page: String(page), per_page: '100', status });
+    if (filters.search) params.set('search', filters.search);
+    if (filters.dateFrom) params.set('date_from', filters.dateFrom);
+    if (filters.dateTo) params.set('date_to', filters.dateTo);
+    if (filters.physician) params.set('physician', filters.physician);
+
+    let cancelled = false;
+    apiFetch(`/api/visits?${params.toString()}`)
+      .then((res) => (res.ok ? (res.json() as Promise<PagedVisits>) : null))
+      .then((data) => {
+        if (!cancelled && data) setPagedVisits(data);
+      })
+      .catch((err) => console.error('Failed to load dashboard table:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [view, page, filters, refreshTick]);
+
+  // Re-fetch on returning to the tab — replicates showTab()'s now-removed
+  // `case 'dashboard': resetDashboardView(); updateDashboard(); break;` (same self-attached
+  // nav-tab click listener pattern as StatisticsTab/ActivityLogTab) — and on the
+  // 'lab:refresh-dashboard' event dispatched by refreshVisibleTables() whenever something
+  // elsewhere in the app (booking, uploads, results entry, bulk actions) could have changed
+  // visit/client data, replicating that function's old direct updateDashboard()/
+  // renderDashboardTable() calls (same bridge already used for Statistics — see
+  // refreshVisibleTables() in script_lab.js).
+  useEffect(() => {
+    const onTabClick = () => {
+      setView('default');
+      setPage(1);
+      setSelected(new Set());
+      setRefreshTick((n) => n + 1);
+    };
+    const onExternalRefresh = () => setRefreshTick((n) => n + 1);
+    const offTabClick = onNavTabClick('dashboard', onTabClick);
+    window.addEventListener('lab:refresh-dashboard', onExternalRefresh);
+    window.addEventListener('lab:financial-charts-updated', onExternalRefresh);
+    return () => {
+      offTabClick();
+      window.removeEventListener('lab:refresh-dashboard', onExternalRefresh);
+      window.removeEventListener('lab:financial-charts-updated', onExternalRefresh);
+    };
+  }, []);
+
+  // Load customizable dashboard graph preferences
+  useEffect(() => {
+    let cancelled = false;
+    apiFetch('/api/dashboard/graph-prefs')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((saved) => {
+        if (!cancelled && saved) {
+          setGraphPrefs({
+            customCharts: Array.isArray(saved.customCharts) ? saved.customCharts : [],
+            builtInOverrides: saved.builtInOverrides || {},
+            hiddenBuiltInIds: Array.isArray(saved.hiddenBuiltInIds) ? saved.hiddenBuiltInIds : [],
+            dashboardPinnedIds: Array.isArray(saved.dashboardPinnedIds) ? saved.dashboardPinnedIds : [],
+            dashboardRange: saved.dashboardRange || '30d',
+            hideDefaultDemandChart: Boolean(saved.hideDefaultDemandChart),
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshTick]);
+
+  // Fetch financial analytics only when user has financial-overview permission and at least one graph is pinned
+  useEffect(() => {
+    if (!canViewFinancials || graphPrefs.dashboardPinnedIds.length === 0) return;
+    let cancelled = false;
+    apiFetch(`/api/financial/overview-analytics?range=${graphPrefs.dashboardRange}`)
+      .then((res) => (res.ok ? (res.json() as Promise<AnalyticsResponse>) : null))
+      .then((json) => {
+        if (!cancelled && json) setFinAnalytics(json);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [canViewFinancials, graphPrefs.dashboardPinnedIds, graphPrefs.dashboardRange, refreshTick]);
+
+  async function saveDashboardGraphPrefs(
+    patch: Partial<Pick<FinancialChartPrefs, 'dashboardPinnedIds' | 'dashboardRange' | 'hideDefaultDemandChart'>>
+  ) {
+    const next: FinancialChartPrefs = { ...graphPrefs, ...patch };
+    setGraphPrefs(next);
+    try {
+      const res = await apiFetch('/api/dashboard/graph-prefs', {
+        method: 'PUT',
+        body: JSON.stringify({
+          dashboardPinnedIds: next.dashboardPinnedIds,
+          dashboardRange: next.dashboardRange,
+          hideDefaultDemandChart: next.hideDefaultDemandChart,
+        }),
+      });
+      if (!res.ok) {
+        window.showAlert('Failed to save dashboard graph preferences.', 'error');
+      } else {
+        window.dispatchEvent(new CustomEvent('lab:financial-charts-updated'));
+      }
+    } catch {
+      window.showAlert('Error saving dashboard graph preferences.', 'error');
+    }
+  }
+
+  function handleTogglePinnedFinancialGraph(chartId: string) {
+    const exists = graphPrefs.dashboardPinnedIds.includes(chartId);
+    const nextIds = exists
+      ? graphPrefs.dashboardPinnedIds.filter((id) => id !== chartId)
+      : [...graphPrefs.dashboardPinnedIds, chartId];
+    saveDashboardGraphPrefs({ dashboardPinnedIds: nextIds });
+  }
+
+  function handleRemovePinnedFromDashboard(chartId: string, title: string) {
+    if (!window.confirm(`Remove "${title}" from the Main Dashboard? (It stays available in the Financial tab.)`)) {
+      return;
+    }
+    const nextIds = graphPrefs.dashboardPinnedIds.filter((id) => id !== chartId);
+    saveDashboardGraphPrefs({ dashboardPinnedIds: nextIds });
+    window.showAlert('Graph removed from Main Dashboard.', 'info');
+  }
+
+  function handleDeleteDefaultDemandChart() {
+    if (!window.confirm('Remove the "Most Demanded Tests" graph from the Main Dashboard? You can restore it anytime.')) {
+      return;
+    }
+    saveDashboardGraphPrefs({ hideDefaultDemandChart: true });
+    window.showAlert('Default graph removed from Main Dashboard.', 'info');
+  }
+
+  // A filter/page/view change always invalidates whatever was checked — buildAdminTableHTML
+  // rebuilt fresh (always-unchecked) checkboxes on every render too, so nothing carried over.
+  useEffect(() => {
+    setSelected(new Set());
+  }, [view, page, filters]);
+
+  const stats = useMemo(() => {
+    const clientsWithVisits = new Set(allVisits.map((v) => v.patient_id));
+    const unbookedCount = clients.filter((c) => !clientsWithVisits.has(c.id)).length;
+    return {
+      total: allVisits.length + unbookedCount,
+      pending: allVisits.filter((v) => v.status === 'pending').length,
+      finished: allVisits.filter((v) => v.status === 'collected').length,
+      uniqueTests: new Set(allVisits.flatMap((v) => v.tests || [])).size,
+    };
+  }, [clients, allVisits]);
+
+  const latestClients = useMemo(
+    () =>
+      [...clients]
+        .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
+        .slice(0, 5),
+    [clients]
+  );
+
+  const topTests = useMemo(() => {
+    const counts: Record<string, number> = {};
+    allVisits.forEach((v) => (v.tests || []).forEach((name) => (counts[name] = (counts[name] || 0) + 1)));
+    return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  }, [allVisits]);
+
+  const totalView = useMemo(() => {
+    if (view !== 'total') return { pageItems: [] as VisitRow[], totalCount: 0, totalPages: 1, startIndex: 0 };
+    const clientsWithVisits = new Set(allVisits.map((v) => v.patient_id));
+    const unbooked: VisitRow[] = clients
+      .filter((c) => !clientsWithVisits.has(c.id))
+      .map((c) => ({
+        patient_id: c.id,
+        date: c.created_at || 'N/A',
+        visit_id: `2024${String(c.id).padStart(4, '0')}`,
+        patient_name: `${c.first_name} ${c.last_name}`,
+        phone: c.phone || 'N/A',
+        physician_name: '',
+        tests: ['None'],
+        status: 'registered',
+      }));
+
+    let filtered: VisitRow[] = [...allVisits, ...unbooked];
+    if (filters.dateFrom || filters.dateTo) filtered = filtered.filter((v) => isDateInRange(v.date, filters.dateFrom, filters.dateTo));
+    if (filters.status) filtered = filtered.filter((v) => v.status === filters.status);
+    if (filters.physician) {
+      const p = filters.physician.toLowerCase();
+      filtered = filtered.filter((v) => (v.physician_name || '').toLowerCase().includes(p));
+    }
+    if (filters.search) {
+      const s = filters.search.toLowerCase();
+      filtered = filtered.filter(
+        (v) => v.visit_id.toLowerCase().includes(s) || v.patient_name.toLowerCase().includes(s) || (v.phone || '').toLowerCase().includes(s)
+      );
+    }
+    const sortKey = (d: string | undefined) => {
+      if (!d || d === 'N/A') return '';
+      const m = d.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
+      return m ? `${m[1]} ${m[2] || '00:00:00'}` : '';
+    };
+    filtered.sort((a, b) => sortKey(b.date).localeCompare(sortKey(a.date)));
+
+    const perPage = 100;
+    const totalCount = filtered.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / perPage));
+    const safePage = Math.min(Math.max(1, page), totalPages);
+    const startIndex = (safePage - 1) * perPage;
+    return { pageItems: filtered.slice(startIndex, startIndex + perPage), totalCount, totalPages, startIndex };
+  }, [view, allVisits, clients, filters, page]);
+
+  const testsRows = useMemo(() => {
+    if (view !== 'tests') return [] as TestSummaryRow[];
+    const summary: Record<string, { total: number; pending: number; collected: number }> = {};
+    allVisits.forEach((v) => {
+      if (filters.dateFrom || filters.dateTo) {
+        if (!v.date) return;
+        const rowDate = v.date.split(' ')[0];
+        if (filters.dateFrom && rowDate < filters.dateFrom) return;
+        if (filters.dateTo && rowDate > filters.dateTo) return;
+      }
+      (v.tests || []).forEach((name) => {
+        if (!summary[name]) summary[name] = { total: 0, pending: 0, collected: 0 };
+        summary[name].total++;
+        if (v.status === 'pending') summary[name].pending++;
+        if (COLLECTED_LIKE.has(v.status)) summary[name].collected++;
+      });
+    });
+    let rows = Object.entries(summary).map(([name, s], i) => ({ id: i + 1, name, ...s }));
+    if (filters.search) {
+      const s = filters.search.toLowerCase();
+      rows = rows.filter((r) => r.name.toLowerCase().includes(s));
+    }
+    return rows;
+  }, [view, allVisits, filters]);
+
+  function updateFilter(patch: Partial<typeof filters>) {
+    setFilters((f) => ({ ...f, ...patch }));
+    setPage(1);
+  }
+
+  function openDrilldown(type: Exclude<ViewType, 'default'>) {
+    setView(type);
+    setPage(1);
+    setFilters((f) => ({ ...f, search: '' })); // matches showDashboardTable() resetting only #dash-search
+  }
+
+  async function handleCollectSample(visitId: string) {
+    try {
+      const res = await apiFetch(`/api/visits/${encodeURIComponent(visitId)}/collect`, { method: 'PUT' });
+      if (!res.ok) throw new Error('Failed to update sample status.');
+      window.showAlert(t('alerts.sample_collected', 'Sample marked as collected!'), 'success');
+      setRefreshTick((n) => n + 1);
+    } catch {
+      window.showAlert(t('alerts.sample_db_error', 'Database error while updating sample.'), 'error');
+    }
+  }
+
+  async function handleBulkDelete() {
+    const ids = [...selected];
+    if (ids.length === 0) return;
+    if (!window.confirm(t('alerts.confirm_delete_visits', 'Delete {count} order(s)/visit(s)? This cannot be undone. Any payment already recorded for them is not affected.', { count: ids.length }))) {
+      return;
+    }
+    let succeeded = 0;
+    const failures: string[] = [];
+    for (const id of ids) {
+      try {
+        const res = await apiFetch(`/api/visits/${id}`, { method: 'DELETE' });
+        if (res.ok) {
+          succeeded++;
+        } else {
+          const body = await res.json().catch(() => ({}));
+          failures.push(`#${id}: ${body.error || res.status}`);
+        }
+      } catch (err) {
+        failures.push(`#${id}: ${(err as Error).message}`);
+      }
+    }
+    if (failures.length === 0) {
+      window.showAlert(t('alerts.visits_deleted', 'Deleted {count} order(s)/visit(s).', { count: succeeded }), 'success');
+    } else if (succeeded === 0) {
+      window.showAlert(t('alerts.visits_delete_error', 'Error deleting orders/visits: {msg}', { msg: failures.join('; ') }), 'error');
+    } else {
+      window.showAlert(
+        t('alerts.visits_delete_partial', 'Deleted {ok}; {failed} failed: {msg}', { ok: succeeded, failed: failures.length, msg: failures.join('; ') }),
+        'warn'
+      );
+    }
+    setSelected(new Set());
+    setRefreshTick((n) => n + 1);
+  }
+
+  function toggleRow(id: number, checked: boolean) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  function toggleAll(ids: number[], checked: boolean) {
+    setSelected(checked ? new Set(ids) : new Set());
+  }
+
+  const filterInputStyle = {
+    width: '100%',
+    padding: 8,
+    borderRadius: 4,
+    border: '1px solid rgba(255,255,255,0.1)',
+    background: 'rgba(0,0,0,0.3)',
+    color: 'white',
+  } as const;
+
+  return (
+    <>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, gap: 12, flexWrap: 'wrap' }}>
+        <h2 style={{ color: 'var(--text)', margin: 0 }}>{t('dashboard.title', 'Laboratory Dashboard')}</h2>
+        {view === 'default' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {graphPrefs.hideDefaultDemandChart && !canViewFinancials && (
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ padding: '7px 12px', fontSize: 12 }}
+                onClick={() => saveDashboardGraphPrefs({ hideDefaultDemandChart: false })}
+              >
+                ↺ {t('dashboard.restore_default_graph', 'Restore Default Graph')}
+              </button>
+            )}
+            {canViewFinancials && (
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ padding: '7px 14px', fontSize: 12, borderColor: 'var(--teal)', color: 'var(--teal)' }}
+                onClick={() => setShowGraphPicker(true)}
+              >
+                📊 {t('dashboard.customize_graphs', 'Customize Graphs')}
+                {graphPrefs.dashboardPinnedIds.length > 0 && (
+                  <span className="pill info" style={{ marginLeft: 6, padding: '1px 7px', fontSize: 11 }}>
+                    {graphPrefs.dashboardPinnedIds.length}
+                  </span>
+                )}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="dashboard-top-cards">
+        <button className="stat-card-btn bg-blue" onClick={() => openDrilldown('total')}>
+          <div className="details">
+            <h3>{t('dashboard.all_patients', 'All Patients')}</h3>
+            <div className="val">{stats.total}</div>
+          </div>
+          <div className="icon">👥</div>
+        </button>
+        <button className="stat-card-btn bg-cyan" onClick={() => openDrilldown('pending')}>
+          <div className="details">
+            <h3>{t('dashboard.samples_waiting', 'Samples Waiting For Collection')}</h3>
+            <div className="val">{stats.pending}</div>
+          </div>
+          <div className="icon">👥</div>
+        </button>
+        <button className="stat-card-btn bg-orange" onClick={() => openDrilldown('finished')}>
+          <div className="details">
+            <h3>{t('dashboard.collected_stat', 'Collected')}</h3>
+            <div className="val">{stats.finished}</div>
+          </div>
+          <div className="icon">📈</div>
+        </button>
+        <button className="stat-card-btn bg-teal" onClick={() => openDrilldown('tests')}>
+          <div className="details">
+            <h3>{t('dashboard.ordered_tests', 'Ordered Tests')}</h3>
+            <div className="val">{stats.uniqueTests}</div>
+          </div>
+          <div className="icon">💸</div>
+        </button>
+      </div>
+
+      {view === 'default' ? (
+        <div className="bento" style={{ marginTop: 24 }}>
+          <div className={`card ${graphPrefs.hideDefaultDemandChart && (!canViewFinancials || graphPrefs.dashboardPinnedIds.length === 0) ? 'col-12' : 'col-6'}`}>
+            <div className="card-h">
+              <h3 style={{ color: 'var(--text)' }}>{t('dashboard.latest_clients', 'Latest Registered Clients')}</h3>
+            </div>
+            <div className="table-container" style={{ background: 'transparent', border: 'none', boxShadow: 'none' }}>
+              <table style={{ width: '100%', fontSize: 13 }}>
+                <thead>
+                  <tr>
+                    <th>{t('table_headers.id', 'ID')}</th>
+                    <th>{t('table_headers.name', 'Name')}</th>
+                    <th style={{ textAlign: 'right' }}>{t('table_headers.action', 'Action')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {latestClients.length === 0 ? (
+                    <tr>
+                      <td colSpan={3} style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}>
+                        {t('alerts.empty_no_clients_registered', 'No clients registered yet.')}
+                      </td>
+                    </tr>
+                  ) : (
+                    latestClients.map((c) => (
+                      <tr
+                        key={c.id}
+                        className="clickable-row"
+                        title="Click to view patient details"
+                        onClick={(e) => {
+                          if (isInteractiveTarget(e)) return;
+                          setDetail({
+                            title: `${c.first_name} ${c.last_name}`,
+                            subtitle: `Patient ID: 2024${String(c.id).padStart(4, '0')}`,
+                            description: 'Recently registered patient. Use the actions below to book lab tests, open visit history, or edit their profile.',
+                            fields: [
+                              { label: 'Patient Code', value: `2024${String(c.id).padStart(4, '0')}` },
+                              { label: 'Phone', value: c.phone || 'N/A' },
+                              { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
+                            ],
+                            actions: [
+                              { label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) },
+                              { label: '📑 Visit History', onClick: () => window.openPatientHistoryModal(c.id) },
+                              { label: '✏️ Edit Patient', onClick: () => window.quickEditPatient(c.id) },
+                            ],
+                          });
+                        }}
+                      >
+                        <td>
+                          <strong>2024{String(c.id).padStart(4, '0')}</strong>
+                        </td>
+                        <td>
+                          {c.first_name} {c.last_name}
+                        </td>
+                        <td style={{ textAlign: 'right' }}>
+                          <button
+                            className="btn"
+                            style={{ background: 'var(--teal)', color: '#04121d', padding: '6px 12px', fontSize: 11 }}
+                            onClick={() => window.openBookTestModal(c.id)}
+                          >
+                            {t('alerts.btn_book_test_short', '📋 Book Test')}
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {!graphPrefs.hideDefaultDemandChart && (
+            <div
+              className="card col-6"
+              style={{ cursor: canViewFinancials ? 'pointer' : 'default', transition: 'transform 0.2s' }}
+              onClick={() => {
+                if (canViewFinancials) window.showTab('financial-overview');
+              }}
+            >
+              <div className="card-h" style={{ gap: 8 }}>
+                <h3 style={{ color: 'var(--text)', margin: 0 }}>{t('dashboard.most_demanded_tests', 'Most Demanded Tests')}</h3>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {canViewFinancials && (
+                    <span style={{ fontSize: 11, color: 'var(--teal)' }}>{t('dashboard.click_for_financials', 'Click for Financials ➔')}</span>
+                  )}
+                  <button
+                    type="button"
+                    className="fin-icon-action danger"
+                    title="Delete this graph from Main Dashboard"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteDefaultDemandChart();
+                    }}
+                  >
+                    🗑️
+                  </button>
+                </div>
+              </div>
+              <div style={{ position: 'relative', height: 220, width: '100%' }}>
+                <DemandChart data={topTests} />
+              </div>
+            </div>
+          )}
+
+          {canViewFinancials &&
+            graphPrefs.dashboardPinnedIds.map((chartId) => {
+              const meta = resolvePinnedChartMeta(chartId, graphPrefs);
+              if (!meta) return null;
+              const colClass = meta.span === 'full' ? 'col-12' : 'col-6';
+              const rangeLabels: Record<RangeKey, string> = {
+                '7d': '7 Days',
+                '30d': '30 Days',
+                '90d': '90 Days',
+                ytd: 'This Year',
+                all: 'All Time',
+              };
+              return (
+                <div key={chartId} className={`card ${colClass} dash-pinned-card`}>
+                  <div className="card-h" style={{ gap: 8, flexWrap: 'wrap' }}>
+                    <div style={{ minWidth: 0 }}>
+                      <h3 style={{ color: 'var(--text)', margin: 0, fontSize: 15 }}>
+                        {meta.icon} {meta.title}
+                      </h3>
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                        {meta.subtitle} · {rangeLabels[graphPrefs.dashboardRange]}
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        style={{ padding: '4px 10px', fontSize: 11 }}
+                        onClick={() => window.showTab('financial-overview')}
+                      >
+                        {t('dashboard.open_financials', 'Financials ➔')}
+                      </button>
+                      <button
+                        type="button"
+                        className="fin-icon-action danger"
+                        title="Remove this graph from Main Dashboard"
+                        onClick={() => handleRemovePinnedFromDashboard(chartId, meta.title)}
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                  {finAnalytics ? (
+                    <PinnedFinancialChartBody
+                      chartId={chartId}
+                      prefs={graphPrefs}
+                      data={finAnalytics}
+                      tokens={tokens}
+                      height={250}
+                    />
+                  ) : (
+                    <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
+                      Loading financial chart...
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+        </div>
+      ) : (
+        <>
+          <div style={{ display: 'flex', gap: 15, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 20, marginTop: 24 }}>
+            <button
+              className="btn ghost"
+              style={{ height: 38, borderColor: 'var(--teal)', color: 'var(--teal)' }}
+              onClick={() => setView('default')}
+            >
+              ⬅ {t('actions.back', 'Back')}
+            </button>
+
+            <div className="search-box" style={{ margin: 0, flex: 1, minWidth: 200 }}>
+              <span className="search-icon">⌕</span>
+              <input
+                type="text"
+                placeholder="Search Code, Name, Phone..."
+                value={filters.search}
+                onChange={(e) => updateFilter({ search: e.target.value })}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ width: 130 }}>
+                <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                  {t('filters.from_date', 'From Date')}
+                </label>
+                <input type="date" style={filterInputStyle} value={filters.dateFrom} onChange={(e) => updateFilter({ dateFrom: e.target.value })} />
+              </div>
+              <div style={{ width: 130 }}>
+                <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                  {t('filters.to_date', 'To Date')}
+                </label>
+                <input type="date" style={filterInputStyle} value={filters.dateTo} onChange={(e) => updateFilter({ dateTo: e.target.value })} />
+              </div>
+            </div>
+
+            {view !== 'tests' && (
+              <>
+                <div style={{ width: 140 }}>
+                  <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                    {t('filters.status', 'Status')}
+                  </label>
+                  <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
+                    <option value="">{t('filters.all_statuses', 'All Statuses')}</option>
+                    <option value="registered">{t('alerts.status_registered', 'Registered')}</option>
+                    <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
+                    <option value="collected">{t('status.collected_short', 'Collected')}</option>
+                    <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
+                  </select>
+                </div>
+
+                <div style={{ width: 160 }}>
+                  <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                    {t('table_headers.physician', 'Physician')}
+                  </label>
+                  <input
+                    type="text"
+                    list="physician-datalist"
+                    placeholder="Any"
+                    style={filterInputStyle}
+                    value={filters.physician}
+                    onChange={(e) => updateFilter({ physician: e.target.value })}
+                  />
+                </div>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    height: 38,
+                    padding: '0 12px',
+                    borderRadius: 4,
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    background: 'rgba(0,0,0,0.2)',
+                    color: 'var(--text)',
+                    fontSize: 13,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <input type="checkbox" checked={filters.unfinishedOnly} onChange={(e) => updateFilter({ unfinishedOnly: e.target.checked })} />
+                  🔴 {t('dashboard.unfinished_reports_only', 'Unfinished Reports Only')}
+                </label>
+              </>
+            )}
+          </div>
+
+          {view === 'tests' ? (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
+                <h3 style={{ margin: 0, color: 'var(--text)' }}>{t('alerts.title_ordered_tests', 'List of Ordered Tests')}</h3>
+                <button
+                  className="btn ghost"
+                  style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}
+                  onClick={(e) => window.exportTableToExcel(e.currentTarget, 'list_of_ordered_tests_report', '#dashboard-tests-table .table-container')}
+                >
+                  📥 <span>{t('actions.export_excel', 'Export to Excel')}</span>
+                </button>
+              </div>
+              <div id="dashboard-tests-table" className="table-container">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t('alerts.th_hash', '#')}</th>
+                      <th>{t('alerts.th_test_name', 'Test Name')}</th>
+                      <th>{t('alerts.th_pending_samples', 'Pending Samples')}</th>
+                      <th>{t('alerts.th_collected_samples', 'Collected Samples')}</th>
+                      <th>{t('alerts.th_total_demanded', 'Total Demanded')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {testsRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} style={{ textAlign: 'center', padding: 20, color: 'var(--muted)' }}>
+                          {t('alerts.no_entries_match_filters', 'No entries match your filters.')}
+                        </td>
+                      </tr>
+                    ) : (
+                      testsRows.map((row) => (
+                        <tr
+                          key={row.name}
+                          className="clickable-row"
+                          title="Click to view ordered test breakdown"
+                          onClick={() =>
+                            setDetail({
+                              title: row.name,
+                              subtitle: 'Ordered Test Volume Breakdown',
+                              description: 'Shows how many times this test was booked across visits, split between samples still awaiting collection and samples already collected or delivered.',
+                              fields: [
+                                { label: 'Total Demanded', value: `${row.total} order(s)` },
+                                { label: 'Pending Collection', value: `${row.pending} sample(s)` },
+                                { label: 'Collected / In Lab / Delivered', value: `${row.collected} sample(s)` },
+                              ],
+                            })
+                          }
+                        >
+                          <td>{row.id}</td>
+                          <td>
+                            <strong>{row.name}</strong>
+                          </td>
+                          <td>
+                            <span className="pill ghost">{t('alerts.pill_pending_count', '{count} Pending', { count: row.pending })}</span>
+                          </td>
+                          <td>
+                            <span className="pill ok">{t('alerts.pill_collected_count', '{count} Collected', { count: row.collected })}</span>
+                          </td>
+                          <td>
+                            <strong>{row.total}</strong>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          ) : view === 'total' ? (
+            <>
+              <VisitsTable
+                title={t('alerts.title_all_appointments', 'List of All Appointments')}
+                rows={totalView.pageItems}
+                startIndex={totalView.startIndex}
+                clickable
+                selected={selected}
+                onToggleRow={toggleRow}
+                onToggleAll={(checked) => toggleAll(totalView.pageItems.filter((r) => r.id != null).map((r) => r.id as number), checked)}
+                onCollectSample={handleCollectSample}
+                onRowClick={(id) => window.openVisitResultsModal(id)}
+                onBulkDelete={handleBulkDelete}
+                exportFilename="list_of_all_appointments_report"
+                containerId="dashboard-total-table"
+                t={t}
+              />
+              <PaginationControls state={{ page, total_pages: totalView.totalPages, total: totalView.totalCount }} onPageChange={setPage} />
+            </>
+          ) : (
+            <>
+              <VisitsTable
+                title={t(view === 'pending' ? 'alerts.title_pending_appointments' : 'alerts.title_finished_appointments_collected', view === 'pending' ? 'List of Pending Appointments' : 'List of Finished (Collected) Appointments')}
+                rows={pagedVisits.items}
+                startIndex={(pagedVisits.page - 1) * (pagedVisits.per_page || 100)}
+                clickable
+                selected={selected}
+                onToggleRow={toggleRow}
+                onToggleAll={(checked) => toggleAll(pagedVisits.items.filter((r) => r.id != null).map((r) => r.id as number), checked)}
+                onCollectSample={handleCollectSample}
+                onRowClick={(id) => window.openVisitResultsModal(id)}
+                onBulkDelete={handleBulkDelete}
+                exportFilename={`${view}_appointments_report`}
+                containerId="dashboard-visits-table"
+                t={t}
+              />
+              <PaginationControls state={pagedVisits} onPageChange={setPage} />
+            </>
+          )}
+        </>
+      )}
+      {showGraphPicker && canViewFinancials && (
+        <div
+          className="modal"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowGraphPicker(false);
+          }}
+        >
+          <div className="modal-content dash-graph-picker-modal">
+            <div className="modal-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+              <div>
+                <h3 style={{ margin: 0, color: 'var(--text)' }}>📊 {t('dashboard.customize_graphs_title', 'Customize Main Dashboard Graphs')}</h3>
+                <p style={{ margin: '4px 0 0', fontSize: 12, color: 'var(--muted)' }}>
+                  {t('dashboard.customize_graphs_sub', 'Choose which Financial graphs (built-in or custom) appear on the Main Dashboard, or hide/restore the default chart.')}
+                </p>
+              </div>
+              <span className="close" onClick={() => setShowGraphPicker(false)} style={{ cursor: 'pointer', fontSize: 22 }}>
+                &times;
+              </span>
+            </div>
+
+            <div className="dash-picker-section">
+              <div className="dash-picker-section-head">
+                <span>⏱️ {t('dashboard.pinned_range', 'Time Range for Pinned Financial Graphs')}</span>
+              </div>
+              <div className="fin-range-bar" style={{ marginTop: 6 }}>
+                {(
+                  [
+                    ['7d', '7 Days'],
+                    ['30d', '30 Days'],
+                    ['90d', '90 Days'],
+                    ['ytd', 'This Year'],
+                    ['all', 'All Time'],
+                  ] as Array<[RangeKey, string]>
+                ).map(([rk, label]) => (
+                  <button
+                    key={rk}
+                    type="button"
+                    className={`fin-range-btn${graphPrefs.dashboardRange === rk ? ' active' : ''}`}
+                    onClick={() => saveDashboardGraphPrefs({ dashboardRange: rk })}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="dash-picker-section">
+              <div className="dash-picker-section-head">
+                <span>📈 {t('dashboard.default_chart_section', 'Default Dashboard Chart')}</span>
+              </div>
+              <label className="dash-picker-item">
+                <input
+                  type="checkbox"
+                  checked={!graphPrefs.hideDefaultDemandChart}
+                  onChange={(e) => saveDashboardGraphPrefs({ hideDefaultDemandChart: !e.target.checked })}
+                />
+                <div>
+                  <div style={{ fontWeight: 600, color: 'var(--text)' }}>🧪 {t('dashboard.most_demanded_tests', 'Most Demanded Tests')}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>Top 5 ordered tests across all visits</div>
+                </div>
+              </label>
+            </div>
+
+            {graphPrefs.customCharts.length > 0 && (
+              <div className="dash-picker-section">
+                <div className="dash-picker-section-head">
+                  <span>✨ {t('dashboard.custom_fin_graphs', 'Your Custom Financial Graphs')}</span>
+                </div>
+                <div className="dash-picker-list">
+                  {graphPrefs.customCharts.map((cfg) => {
+                    const checked = graphPrefs.dashboardPinnedIds.includes(cfg.id);
+                    return (
+                      <label key={cfg.id} className={`dash-picker-item${checked ? ' active' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => handleTogglePinnedFinancialGraph(cfg.id)}
+                        />
+                        <div>
+                          <div style={{ fontWeight: 600, color: 'var(--text)' }}>✨ {resolveChartTitle(cfg)}</div>
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                            Custom {cfg.chartType} graph · {cfg.span === 'full' ? 'Full Width' : 'Half Width'}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="dash-picker-section">
+              <div className="dash-picker-section-head">
+                <span>💹 {t('dashboard.builtin_fin_graphs', 'Financial Intelligence Graphs')}</span>
+              </div>
+              <div className="dash-picker-list">
+                {BUILTIN_CHART_IDS.map((bid) => {
+                  const meta = BUILTIN_CHART_LABELS[bid];
+                  const override = graphPrefs.builtInOverrides[bid];
+                  const checked = graphPrefs.dashboardPinnedIds.includes(bid);
+                  return (
+                    <label key={bid} className={`dash-picker-item${checked ? ' active' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => handleTogglePinnedFinancialGraph(bid)}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, color: 'var(--text)' }}>
+                          {override ? '✨' : meta.icon} {override ? resolveChartTitle(override) : meta.title}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{meta.subtitle}</div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 18, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ fontSize: 12 }}
+                onClick={() => {
+                  setShowGraphPicker(false);
+                  window.showTab('financial-overview');
+                }}
+              >
+                ✨ {t('dashboard.create_new_in_fin', 'Create Custom Graph in Financials ➔')}
+              </button>
+              <button type="button" className="btn" onClick={() => setShowGraphPicker(false)}>
+                {t('actions.done', 'Done')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
+    </>
+  );
+}

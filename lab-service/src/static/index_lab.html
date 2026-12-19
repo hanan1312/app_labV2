@@ -1,0 +1,548 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <link rel="icon" type="image/x-icon" href="/shtk.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Helix Lab — Medical Analysis</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=DM+Sans:wght@400;500;600&family=Cairo:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/style.css">
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/clockpicker/0.0.7/bootstrap-clockpicker.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/clockpicker/0.0.7/jquery-clockpicker.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/jsbarcode@3.11.0/dist/JsBarcode.all.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/flatpickr"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+    <script src="https://printjs-4de6.kxcdn.com/print.min.js"></script>
+    <link rel="manifest" href="/static/manifest.json">
+</head>
+<body class="app-body">
+    <div class="app">
+        
+        <aside class="sidebar" id="sidebar">
+            <div class="brand" id="sidebar-brand" onclick="handleSidebarBrandClick()">
+                <img src="/img/default-logo.png" id="sidebar-logo" alt="Lab Logo">
+                <div>
+                    <div class="brand-name" id="sidebar-brand-name">Helix Lab</div>
+                    <div class="brand-sub" id="sidebar-brand-sub">Pathological Analysis</div>
+                </div>
+            </div>
+            <!-- Populated at boot by renderSidebar() (script_lab.js) from /static/skins.json —
+                 hydrated synchronously from session cache on refresh so the left panel renders
+                 with zero delay before network requests settle. -->
+            <nav class="nav" id="app-nav"></nav>
+        </aside>
+        <script>
+            (function () {
+                try {
+                    var t = localStorage.getItem('theme');
+                    if (t) {
+                        var isLight = (t === 'light' || t === 'arctic-pearl' || t === 'warm-ivory');
+                        if (isLight) document.body.classList.add('light-mode');
+                        if (t !== 'dark' && t !== 'light') document.body.setAttribute('data-theme', t);
+                    }
+                    if ((localStorage.getItem('app_lang') || 'EN') === 'AR') {
+                        document.documentElement.dir = 'rtl';
+                        document.body.classList.add('arabic-layout');
+                    }
+                    var brandRaw = localStorage.getItem('lab_brand_cache');
+                    if (brandRaw) {
+                        var b = JSON.parse(brandRaw);
+                        var logoEl = document.getElementById('sidebar-logo');
+                        var nameEl = document.getElementById('sidebar-brand-name');
+                        var subEl = document.getElementById('sidebar-brand-sub');
+                        if (b.logo_path && logoEl) logoEl.src = b.logo_path;
+                        if (b.lab_name && nameEl) nameEl.textContent = b.lab_name;
+                        if (b.lab_subtitle && subEl) subEl.textContent = b.lab_subtitle;
+                    }
+                    var navCache = sessionStorage.getItem('lab_sidebar_nav_html');
+                    var navEl = document.getElementById('app-nav');
+                    if (navCache && navEl) navEl.innerHTML = navCache;
+                } catch (e) {}
+            })();
+        </script>
+
+        <main class="main">
+            <header class="topbar">
+                <div class="topbar-row" style="display: flex; align-items: center; justify-content: space-between; width: 100%; padding-bottom: 5px;">
+                    <div style="display: flex; align-items: center;">
+                        <button class="btn ghost" id="mobile-menu-btn" style="display: none; margin-right: 15px;">☰</button>
+                        <div class="user" id="user-info"></div>
+                        <select id="language-selector" class="btn ghost" onchange="changeLanguage(this.value)" style="padding: 6px 12px; height: 38px;">
+                            <option value="EN">🌐 English</option>
+                            <option value="AR">🌐 العربية</option>
+                        </select>
+                        <button class="btn ghost" onclick="logout()" style="height: 38px;">Logout</button>
+                        <div class="action-dropdown" style="position: relative; display: inline-block;">
+                            <button class="icon-btn" onclick="toggleNotifications(event)" style="position: relative;">
+                                🔔
+                                <span id="notif-badge" style="display: none; position: absolute; top: -5px; right: -5px; background: var(--danger); color: white; border-radius: 50%; padding: 2px 6px; font-size: 10px; font-weight: bold; min-width: 16px; text-align: center; line-height: 1.2; box-shadow: 0 2px 4px rgba(0,0,0,0.3);">
+                                    0
+                                </span>
+                            </button>
+                            
+                            <div id="notifications-dropdown" class="glass-panel" style="display: none; position: absolute; right: 0; top: 50px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 1000; width: 320px; box-shadow: var(--shadow); overflow: hidden;">
+                                <div style="padding: 15px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
+                                    <h4 style="margin: 0; color: var(--text);" data-i18n="topbar.notifications">Notifications</h4>
+                                    <button class="btn ghost" style="padding: 4px 8px; font-size: 11px;" onclick="clearNotifications()">Clear All</button>
+                                </div>
+                                <div id="notifications-list" style="max-height: 300px; overflow-y: auto;">
+                                    </div>
+                            </div>
+                        </div>
+                        
+                    </div>
+                </div>
+                <div class="top-actions">
+                    <select id="workspace-selector" class="btn ghost" onchange="changeWorkspace()" style="padding: 6px 12px; height: 38px;">
+                        <option value="clinic">Clinic Workspace</option>
+                        <option value="lab">Lab Workspace</option>
+                    </select>
+                    <div id="role-simulator-container" style="display: none; align-items: center; gap: 10px;">
+                        <span style="font-size: 12px; color: var(--muted);">View As:</span>
+                        <select id="role-simulator" onchange="switchRole(this.value)" style="padding: 5px; background: rgba(0,0,0,0.5); color: white; border-radius: 4px;">
+                            <option value="lab_master">👑 Lab Master</option>
+                            <option value="Admin">👨‍💼 Admin</option>
+                            <option value="User">👩‍💻 User</option>
+                        </select>
+                    </div>
+                    <button id="topbar-wa-btn" class="icon-btn wa-btn" onclick="openWhatsAppPairingWindow()" title="WhatsApp Device Connection & Pairing (Opens in New Tab)" style="display: none;">
+                        <span class="wa-icon">💬</span> 
+                        <span class="wa-text">WhatsApp</span>
+                    </button>
+                </div>
+            
+                
+            </header>
+
+            <section class="view" id="view">
+                <div id="book-test-modal" class="modal">
+                    <div class="modal-content glass-panel" style="max-width: 600px;">
+                        <span class="close" onclick="closeBookTestModal()">&times;</span>
+                        
+                        <h2 style="margin-bottom: 10px; color: var(--text);" data-i18n="modals.book_test_title">Book Tests for Patient</h2>
+                        <p style="margin-bottom: 20px; color: var(--muted);" data-i18n="modals.book_test_desc">Select the tests to demand for this appointment:</p>
+                        
+                        <form id="book-test-form" onsubmit="submitTestBooking(event)">
+
+                            <div id="panel-quick-select" style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 15px;"></div>
+
+                            <div class="search-box" style="margin: 0 0 15px 0;">
+                                <span class="search-icon">⌕</span>
+                                <input type="text" id="book-test-search" data-i18n="modals.book_test_search_placeholder" placeholder="Search tests by name or sample type..." oninput="renderBookTestCheckboxes()">
+                            </div>
+
+                            <div id="dynamic-test-checkboxes" style="display: grid; grid-template-columns: 1fr 1fr; gap: 15px; margin-bottom: 25px; background: rgba(0,0,0,0.2); padding: 20px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.05); max-height: 300px; overflow-y: auto;">
+                            </div>
+
+                            <div style="margin-bottom: 15px;">
+                                <label style="color: var(--muted); font-size: 12px; text-transform: uppercase; display: block; margin-bottom: 5px;">Referring Physician</label>
+                                <input type="text" id="book-physician-name" list="physician-datalist" placeholder="e.g. Dr. Jane Doe" style="width: 100%;">
+                                <datalist id="physician-datalist"></datalist>
+                            </div>
+
+                            <div style="text-align: right;">
+                                <button type="button" class="btn ghost" onclick="closeBookTestModal()" data-i18n="actions.cancel">Cancel</button>
+                                <button type="submit" class="btn" style="background: var(--teal); color: #04121d; margin-left: 10px;" data-i18n="actions.submit_booking">Submit Booking</button>
+                            </div>
+                            
+                        </form>
+                    </div>
+                </div>
+                <div id="wa-qr-modal" class="modal" style="display: none;">
+                    <div class="modal-content glass-panel" style="max-width: 400px; text-align: center;">
+                        <span class="close" onclick="closeWhatsAppModal()">&times;</span>
+                        
+                        <h2 style="color: var(--teal); margin-bottom: 15px;">WhatsApp Status</h2>
+                        <p id="wa-modal-status-msg" style="color: var(--warn); font-weight: bold; font-size: 16px;">Checking connection...</p>
+                        
+                        <!-- QR Code Container -->
+                        <div id="wa-modal-qr-container" style="display: none; background: white; padding: 15px; border-radius: 12px; margin: 20px auto; width: fit-content; box-shadow: var(--shadow);">
+                            <img id="wa-modal-qr-img" src="" alt="WhatsApp QR Code" style="width: 250px; height: 250px; display: block;">
+                            <p style="color: #000; font-size: 12px; margin-top: 10px; font-weight: bold;">Scan with WhatsApp to link device</p>
+                        </div>
+                        
+                        <button class="btn ghost" style="margin-top: 15px; width: 100%;" onclick="checkWhatsAppStatus()">🔄 Refresh Status</button>
+                    </div>
+                </div>
+                <div id="hr-management" class="tab-content">
+
+                    <!-- Header (title/filters/Import-Export-Add buttons) migrated to React —
+                         see frontend-lab/src/islands/HREmployeesTab. It portals the employee
+                         list/bulk-actions into #hr-list-container below, since the Security
+                         Policies panel right after this (generic settings, NOT HR-specific —
+                         see saveSessionPolicies()/applyGlobalSettings() in script_lab.js) and
+                         the Attendance Policy panel below that must stay put, unmigrated, in
+                         their current DOM position. Mounted by react/lab-islands.js. -->
+                    <div id="hr-header-react-root"></div>
+
+                    <div class="glass-panel" style="padding: 15px; border-radius: 8px; border: 1px dashed var(--border); margin-bottom: 20px; display: flex; gap: 20px; align-items: flex-end; flex-wrap: wrap;">
+                        <div style="flex: 1; min-width: 200px;">
+                            <h4 style="color: var(--warn); margin-bottom: 5px;">System Security Policies</h4>
+                            <p style="font-size: 11px; color: var(--muted); margin: 0;">These settings apply to all logged-in staff immediately.</p>
+                        </div>
+                        
+                        <div style="flex: 1;">
+                            <label style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block;">Daily Logout Time</label>
+                            <input type="text" id="hr-force-logout-time" placeholder="HH:MM (e.g. 22:00)" oninput="updateSessionPolicyValidation()" onchange="updateSessionPolicyValidation()" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
+                            <p id="display-logout-time" style="font-size: 10px; color: var(--teal); margin-top: 5px;"></p>
+                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Applies to all users except the master account and users exempted in Security → Manage Access.</p>
+                        </div>
+
+                        <div style="flex: 1;">
+                            <label style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block;">Login Allowed Again From</label>
+                            <input type="text" id="hr-login-resume-time" placeholder="HH:MM (e.g. 06:00)" oninput="updateSessionPolicyValidation()" onchange="updateSessionPolicyValidation()" style="padding: 8px; width: 100%; border-radius: 4px; background: rgba(0,0,0,0.3); color: white;">
+                            <p id="display-resume-time" style="font-size: 10px; color: var(--teal); margin-top: 5px;"></p>
+                            <p style="font-size: 10px; color: var(--muted); margin-top: 2px;">Required whenever Daily Logout Time is set (reasonable window: 15 mins – 20 hrs).</p>
+                        </div>
+
+                        <div>
+                            <label style="font-size: 11px; text-transform: uppercase; color: var(--muted); margin-bottom: 6px; display: block;">Idle Auto-Logout</label>
+                            <select id="hr-idle-logout-timeout" style="padding: 8px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.1); background: rgba(0,0,0,0.3); color: white;">
+                                <option value="0">Never (Stay Logged In)</option>
+                                <option value="30">After 30 Mins</option>
+                                <option value="60">After 1 Hour</option>
+                                <option value="120">After 2 Hours</option>
+                            </select>
+                        </div>
+                        
+                        <button id="hr-save-policies-btn" class="btn" style="background: var(--surface-2); color: var(--text); border: 1px solid var(--border);" onclick="saveSessionPolicies()">💾 Save Policies</button>
+                        <div id="hr-policy-validation-msg" style="flex-basis: 100%; font-size: 12px; margin-top: -6px; display: none;"></div>
+                    </div>
+
+                    <!-- Attendance Policy + Holidays migrated to React — portaled by
+                         frontend-lab/src/islands/HREmployeesTab into this pre-existing div. -->
+                    <div id="hr-attendance-policy-root"></div>
+
+                    <div id="hr-list-container"></div>
+
+                    <!-- Attendance Report (all-employees percentage table) migrated to React —
+                         portaled by frontend-lab/src/islands/HREmployeesTab into this
+                         pre-existing div. -->
+                    <div id="hr-attendance-report-root"></div>
+
+                </div>
+
+                <!-- employee-modal (add/edit employee) and employee-attendance-modal (the
+                     drill-down: sessions/permissions/vacations, trend chart, calendar
+                     heatmap) both migrated to React — now rendered inline by
+                     frontend-lab/src/islands/HREmployeesTab. -->
+
+                <div id="payment-modal" class="modal">
+                    <div class="modal-content glass-panel" style="max-width: 500px;">
+                        <span class="close" onclick="closePaymentModal()">&times;</span>
+                        <h2 style="margin-bottom: 20px; color: var(--text);" data-i18n="modals.checkout_title">Checkout Summary</h2>
+                        
+                        <div style="background: rgba(0,0,0,0.2); padding: 15px; border-radius: 8px; margin-bottom: 20px;">
+                            <p><strong data-i18n="checkout.patient">Patient:</strong> <span id="pay-patient-name"></span> (ID: <span id="pay-patient-id"></span>)</p>
+                            <p><strong data-i18n="checkout.trans_id">Trans ID:</strong> <span id="pay-trans-id" style="color: var(--teal);"></span></p>
+                            <p><strong data-i18n="checkout.date">Date:</strong> <span id="pay-date"></span></p>
+                        </div>
+            
+                        <div style="margin-bottom: 20px;">
+                            <h4 style="color: var(--muted); border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 5px; margin-bottom: 10px;" data-i18n="checkout.submitted_tests">Submitted Tests</h4>
+                            <div id="pay-test-list" style="max-height: 150px; overflow-y: auto;"></div>
+                        </div>
+            
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+                            <strong data-i18n="checkout.subtotal">Subtotal:</strong>
+                            <strong style="font-size: 18px;">EGP <span id="pay-subtotal">0.00</span></strong>
+                        </div>
+            
+                        <div style="display: flex; gap: 15px; margin-bottom: 25px;">
+                            <div style="flex: 1;">
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;" data-i18n="checkout.discount">Discount</label>
+                                <select id="pay-discount" style="width: 100%;" onchange="calculateFinalPayment()">
+                                    <option value="0" data-i18n="checkout.discount_none">None (0%)</option>
+                                    <option value="10">10%</option>
+                                    <option value="15">15%</option>
+                                    <option value="20">20%</option>
+                                    <option value="25">25%</option>
+                                    <option value="30">30%</option>
+                                    <option value="50">50%</option>
+                                </select>
+                            </div>
+                            <div style="flex: 1;">
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;" data-i18n="checkout.payment_method">Payment Method</label>
+                                <input type="text" id="pay-method" list="pay-method-list" style="width: 100%;">
+                                <datalist id="pay-method-list">
+                                    <option value="Cash">Cash</option>
+                                    <option value="Visa">Visa</option>
+                                    <option value="InstaPay">InstaPay</option>
+                                    <option value="Vodafone Cash">Vodafone Cash</option>
+                                </datalist>
+                            </div>
+                        </div>
+            
+                        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0, 200, 150, 0.1); padding: 15px; border-radius: 8px; border: 1px solid rgba(0, 200, 150, 0.3); margin-bottom: 15px;">
+                            <span style="font-size: 18px; color: var(--text);" data-i18n="checkout.total_due">Total Due:</span>
+                            <span style="font-size: 24px; color: var(--ok); font-weight: bold;">EGP <span id="pay-final-total">0.00</span></span>
+                        </div>
+
+                        <div style="margin-bottom: 15px;">
+                            <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;">Amount Paid Now</label>
+                            <input type="number" step="0.01" id="pay-amount-paid" style="width: 100%;" oninput="updateRemainingFees()">
+                        </div>
+
+                        <div id="pay-remaining-row" style="display: none; justify-content: space-between; align-items: center; background: rgba(239, 107, 107, 0.1); padding: 12px 15px; border-radius: 8px; border: 1px solid rgba(239, 107, 107, 0.3); margin-bottom: 20px;">
+                            <span style="font-size: 14px; color: var(--danger);">🚩 Remaining Fees:</span>
+                            <span style="font-size: 18px; color: var(--danger); font-weight: bold;">EGP <span id="pay-remaining-fees">0.00</span></span>
+                        </div>
+
+                        <button class="btn" style="width: 100%; background: var(--teal); color: #04121d; font-size: 16px; padding: 12px; margin-top: 20px;" onclick="processTransaction()">💳 <span data-i18n="checkout.pay_now">Pay Now</span></button>
+                    </div>
+                </div>
+            
+                <div id="receipt-modal" class="modal">
+                    <div class="modal-content" style="max-width: 450px; background: #fff; color: #000; border-radius: 8px; text-align: center; font-family: monospace;">
+                        <h2 style="margin-top: 10px; margin-bottom: 5px; color: #000;" data-i18n="receipt.title">OFFICIAL RECEIPT</h2>
+                        <p style="margin-bottom: 20px; font-size: 12px; color: #666;" data-i18n="receipt.subtitle">Medicio PathLabs</p>
+                        
+                        <div style="text-align: left; border-bottom: 1px dashed #ccc; padding-bottom: 10px; margin-bottom: 10px; font-size: 14px;">
+                            <p><strong data-i18n="receipt.patient">Patient:</strong> <span id="rec-name"></span></p>
+                            <p><strong data-i18n="receipt.pt_id">Pt ID:</strong> <span id="rec-pid"></span></p>
+                            <p><strong data-i18n="receipt.trans_id">Trans ID:</strong> <span id="rec-tid"></span></p>
+                            <p><strong data-i18n="receipt.date">Date:</strong> <span id="rec-date"></span></p>
+                        </div>
+            
+                        <table style="width: 100%; text-align: left; margin-bottom: 15px; font-size: 14px;">
+                            <thead>
+                                <tr style="border-bottom: 1px solid #000;">
+                                    <th data-i18n="receipt.test">Test</th>
+                                    <th style="text-align: right;" data-i18n="receipt.price">Price</th>
+                                </tr>
+                            </thead>
+                            <tbody id="rec-table-body"></tbody>
+                        </table>
+            
+                        <div style="text-align: right; font-size: 14px; border-top: 1px dashed #ccc; padding-top: 10px;">
+                            <p><span data-i18n="receipt.subtotal">Subtotal</span>: <span id="rec-subtotal"></span> EGP</p>
+                            <p><span data-i18n="receipt.discount">Discount</span>: <span id="rec-discount"></span>%</p>
+                            <p><span data-i18n="receipt.method">Method</span>: <span id="rec-method"></span></p>
+                            <p id="rec-due-row" style="display: none;">Total Due: <span id="rec-due"></span> EGP</p>
+                            <h3 style="margin-top: 10px;"><span data-i18n="receipt.total_paid">TOTAL PAID:</span> <span id="rec-total"></span> EGP</h3>
+                            <p id="rec-remaining-row" style="display: none; color: #c0392b; font-weight: bold;">🚩 Remaining: <span id="rec-remaining"></span> EGP</p>
+                        </div>
+                        
+                        <button class="btn" style="margin-top: 25px; width: 100%; background: #000; color: #fff;" onclick="closeReceiptModal()" data-i18n="receipt.close">Close Window</button>
+                    </div>
+                </div>
+
+                <!-- Preview step before printing a barcode sticker (or batch of them) — lets
+                     whoever's at the printer nudge the margins to suit it, before anything is
+                     actually sent to print. See printBarcodeStickers()/renderBarcodePreview()
+                     in script_lab.js; margins persist per-browser via localStorage so the next
+                     barcode printed on this same machine opens with the same adjustment. -->
+                <div id="barcode-preview-modal" class="modal">
+                    <div class="modal-content" style="max-width: 420px; text-align: center;">
+                        <h2 data-i18n="barcode_preview.title">Barcode Preview</h2>
+                        <p style="font-size: 13px; opacity: 0.8;" data-i18n="barcode_preview.subtitle">Drag an edge to resize the barcode, drag it to nudge its position, or type exact values below — then print.</p>
+
+                        <div id="barcode-preview-stage" style="background:#fff; padding: 20px; border-radius: 6px; margin: 15px 0; display:flex; flex-wrap:wrap; gap:10px; justify-content:center; align-items:center;"></div>
+
+                        <label style="display:block; text-align:left; font-size: 13px; margin-bottom: 15px;">
+                            <span data-i18n="barcode_preview.size">Barcode size (%)</span>
+                            <input type="number" id="barcode-scale" step="5" min="50" max="300" style="width:100%; margin-top: 4px;" oninput="onBarcodeMarginChange()">
+                        </label>
+
+                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 10px; text-align:left; margin-bottom: 15px; font-size: 13px;">
+                            <label>
+                                <span data-i18n="barcode_preview.margin_top">Top margin (mm)</span>
+                                <input type="number" id="barcode-margin-top" step="0.5" min="-5" max="10" style="width:100%; margin-top: 4px;" oninput="onBarcodeMarginChange()">
+                            </label>
+                            <label>
+                                <span data-i18n="barcode_preview.margin_bottom">Bottom margin (mm)</span>
+                                <input type="number" id="barcode-margin-bottom" step="0.5" min="-5" max="10" style="width:100%; margin-top: 4px;" oninput="onBarcodeMarginChange()">
+                            </label>
+                            <label>
+                                <span data-i18n="barcode_preview.margin_left">Left margin (mm)</span>
+                                <input type="number" id="barcode-margin-left" step="0.5" min="-5" max="10" style="width:100%; margin-top: 4px;" oninput="onBarcodeMarginChange()">
+                            </label>
+                            <label>
+                                <span data-i18n="barcode_preview.margin_right">Right margin (mm)</span>
+                                <input type="number" id="barcode-margin-right" step="0.5" min="-5" max="10" style="width:100%; margin-top: 4px;" oninput="onBarcodeMarginChange()">
+                            </label>
+                        </div>
+
+                        <div style="display:flex; gap:10px;">
+                            <button class="btn" style="flex:1;" onclick="resetBarcodeMargins()" data-i18n="barcode_preview.reset">Reset to Default</button>
+                            <button class="btn" style="flex:1;" onclick="closeBarcodePreviewModal()" data-i18n="barcode_preview.cancel">Cancel</button>
+                            <button class="btn" style="flex:1; background: var(--teal); color:#04121d;" onclick="confirmBarcodePrint()">🖨️ <span data-i18n="barcode_preview.print">Print</span></button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- complete-payment-modal migrated to React — now rendered inline by
+                     frontend-lab/src/islands/TransactionHistoryTab/CompletePaymentModal. -->
+
+                <!-- test-modal (add/edit test) migrated to React — now rendered inline by
+                     frontend-lab/src/islands/TestListTab, mounted by react/lab-islands.js. -->
+                <!-- parameters-modal (per-test result-parameter/formula-builder CRUD)
+                     migrated to React — now rendered inline by
+                     frontend-lab/src/islands/TestListTab/ParametersModal, opened from
+                     TestListTab's own "Parameters" button. -->
+                <!-- panels-modal (Test Panels CRUD) migrated to React — now rendered inline by
+                     frontend-lab/src/islands/TestListTab, alongside the Add/Edit Test modal. -->
+                <div id="post-payment-modal" class="modal">
+                    <div class="modal-content glass-panel" style="max-width: 400px; text-align: center;">
+                        <span class="close" onclick="document.getElementById('post-payment-modal').style.display='none'">&times;</span>
+                        <div style="font-size: 40px; margin-bottom: 10px;">✅</div>
+                        <h2 style="color: var(--text); margin-bottom: 10px;" data-i18n="modals.transaction_complete">Transaction Complete</h2>
+                        <p style="color: var(--muted); margin-bottom: 25px;" data-i18n="modals.next_action">Select your next action for this patient.</p>
+                        
+                        <button class="btn" style="width: 100%; margin-bottom: 15px; background: var(--teal); color: #000;" onclick="printReceipt()">🖨️ <span data-i18n="modals.print_receipt">Print Financial Receipt</span></button>
+                        <button class="btn" style="width: 100%; margin-bottom: 15px; background: #3b82f6; color: white; border: none;" onclick="printBarcodes()">🏷️ <span data-i18n="modals.print_barcodes">Print Sample Barcodes</span></button>
+                        <button class="btn" style="width: 100%; background: #e8c07a; color: black; border: none;" onclick="printSamplingSheet()">📄 <span data-i18n="modals.print_sampling_sheet">Print Sampling Details Sheet</span></button>
+                    </div>
+                </div>
+                <div id="alert-container"></div>
+
+                <div id="dashboard" class="tab-content active">
+                    <!-- Migrated to React — see frontend-lab/src/islands/DashboardTab. Mounted by react/lab-islands.js. -->
+                    <div id="dashboard-react-root"></div>
+                </div>
+                        
+                <div id="clients" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/ClientsTab. Mounted by react/lab-islands.js. -->
+                    <div id="clients-react-root"></div>
+                </div>
+
+                <div id="add-client" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/AddClientTab. Mounted by react/lab-islands.js. -->
+                    <div id="add-client-react-root"></div>
+                </div>
+
+                <div id="pending-samples" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/PendingSamplesTab. Mounted by react/lab-islands.js. -->
+                    <div id="pending-samples-react-root"></div>
+                </div>
+                <div id="tech-screen" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/TechScreenTab. Mounted by react/lab-islands.js. -->
+                    <div id="tech-screen-react-root"></div>
+                </div>
+
+                <div id="test-results" class="tab-content">
+                    <!-- Migrated to React (including the pending-approval modal) — see frontend-lab/src/islands/TestResultsTab. Mounted by react/lab-islands.js. -->
+                    <div id="test-results-react-root"></div>
+                </div>
+
+                <div id="statistics" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/StatisticsTab. Mounted by react/lab-islands.js. -->
+                    <div id="statistics-react-root"></div>
+                </div>
+                <div id="test-list" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/TestListTab. Mounted by react/lab-islands.js. -->
+                    <div id="test-list-react-root"></div>
+                </div>
+
+                <div id="price-check" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/PriceCheckTab. Mounted by react/lab-islands.js. -->
+                    <div id="price-check-react-root"></div>
+                </div>
+
+                <div id="warehouse" class="tab-content">
+                    <!-- Items + Bills migrated to React — see frontend-lab/src/islands/WarehouseTab. Batches/Work-Orders modals below stay vanilla until their own migration slices (see docs/app_react_migration.md's Warehouse scoping note). Mounted by react/lab-islands.js. -->
+                    <div id="warehouse-react-root"></div>
+                </div>
+                <div id="transaction-history" class="tab-content">
+                    <!-- Migrated to React (including the Complete Payment modal) — see
+                         frontend-lab/src/islands/TransactionHistoryTab. Mounted by react/lab-islands.js. -->
+                    <div id="transaction-history-react-root"></div>
+                </div>
+
+                <div id="financial-overview" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/FinancialOverviewTab. Mounted by react/lab-islands.js. -->
+                    <div id="financial-overview-react-root"></div>
+                </div>
+
+                <div id="payments" class="tab-content">
+                    <!-- See frontend-lab/src/islands/PaymentsTab. Mounted by react/lab-islands.js. -->
+                    <div id="payments-react-root"></div>
+                </div>
+
+                <div id="day-close" class="tab-content">
+                    <!-- See frontend-lab/src/islands/DayCloseTab. Mounted by react/lab-islands.js. -->
+                    <div id="day-close-react-root"></div>
+                </div>
+
+                <div id="reports" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/ReportsTab. Mounted by react/lab-islands.js. -->
+                    <div id="reports-react-root"></div>
+                </div>
+
+                <div id="settings" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/SettingsTab. Mounted by react/lab-islands.js. -->
+                    <div id="settings-react-root"></div>
+                </div>
+
+                <div id="whatsapp" class="tab-content">
+                    <!-- Dedicated standalone WhatsApp service configuration & pairing tab — see frontend-lab/src/islands/WhatsAppTab. -->
+                    <div id="whatsapp-react-root"></div>
+                </div>
+
+                <div id="security" class="tab-content">
+                    <!-- User Management & Permissions, split out of Settings into its own tab — see frontend-lab/src/islands/SecurityRBACTab. Mounted by react/lab-islands.js. -->
+                    <div id="security-react-root"></div>
+                </div>
+
+                <div id="activity-log" class="tab-content">
+                    <!-- Migrated to React — see frontend-lab/src/islands/ActivityLogTab. Mounted by react/lab-islands.js. -->
+                    <div id="activity-log-react-root"></div>
+                </div>
+            </section>
+            <footer class="app-license-footer" data-app-license></footer>
+        </main>
+    </div>
+    <script src="/js/version.js"></script>
+    <script src="/js/config.js"></script>
+    <script src="/js/script_lab.js"></script>
+    <script type="module" src="/react/lab-islands.js"></script>
+    <div id="upload-modal" class="modal" style="display: none;">
+        <div class="modal-content glass-panel" style="max-width: 400px;">
+            <span class="close" onclick="document.getElementById('upload-modal').style.display='none'">&times;</span>
+            <h2 style="margin-bottom: 20px; color: var(--text);" data-i18n="modals.upload_title">Upload PDF Report</h2>
+            
+            <form id="upload-form" onsubmit="handleFileUpload(event)">
+                <div style="margin-bottom: 20px;">
+                    <label style="color: var(--muted); font-size: 12px;" data-i18n="modals.select_pdf">Select PDF File</label>
+                    <input type="file" id="report-file-input" accept="application/pdf" required style="width: 100%; margin-top: 5px;" multiple>
+                </div>
+                <div style="text-align: right;">
+                    <button type="button" class="btn ghost" onclick="document.getElementById('upload-modal').style.display='none'" data-i18n="actions.cancel">Cancel</button>
+                    <button type="submit" class="btn" style="background: var(--teal); color: #04121d; margin-left: 10px;" data-i18n="actions.upload">Upload</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <div id="patient-history-modal" class="modal" style="display: none;">
+        <div class="modal-content glass-panel" style="max-width: 800px;">
+            <span class="close" onclick="closePatientHistoryModal()">&times;</span>
+            <h2 id="history-modal-title" style="margin-bottom: 5px; color: var(--text);" data-i18n="modals.patient_name">Patient Name</h2>
+            <p id="history-modal-subtitle" style="color: var(--muted); margin-bottom: 20px; font-size: 13px;"></p>
+            
+            <h3 style="color: var(--text); margin-bottom: 15px; font-size: 14px; text-transform: uppercase; letter-spacing: 1px;" data-i18n="modals.visit_history">Visit History</h3>
+            <div id="history-modal-table-container"></div>
+        </div>
+    </div>
+
+    <div id="visit-results-modal" class="modal" style="display: none;">
+        <div class="modal-content glass-panel" style="max-width: 960px;">
+            <span class="close" onclick="closeVisitResultsModal()">&times;</span>
+            <h2 id="vr-modal-title" style="margin-bottom: 5px; color: var(--text);">Visit Results</h2>
+            <p id="vr-modal-subtitle" style="color: var(--muted); margin-bottom: 10px; font-size: 13px;"></p>
+            <div id="vr-approval-bar" style="display: none; margin-bottom: 20px;"></div>
+            <div id="vr-charts-container"></div>
+            <div id="vr-modal-body"></div>
+        </div>
+    </div>
+
+    <!-- work-order-modal / work-order-detail-modal / work-orders-history-modal /
+         fulfill-scan-modal, and item-batches-modal / receive-batch-modal /
+         expired-batches-modal before them, all migrated to React — see
+         frontend-lab/src/islands/WarehouseTab/. Warehouse is now fully React-owned. -->
+</body>
+</html>

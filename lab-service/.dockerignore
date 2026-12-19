@@ -1,0 +1,12 @@
+.env
+lab_app/
+__pycache__/
+*.pyc
+database/
+frontend-lab/node_modules/
+frontend-lab/*.tsbuildinfo
+src/static/js/config.js
+src/static/react/
+src/static/reports/*.pdf
+src/app.log
+admins.json.bak-*

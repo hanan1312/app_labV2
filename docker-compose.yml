@@ -1,50 +1,48 @@
-# Two independent containers, not one, because the browser talks to each of them directly at
-# its own port — it builds the WhatsApp service's URL client-side as
-# `http://<same hostname the page loaded from>:${NODE_PORT}` (script_lab.js/results_entry.js/
-# HREmployeesTab.tsx), never through the Flask backend and never through a Docker-internal
-# service name. That means BOTH ports below must be published straight to whatever host/domain
-# browsers actually reach this app on — not just reachable container-to-container — same as
-# the two ports setup_and_run.sh/install_systemd_services.sh already expose on bare metal.
+# Optional root umbrella Docker Compose that runs both standalone services together.
+# Each service ALSO has its own standalone Dockerfile and docker-compose.yml under
+# ./lab-service and ./whatsapp-service so either can be deployed completely independently.
 #
-# Quick start:
-#   cp .env.example .env      # optional — only needed to change ports or set a real SECRET_KEY
-#   docker compose up --build
-#   docker compose logs -f whatsapp-bot   # scan the QR code once per machine/volume
+# Quick start (both together):
+#   cp .env.example .env
+#   docker compose up --build -d
+#
+# Quick start (lab-service only, pointing to an external standalone WhatsApp server):
+#   cd lab-service && docker compose up --build -d
 
 services:
-  backend:
+  lab-service:
     build:
-      context: .
-      target: backend
+      context: ./lab-service
+      dockerfile: Dockerfile
     ports:
       - "${BACKEND_PORT:-9050}:${BACKEND_PORT:-9050}"
     environment:
       BACKEND_PORT: "${BACKEND_PORT:-9050}"
-      # Only needed here to generate config.js for the browser — the backend itself never
-      # calls the whatsapp-bot service (see the comment above).
-      NODE_PORT: "${NODE_PORT:-5050}"
       SECRET_KEY: "${SECRET_KEY:-super-secret-dev-key}"
-      # Uncomment to point at something other than the default SQLite file — read
-      # docs/app_react_migration.md's Architecture section / CLAUDE.md's dual-engine gotcha
-      # first if you do (the lab-workspace request path has its own hardcoded DB file lookup
-      # that does NOT respect this variable).
-      # DATABASE_URL: "postgresql://user:pass@host/dbname"
+      # Default points at the companion container over Docker's internal network;
+      # can be overridden anytime live in the Lab GUI (Settings & Admin -> WhatsApp).
+      WA_SERVICE_URL: "${WA_SERVICE_URL:-http://whatsapp-service:${NODE_PORT:-5050}}"
+      WA_API_KEY: "${WA_API_KEY:-}"
+      WA_CENTER_ID: "${WA_CENTER_ID:-lab}"
+      WA_PUBLIC_BASE_URL: "${WA_PUBLIC_BASE_URL:-}"
     volumes:
       - database:/app/database
       - reports:/app/src/static/reports
     restart: unless-stopped
 
-  whatsapp-bot:
+  whatsapp-service:
     build:
-      context: .
-      target: whatsapp-bot
+      context: ./whatsapp-service
+      dockerfile: Dockerfile
     ports:
       - "${NODE_PORT:-5050}:${NODE_PORT:-5050}"
     environment:
       NODE_PORT: "${NODE_PORT:-5050}"
+      WA_API_KEY: "${WA_API_KEY:-}"
+      WA_DEFAULT_CENTER_ID: "${WA_CENTER_ID:-lab}"
     volumes:
-      - wwebjs_auth:/app/src/static/js/.wwebjs_auth
-      - wwebjs_cache:/app/src/static/js/.wwebjs_cache
+      - wwebjs_auth:/app/.wwebjs_auth
+      - wwebjs_cache:/app/.wwebjs_cache
     restart: unless-stopped
 
 volumes:

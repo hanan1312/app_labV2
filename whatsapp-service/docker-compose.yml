@@ -1,0 +1,29 @@
+# Standalone Docker Compose for the WhatsApp/SMS microservice.
+# Can run independently on the same host or a dedicated server.
+#
+# Quick start:
+#   cp .env.example .env
+#   docker compose up --build -d
+#   docker compose logs -f whatsapp-service
+
+services:
+  whatsapp-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${NODE_PORT:-5050}:${NODE_PORT:-5050}"
+    environment:
+      NODE_PORT: "${NODE_PORT:-5050}"
+      WA_API_KEY: "${WA_API_KEY:-}"
+      WA_DEFAULT_CENTER_ID: "${WA_DEFAULT_CENTER_ID:-lab}"
+      WA_AUTO_INIT: "${WA_AUTO_INIT:-true}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-*}"
+    volumes:
+      - wwebjs_auth:/app/.wwebjs_auth
+      - wwebjs_cache:/app/.wwebjs_cache
+    restart: unless-stopped
+
+volumes:
+  wwebjs_auth:
+  wwebjs_cache:

@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <link rel="icon" type="image/x-icon" href="/shtk.png" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WhatsApp Device Connection &amp; Pairing</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=DM+Sans:wght@400;500;600&family=Cairo:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+<body class="app-body pairing-page">
+    <div id="toast-box" class="pairing-toast-box"></div>
+
+    <div class="pairing-scroll-root">
+        <div class="pairing-shell">
+            <header class="pairing-topbar">
+                <div class="pairing-brand">
+                    <img id="lab-logo" class="pairing-brand-logo" src="/img/default-logo.png" alt="Lab Logo" onerror="this.style.display='none'">
+                    <div>
+                        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                            <h2 id="page-title" style="margin:0; font-size:19px; color:var(--text);">💬 Device Connection &amp; Pairing</h2>
+                            <span id="role-badge" class="pairing-role-pill">...</span>
+                        </div>
+                        <div id="lab-subtitle" style="font-size:12.5px; color:var(--muted); margin-top:3px;">WhatsApp Standalone Pairing Window</div>
+                    </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <a id="back-to-app-link" href="/" class="btn ghost" style="text-decoration:none;">← Back to App</a>
+                    <button type="button" id="refresh-btn" class="btn">🔄 Refresh Status</button>
+                </div>
+            </header>
+
+            <main id="pairing-grid" class="pairing-grid">
+                <!-- Left Card: Device Connection & Pairing -->
+                <section class="pairing-card">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:12px;">
+                        <div>
+                            <h3 id="pairing-card-title" style="margin:0; font-size:17px; color:var(--text);">Device Connection &amp; Pairing</h3>
+                            <div class="pairing-meta-bar">
+                                <span class="pairing-meta-chip">
+                                    <span id="lbl-active-endpoint">Active endpoint:</span>
+                                    <code id="endpoint-val">—</code>
+                                </span>
+                                <span class="pairing-meta-chip">
+                                    <span id="lbl-center-id">Center ID:</span>
+                                    <code id="center-id-val">lab</code>
+                                </span>
+                            </div>
+                        </div>
+                        <span id="status-badge" class="pairing-status-badge" style="background:var(--accent-soft); color:var(--teal); border:1px solid var(--border-strong);">
+                            <span id="status-dot" class="pairing-status-dot pulse"></span>
+                            <span id="status-label">Checking...</span>
+                        </span>
+                    </div>
+
+                    <p id="status-message" style="margin:6px 0 8px; font-size:13.5px; color:var(--text); opacity:0.92; line-height:1.55;"></p>
+
+                    <div id="qr-container" class="pairing-qr-frame" style="display:none;">
+                        <img id="qr-img" src="" alt="WhatsApp QR Code">
+                        <p id="qr-hint">Open WhatsApp → Linked Devices → Link a Device</p>
+                    </div>
+
+                    <div id="connected-banner" style="display:none; margin:14px 0 6px; padding:16px; border-radius:12px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.35); color:var(--ok); font-size:13.5px; font-weight:600; text-align:center;">
+                        ✅ <span id="connected-banner-text">WhatsApp device is linked and ready to deliver patient reports.</span>
+                    </div>
+
+                    <div class="pairing-actions">
+                        <button type="button" id="check-btn" class="btn ghost">🔄 Check Status</button>
+                        <button type="button" id="restart-btn" class="btn ghost">🔁 Restart Session</button>
+                        <button type="button" id="disconnect-btn" class="btn btn-danger">🔌 Disconnect / Unlink Device</button>
+                    </div>
+                </section>
+
+                <!-- Right Card (Beside Pairing Box): Custom Client Notification Message -->
+                <section id="custom-msg-card" class="pairing-card" style="display:none;">
+                    <div style="display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:10px; margin-bottom:10px;">
+                        <div>
+                            <h3 id="custom-msg-title" style="margin:0; font-size:17px; color:var(--text);">✉️ Custom Client Notification Message</h3>
+                            <p id="custom-msg-desc" style="margin:4px 0 0; color:var(--muted); font-size:12.5px; line-height:1.5;">
+                                Customize the message sent to clients when their lab results are ready.
+                            </p>
+                        </div>
+                        <span id="master-only-notice" class="pill warn" style="display:none; border:1px solid rgba(244,184,96,0.4);">
+                            🔒 Master Only (Hidden from Users)
+                        </span>
+                    </div>
+
+                    <div style="display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin:10px 0 12px;">
+                        <span style="font-size:11.5px; color:var(--muted); font-weight:600;" id="lbl-variables">Click to insert variable:</span>
+                        <button type="button" class="wa-var-chip" data-token="{patient_name}">{patient_name}</button>
+                        <button type="button" class="wa-var-chip" data-token="{report_links}">{report_links}</button>
+                        <button type="button" class="wa-var-chip" data-token="{history_link}">{history_link}</button>
+                        <button type="button" class="wa-var-chip" data-token="{lab_name}">{lab_name}</button>
+                        <button type="button" class="wa-var-chip" data-token="{lab_phone}">{lab_phone}</button>
+                    </div>
+
+                    <textarea id="msg-template-input" class="pairing-textarea" dir="auto"></textarea>
+
+                    <div style="margin-top:14px;">
+                        <div style="font-size:11px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:0.06em;" id="lbl-preview">
+                            Live Message Preview
+                        </div>
+                        <div id="msg-preview" class="wa-preview-bubble" dir="auto"></div>
+                    </div>
+
+                    <div class="pairing-actions" style="justify-content:space-between;">
+                        <button type="button" id="reset-msg-btn" class="btn ghost">↺ Reset to Default</button>
+                        <button type="button" id="save-msg-btn" class="btn">💾 Save Message</button>
+                    </div>
+                </section>
+            </main>
+
+            <footer class="app-license-footer" data-app-license style="margin-top:auto; padding-top:28px;"></footer>
+        </div>
+    </div>
+
+    <script src="/js/version.js"></script>
+    <script>
+        const VALID_THEMES = ['dark', 'light', 'midnight-teal', 'royal-obsidian', 'emerald-noir', 'arctic-pearl', 'warm-ivory'];
+        let waConfig = null;
+        let pollTimer = null;
+        let translations = {};
+        let currentLang = localStorage.getItem('app_lang') || 'EN';
+
+        function applyTheme(themeName) {
+            const safe = VALID_THEMES.includes(themeName) ? themeName : 'dark';
+            const isLight = safe === 'light' || safe === 'arctic-pearl' || safe === 'warm-ivory';
+            document.body.classList.toggle('light-mode', isLight);
+            if (safe === 'dark' || safe === 'light') {
+                document.body.removeAttribute('data-theme');
+            } else {
+                document.body.setAttribute('data-theme', safe);
+            }
+        }
+
+        function applyLanguageLayout(lang) {
+            currentLang = lang || 'EN';
+            const isAr = currentLang === 'AR';
+            document.documentElement.dir = isAr ? 'rtl' : 'ltr';
+            document.documentElement.lang = isAr ? 'ar' : 'en';
+            document.body.classList.toggle('arabic-layout', isAr);
+        }
+
+        function applyCoverBackground(coverPath) {
+            if (!coverPath) return;
+            const isBase64 = coverPath.startsWith('data:');
+            const coverUrl = isBase64 ? coverPath : `${coverPath}?t=${Date.now()}`;
+            const isLight = document.body.classList.contains('light-mode');
+            const overlay = isLight
+                ? 'linear-gradient(to bottom, rgba(241, 245, 249, 0.82), rgba(226, 232, 240, 0.90))'
+                : 'linear-gradient(to bottom, rgba(30, 41, 59, 0.65), rgba(15, 23, 42, 0.85))';
+            document.body.style.backgroundImage = `${overlay}, url('${coverUrl}')`;
+            document.body.style.backgroundSize = 'cover';
+            document.body.style.backgroundPosition = 'center';
+            document.body.style.backgroundAttachment = 'fixed';
+            document.body.style.backgroundRepeat = 'no-repeat';
+        }
+
+        function tr(keyPath, fallback) {
+            const parts = keyPath.split('.');
+            let node = translations[currentLang];
+            for (const p of parts) {
+                if (node && typeof node === 'object' && p in node) node = node[p];
+                else return fallback;
+            }
+            return typeof node === 'string' ? node : fallback;
+        }
+
+        function showToast(msg, type = 'info') {
+            const box = document.getElementById('toast-box');
+            const el = document.createElement('div');
+            el.className = `pairing-toast ${type}`;
+            el.textContent = msg;
+            box.appendChild(el);
+            setTimeout(() => el.remove(), 4000);
+        }
+
+        async function api(url, opts = {}) {
+            const headers = new Headers(opts.headers || {});
+            headers.set('X-App-Mode', localStorage.getItem('app_workspace') || 'lab');
+            if (opts.body && !headers.has('Content-Type')) {
+                headers.set('Content-Type', 'application/json');
+            }
+            const res = await fetch(url, { ...opts, headers });
+            if (res.status === 401) {
+                window.location.replace('/login');
+            }
+            return res;
+        }
+
+        function setBadge(status, latencyMs) {
+            const badge = document.getElementById('status-badge');
+            const labelEl = document.getElementById('status-label');
+            const dotEl = document.getElementById('status-dot');
+            let label = status || 'unknown';
+            let bg = 'rgba(239,107,107,0.16)', color = 'var(--danger)', border = 'rgba(239,107,107,0.45)';
+            let pulse = false;
+
+            if (status === 'connected') {
+                label = tr('whatsapp.status_connected', 'Connected & Ready');
+                bg = 'rgba(92,209,163,0.16)'; color = 'var(--ok)'; border = 'rgba(92,209,163,0.5)';
+            } else if (status === 'qr') {
+                label = tr('whatsapp.status_qr', 'Waiting for QR Scan');
+                bg = 'rgba(244,184,96,0.16)'; color = 'var(--warn)'; border = 'rgba(244,184,96,0.5)';
+                pulse = true;
+            } else if (status === 'initializing') {
+                label = tr('whatsapp.status_initializing', 'Initializing...');
+                bg = 'var(--accent-soft)'; color = 'var(--teal)'; border = 'var(--border-strong)';
+                pulse = true;
+            } else if (status === 'unreachable') {
+                label = tr('whatsapp.status_unreachable', 'Service Unreachable');
+            }
+
+            labelEl.textContent = typeof latencyMs === 'number' ? `${label} (${latencyMs}ms)` : label;
+            dotEl.classList.toggle('pulse', pulse);
+            badge.style.background = bg;
+            badge.style.color = color;
+            badge.style.border = `1px solid ${border}`;
+        }
+
+        function stopPolling() {
+            if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+            }
+        }
+
+        async function fetchStatus(silent = false) {
+            const refreshBtn = document.getElementById('refresh-btn');
+            const checkBtn = document.getElementById('check-btn');
+            if (!silent) {
+                refreshBtn.disabled = true;
+                checkBtn.disabled = true;
+            }
+            try {
+                const res = await api('/api/whatsapp/status');
+                const data = await res.json().catch(() => ({ status: 'error', message: 'Invalid response' }));
+                const status = data.status || (res.ok ? 'unknown' : 'error');
+                setBadge(status, data.latency_ms);
+                document.getElementById('status-message').textContent = data.message || data.error || '';
+
+                const qrContainer = document.getElementById('qr-container');
+                const qrImg = document.getElementById('qr-img');
+                const connectedBanner = document.getElementById('connected-banner');
+
+                if (status === 'qr' && data.qrCode) {
+                    qrImg.src = `https://api.qrserver.com/v1/create-qr-code/?size=250x250&data=${encodeURIComponent(data.qrCode)}`;
+                    qrContainer.style.display = 'block';
+                    connectedBanner.style.display = 'none';
+                } else {
+                    qrContainer.style.display = 'none';
+                    connectedBanner.style.display = status === 'connected' ? 'block' : 'none';
+                }
+
+                if (status === 'qr' || status === 'initializing') {
+                    if (!pollTimer) pollTimer = setInterval(() => fetchStatus(true), 3000);
+                } else {
+                    stopPolling();
+                }
+            } catch {
+                setBadge('unreachable');
+                document.getElementById('status-message').textContent = tr('whatsapp.unreachable', 'Cannot reach backend or WhatsApp service.');
+                document.getElementById('qr-container').style.display = 'none';
+                document.getElementById('connected-banner').style.display = 'none';
+                stopPolling();
+            } finally {
+                if (!silent) {
+                    refreshBtn.disabled = false;
+                    checkBtn.disabled = false;
+                }
+            }
+        }
+
+        function updatePreview() {
+            const input = document.getElementById('msg-template-input');
+            const preview = document.getElementById('msg-preview');
+            if (!input || !preview) return;
+            const raw = (input.value || '').trim() || (waConfig?.wa_default_message_template || '');
+            const baseUrl = (waConfig?.wa_public_base_url || window.location.origin).replace(/\/+$/, '');
+            const rendered = raw
+                .replace(/\{patient_name\}/g, 'Ahmed Mohamed')
+                .replace(/\{report_links\}/g, `📄 التقرير 1: ${baseUrl}/static/reports/sample_report.pdf`)
+                .replace(/\{history_link\}/g, `${baseUrl}/patient-history/1042`)
+                .replace(/\{lab_name\}/g, waConfig?.lab_name || 'Helix Lab')
+                .replace(/\{lab_phone\}/g, waConfig?.lab_phone || '+201000000000');
+            preview.textContent = rendered;
+        }
+
+        function applyStaticTranslations() {
+            document.getElementById('page-title').textContent = `💬 ${tr('whatsapp.live_status_title', 'Device Connection & Pairing')}`;
+            document.getElementById('pairing-card-title').textContent = tr('whatsapp.live_status_title', 'Device Connection & Pairing');
+            document.getElementById('lbl-active-endpoint').textContent = tr('whatsapp.active_endpoint', 'Active endpoint:');
+            document.getElementById('lbl-center-id').textContent = tr('whatsapp.center_id_label', 'Center ID:');
+            document.getElementById('qr-hint').textContent = tr('whatsapp.scan_qr_hint', 'Open WhatsApp → Linked Devices → Link a Device');
+            document.getElementById('refresh-btn').textContent = `🔄 ${tr('whatsapp.refresh_status', 'Refresh Status')}`;
+            document.getElementById('check-btn').textContent = `🔄 ${tr('whatsapp.check_now', 'Check Status')}`;
+            document.getElementById('restart-btn').textContent = `🔁 ${tr('whatsapp.restart_session', 'Restart Session')}`;
+            document.getElementById('disconnect-btn').textContent = `🔌 ${tr('whatsapp.disconnect_device', 'Disconnect / Unlink Device')}`;
+            document.getElementById('custom-msg-title').textContent = `✉️ ${tr('whatsapp.custom_message_title', 'Custom Client Notification Message')}`;
+            document.getElementById('custom-msg-desc').textContent = tr('whatsapp.custom_message_desc', 'Customize the message sent to clients when their lab results are ready. Leave blank or reset to use the default message.');
+            document.getElementById('lbl-variables').textContent = tr('whatsapp.click_insert_var', 'Click to insert variable:');
+            document.getElementById('lbl-preview').textContent = tr('whatsapp.message_preview', 'Live Message Preview');
+            document.getElementById('reset-msg-btn').textContent = `↺ ${tr('whatsapp.reset_default_msg', 'Reset to Default')}`;
+        }
+
+        let cachedCoverPath = '';
+
+        async function loadPage() {
+            applyTheme(localStorage.getItem('theme') || 'dark');
+            applyLanguageLayout(localStorage.getItem('app_lang') || 'EN');
+
+            try {
+                const tRes = await fetch('/static/translations.json');
+                if (tRes.ok) translations = await tRes.json();
+            } catch {}
+
+            // Apply lab theme, logo, cover background & branding exactly like index_lab.html
+            try {
+                const sRes = await api('/api/lab/settings');
+                if (sRes.ok) {
+                    const s = await sRes.json();
+                    if (s.theme) {
+                        applyTheme(s.theme);
+                        localStorage.setItem('theme', s.theme);
+                    }
+                    if (s.cover_path) {
+                        cachedCoverPath = s.cover_path;
+                        applyCoverBackground(s.cover_path);
+                    }
+                    if (s.logo_path) {
+                        const logoEl = document.getElementById('lab-logo');
+                        logoEl.src = s.logo_path.startsWith('data:') ? s.logo_path : `${s.logo_path}?t=${Date.now()}`;
+                    }
+                    if (s.lab_name) {
+                        document.getElementById('lab-subtitle').textContent = `${s.lab_name} — ${tr('whatsapp.live_status_title', 'Device Connection & Pairing')}`;
+                    }
+                }
+            } catch {}
+
+            // Load WhatsApp config & permissions
+            try {
+                const res = await api('/api/whatsapp/config');
+                if (!res.ok) throw new Error('Failed to load config');
+                waConfig = await res.json();
+
+                document.getElementById('endpoint-val').textContent = waConfig.effective_service_url || 'http://localhost:5050';
+                document.getElementById('center-id-val').textContent = waConfig.wa_center_id || 'lab';
+                const slug = waConfig.role_slug || 'user';
+                document.getElementById('role-badge').textContent = `/${slug}`;
+                document.getElementById('back-to-app-link').href = `/${slug}`;
+
+                // Show custom client message BESIDE pairing box when allowed
+                const grid = document.getElementById('pairing-grid');
+                const card = document.getElementById('custom-msg-card');
+                if (waConfig.can_edit_message_in_pairing) {
+                    grid.classList.add('has-message');
+                    card.style.display = 'flex';
+                    const textarea = document.getElementById('msg-template-input');
+                    textarea.value = waConfig.wa_message_template || waConfig.wa_default_message_template || '';
+                    updatePreview();
+                    if (waConfig.is_master && !waConfig.wa_show_custom_msg_in_pairing) {
+                        document.getElementById('master-only-notice').style.display = 'inline-block';
+                    }
+                } else {
+                    grid.classList.remove('has-message');
+                    card.style.display = 'none';
+                }
+            } catch {
+                showToast('Failed to load WhatsApp configuration.', 'error');
+            }
+
+            applyStaticTranslations();
+            await fetchStatus();
+        }
+
+        // Keep theme & language live-synced if user switches them in the main app tab
+        window.addEventListener('storage', (e) => {
+            if (e.key === 'theme' && e.newValue) {
+                applyTheme(e.newValue);
+                if (cachedCoverPath) applyCoverBackground(cachedCoverPath);
+            }
+            if (e.key === 'app_lang' && e.newValue) {
+                applyLanguageLayout(e.newValue);
+                applyStaticTranslations();
+            }
+        });
+
+        document.getElementById('refresh-btn').addEventListener('click', () => fetchStatus());
+        document.getElementById('check-btn').addEventListener('click', () => fetchStatus());
+
+        document.getElementById('restart-btn').addEventListener('click', async () => {
+            const btn = document.getElementById('restart-btn');
+            btn.disabled = true;
+            try {
+                const res = await api('/api/whatsapp/restart', {
+                    method: 'POST',
+                    body: JSON.stringify({ centerId: waConfig?.wa_center_id || 'lab' }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    showToast(tr('whatsapp.restarted', 'WhatsApp session restart requested.'), 'success');
+                    await fetchStatus();
+                } else {
+                    showToast(data.error || tr('whatsapp.restart_failed', 'Failed to restart WhatsApp session.'), 'error');
+                }
+            } catch {
+                showToast('Error connecting to server.', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        document.getElementById('disconnect-btn').addEventListener('click', async () => {
+            if (!window.confirm(tr('whatsapp.confirm_disconnect', 'Unlink the current WhatsApp device and wipe its session? You will need to scan a new QR code.'))) {
+                return;
+            }
+            const btn = document.getElementById('disconnect-btn');
+            btn.disabled = true;
+            try {
+                const res = await api('/api/whatsapp/logout', {
+                    method: 'POST',
+                    body: JSON.stringify({ centerId: waConfig?.wa_center_id || 'lab' }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    showToast(tr('whatsapp.disconnected', 'WhatsApp device unlinked. Refreshing for a new QR code...'), 'success');
+                    setTimeout(() => fetchStatus(), 1500);
+                } else {
+                    showToast(data.error || tr('whatsapp.disconnect_failed', 'Failed to disconnect WhatsApp session.'), 'error');
+                }
+            } catch {
+                showToast('Error connecting to server.', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        document.getElementById('msg-template-input').addEventListener('input', updatePreview);
+
+        document.querySelectorAll('.wa-var-chip').forEach((chip) => {
+            chip.addEventListener('click', () => {
+                const token = chip.getAttribute('data-token') || '';
+                const ta = document.getElementById('msg-template-input');
+                const start = ta.selectionStart ?? ta.value.length;
+                const end = ta.selectionEnd ?? ta.value.length;
+                ta.value = ta.value.slice(0, start) + token + ta.value.slice(end);
+                ta.focus();
+                ta.selectionStart = ta.selectionEnd = start + token.length;
+                updatePreview();
+            });
+        });
+
+        document.getElementById('reset-msg-btn').addEventListener('click', () => {
+            const ta = document.getElementById('msg-template-input');
+            ta.value = waConfig?.wa_default_message_template || '';
+            updatePreview();
+        });
+
+        document.getElementById('save-msg-btn').addEventListener('click', async () => {
+            const btn = document.getElementById('save-msg-btn');
+            const ta = document.getElementById('msg-template-input');
+            btn.disabled = true;
+            try {
+                const res = await api('/api/whatsapp/message-template', {
+                    method: 'POST',
+                    body: JSON.stringify({ wa_message_template: ta.value }),
+                });
+                const data = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    if (waConfig) waConfig.wa_message_template = data.wa_message_template || '';
+                    showToast(tr('whatsapp.message_saved', 'Custom client message saved!'), 'success');
+                } else {
+                    showToast(data.error || tr('whatsapp.save_failed', 'Failed to save message.'), 'error');
+                }
+            } catch {
+                showToast('Error connecting to server.', 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        window.addEventListener('beforeunload', stopPolling);
+        document.addEventListener('DOMContentLoaded', loadPage);
+    </script>
+</body>
+</html>

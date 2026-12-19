@@ -1,0 +1,33 @@
+# Standalone Docker Compose for lab-service (Python Flask backend + React Lab UI).
+# Runs completely independently — connect to any local or remote standalone WhatsApp service
+# via the WhatsApp tab in the GUI (or set WA_SERVICE_URL below as a default).
+#
+# Quick start:
+#   cp .env.example .env
+#   docker compose up --build -d
+
+services:
+  lab-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${BACKEND_PORT:-9050}:${BACKEND_PORT:-9050}"
+    environment:
+      BACKEND_PORT: "${BACKEND_PORT:-9050}"
+      SECRET_KEY: "${SECRET_KEY:-super-secret-dev-key}"
+      # Optional defaults for the standalone WhatsApp service (overridable live in GUI -> WhatsApp tab)
+      WA_SERVICE_URL: "${WA_SERVICE_URL:-}"
+      WA_API_KEY: "${WA_API_KEY:-}"
+      WA_CENTER_ID: "${WA_CENTER_ID:-lab}"
+      WA_PUBLIC_BASE_URL: "${WA_PUBLIC_BASE_URL:-}"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - database:/app/database
+      - reports:/app/src/static/reports
+    restart: unless-stopped
+
+volumes:
+  database:
+  reports:
