@@ -206,10 +206,7 @@ def login():
         print("Warning: admins.json not found. Skipping master auth.")
 
     # 3. If not a master admin, check the actual database
-    # Bind to the correct database engine based on the prefix before querying!
-    from flask import current_app
-
-    # Securely point to the correct engine
+    # Securely point to the correct engine based on the prefix before querying!
     if workspace == 'lab':
         db.session.bind = current_app.lab_engine
     else:
@@ -470,7 +467,6 @@ def master_update_features():
     active_features = data.get('features', []) # List of strings
     
     # Bind to target database
-    from flask import current_app
     from src.models.clinic_config import ClinicConfig
     db.session.bind = current_app.lab_engine if target_workspace == 'lab' else current_app.clinic_engine
     
@@ -653,7 +649,6 @@ def update_settings_user(user_id):
 @admin_required
 def delete_settings_user(user_id):
     """Delete a user from the Settings tab."""
-    from flask import current_app
     db.session.bind = current_app.lab_engine
 
     user = User.query.get(user_id)
