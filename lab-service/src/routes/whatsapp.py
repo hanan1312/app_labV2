@@ -398,6 +398,7 @@ def send_proxy():
     phone = (data.get('phone') or '').strip()
     message = (data.get('message') or '').strip()
     pdf_url = (data.get('pdfUrl') or '').strip() or None
+    pdf_urls = data.get('pdfUrls') if isinstance(data.get('pdfUrls'), list) else None
     center_id = (data.get('centerId') or '').strip() or None
     visit_id = data.get('visit_id') or data.get('visitId')
     patient_name = (data.get('patient_name') or data.get('patientName') or '').strip()
@@ -409,7 +410,7 @@ def send_proxy():
         ) if visit_id else (None, err)
         return jsonify({'error': err, 'detail': detail, 'visit_status': visit_status}), 400
 
-    ok, code, resp = send_whatsapp_message(phone, message, pdf_url=pdf_url, center_id=center_id)
+    ok, code, resp = send_whatsapp_message(phone, message, pdf_url=pdf_url, center_id=center_id, pdf_urls=pdf_urls)
     if ok:
         _mark_visit_delivered_on_success(visit_id)
         return jsonify(resp), 200
@@ -524,15 +525,16 @@ def retry_visit_notification(visit_id):
         .replace('{lab_phone}', config.lab_phone or '')
     )
 
-    first_pdf_url = None
-    if report_urls:
-        fp = quote(report_urls[0].strip(), safe='/:?=&%@#')
-        first_pdf_url = f'{base_url}{fp if fp.startswith("/") else "/" + fp}'
+    all_pdf_urls = []
+    for raw_r in report_urls:
+        fp = quote(raw_r.strip(), safe='/:?=&%@#')
+        all_pdf_urls.append(f'{base_url}{fp if fp.startswith("/") else "/" + fp}')
+    first_pdf_url = all_pdf_urls[0] if all_pdf_urls else None
 
     if method == 'sms':
         ok, code, resp = send_sms_message(phone, message)
     else:
-        ok, code, resp = send_whatsapp_message(phone, message, pdf_url=first_pdf_url)
+        ok, code, resp = send_whatsapp_message(phone, message, pdf_url=first_pdf_url, pdf_urls=all_pdf_urls)
 
     if ok:
         visit.status = 'results_delivered_by_link'

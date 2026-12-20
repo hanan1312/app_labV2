@@ -495,7 +495,9 @@ async function sendCompletionMessage(messaging, reportUrl) {
         patient_name: messaging.patient_name || '',
     };
     if (messaging.method !== 'sms') {
-        payload.pdfUrl = `${liveServer}${cleanUrl}`;
+        const fullPdfUrl = `${liveServer}${cleanUrl}`;
+        payload.pdfUrl = fullPdfUrl;
+        payload.pdfUrls = [fullPdfUrl];
     }
 
     try {

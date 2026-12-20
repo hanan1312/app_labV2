@@ -2895,9 +2895,13 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
         visit_id: visitId || null,
         patient_name: patientName || '',
     };
-    if (method === 'whatsapp' && urls[0]) {
-        const first = urls[0].trim();
-        messagingPayload.pdfUrl = `${liveServer}${encodeURI(first.startsWith('/') ? first : '/' + first)}`;
+    if (method === 'whatsapp' && urls.length > 0) {
+        const fullUrls = urls.map((u) => {
+            const trimmed = u.trim();
+            return `${liveServer}${encodeURI(trimmed.startsWith('/') ? trimmed : '/' + trimmed)}`;
+        });
+        messagingPayload.pdfUrl = fullUrls[0];
+        messagingPayload.pdfUrls = fullUrls;
     }
 
     try {

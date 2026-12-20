@@ -7,7 +7,9 @@ Reads connection settings from `LabConfig` first, falling back to environment va
 requires no extra runtime packages.
 """
 
+import base64
 import json
+import mimetypes
 import os
 import re
 import time
@@ -15,7 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from flask import has_app_context
+from flask import current_app, has_app_context
 
 
 DEFAULT_WA_SERVICE_URL = 'http://localhost:5050'
@@ -301,25 +303,125 @@ def test_whatsapp_connection(
     return ok, code, data
 
 
-def send_whatsapp_message(phone, message, pdf_url=None, center_id=None):
+def _load_media_attachment(pdf_ref):
+    """Resolve a report path or URL into a v1 gateway media dict `{mimetype, data, filename}`.
+
+    Reads directly from `current_app.static_folder` when the reference points to `/static/...`
+    (fast, no loopback HTTP needed), falling back to an HTTP GET for external URLs.
+    Returns `None` if the file cannot be read or exceeds 15 MB.
+    """
+    raw = (pdf_ref or '').strip()
+    if not raw:
+        return None
+
+    parsed = urllib.parse.urlparse(raw)
+    url_path = urllib.parse.unquote(parsed.path or raw)
+    filename = os.path.basename(url_path) or 'report.pdf'
+    raw_bytes = None
+
+    # 1. Try reading directly from Flask's static folder (e.g. /static/reports/...)
+    if has_app_context() and getattr(current_app, 'static_folder', None):
+        static_root = os.path.abspath(current_app.static_folder)
+        rel = url_path.lstrip('/')
+        if rel.startswith('static/'):
+            rel = rel[len('static/'):]
+        candidate = os.path.abspath(os.path.join(static_root, rel))
+        if candidate.startswith(static_root + os.sep) and os.path.isfile(candidate):
+            try:
+                if os.path.getsize(candidate) <= 15 * 1024 * 1024:
+                    with open(candidate, 'rb') as f:
+                        raw_bytes = f.read()
+            except Exception:
+                raw_bytes = None
+
+    # 2. Fallback to HTTP download for remote URLs
+    if raw_bytes is None and parsed.scheme in ('http', 'https'):
+        try:
+            with urllib.request.urlopen(raw, timeout=15) as resp:
+                data = resp.read(15 * 1024 * 1024 + 1)
+                if len(data) <= 15 * 1024 * 1024:
+                    raw_bytes = data
+        except Exception:
+            raw_bytes = None
+
+    if not raw_bytes:
+        return None
+
+    guessed_mime, _ = mimetypes.guess_type(filename)
+    mimetype = guessed_mime or ('application/pdf' if filename.lower().endswith('.pdf') else 'application/octet-stream')
+    return {
+        'mimetype': mimetype,
+        'data': base64.b64encode(raw_bytes).decode('ascii'),
+        'filename': filename,
+    }
+
+
+def send_whatsapp_message(phone, message, pdf_url=None, center_id=None, pdf_urls=None):
     cfg = get_whatsapp_config()
     if cfg.get('api_mode') == 'v1_gateway':
         to_digits = normalize_whatsapp_recipient(phone)
         if not to_digits:
             return False, 400, {'error': 'Invalid recipient phone number.'}
-        payload = {
+
+        # Collect unique report URLs/paths (supports single pdf_url or multiple pdf_urls)
+        refs = []
+        for item in (pdf_urls or []):
+            s = str(item or '').strip()
+            if s and s not in refs:
+                refs.append(s)
+        if pdf_url:
+            s = str(pdf_url).strip()
+            if s and s not in refs:
+                refs.insert(0, s)
+
+        attachments = []
+        for ref in refs:
+            att = _load_media_attachment(ref)
+            if att:
+                attachments.append(att)
+
+        # Primary message: text + first PDF/media attachment (if available)
+        first_payload = {
             'to': to_digits,
             'text': str(message),
             'sync': True,
         }
-        return request_whatsapp_service(
+        if attachments:
+            first_payload['media'] = attachments[0]
+
+        ok, code, resp = request_whatsapp_service(
             'POST',
             '/api/v1/messages/send',
-            payload=payload,
-            timeout=30,
+            payload=first_payload,
+            timeout=45,
             strip_ui_suffix=True,
             send_bearer=False,
         )
+        if not ok:
+            return False, code, resp
+
+        # Send any additional PDF attachments for multi-report visits
+        for idx, extra_att in enumerate(attachments[1:], start=2):
+            extra_payload = {
+                'to': to_digits,
+                'text': f'📄 التقرير {idx}: {extra_att["filename"]}',
+                'media': extra_att,
+                'sync': True,
+            }
+            ex_ok, ex_code, ex_resp = request_whatsapp_service(
+                'POST',
+                '/api/v1/messages/send',
+                payload=extra_payload,
+                timeout=45,
+                strip_ui_suffix=True,
+                send_bearer=False,
+            )
+            if not ex_ok:
+                return False, ex_code, ex_resp
+
+        if isinstance(resp, dict):
+            resp['attachments_sent'] = len(attachments)
+        return True, code, resp
 
     payload = {
         'centerId': (center_id or cfg['center_id']).strip() or DEFAULT_WA_CENTER_ID,
