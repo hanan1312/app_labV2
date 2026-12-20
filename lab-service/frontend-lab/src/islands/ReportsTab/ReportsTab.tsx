@@ -41,6 +41,7 @@ const STATUS_PILLS: Record<string, { cls: string; key: string; fallback: string 
   collected: { cls: 'warn', key: 'alerts.status_processing', fallback: 'Processing' },
   partially_delivered: { cls: 'info', key: 'alerts.status_partially_delivered', fallback: 'Partially Delivered' },
   awaiting_approval: { cls: 'warn', key: 'alerts.status_awaiting_approval', fallback: 'Waiting for Approval' },
+  finished_send_failed: { cls: 'danger', key: 'alerts.status_finished_send_failed', fallback: 'Finished (Failed to Send)' },
   results_delivered_by_link: { cls: 'ok', key: 'alerts.status_results_delivered', fallback: 'Results Delivered' },
 };
 

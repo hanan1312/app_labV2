@@ -200,16 +200,22 @@ def request_whatsapp_service(
         if not isinstance(parsed, dict):
             parsed = {'error': str(parsed)}
         parsed.setdefault('error', f'WhatsApp service returned HTTP {e.code}')
+        parsed.setdefault('target_url', url)
+        parsed.setdefault('api_mode', cfg.get('api_mode', 'builtin'))
         return False, e.code, parsed
     except urllib.error.URLError as e:
         reason = getattr(e, 'reason', e)
         return False, 503, {
             'status': 'unreachable',
+            'target_url': url,
+            'api_mode': cfg.get('api_mode', 'builtin'),
             'error': f'Cannot reach WhatsApp service at {normalized_or_err}: {reason}',
         }
     except Exception as e:
         return False, 502, {
             'status': 'error',
+            'target_url': url,
+            'api_mode': cfg.get('api_mode', 'builtin'),
             'error': f'WhatsApp service request failed: {e}',
         }
 

@@ -140,6 +140,7 @@ declare global {
     // calls this instead of reimplementing the per-result message-sending loop; returns
     // whether the caller should close its own modal.
     approveVisitsAndNotify: (body: { approve_all?: boolean; visit_ids?: number[] }) => Promise<boolean>;
+    retryVisitNotification: (visitDbId: number) => Promise<boolean>;
     // JsBarcode, loaded globally via index_lab.html's CDN script — used directly by
     // WarehouseTab/batchLabel.ts to render a batch's barcode into a canvas (same options the
     // vanilla generateBarcodeImage() used), since batch receipts/labels are the only place in

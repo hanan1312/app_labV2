@@ -449,7 +449,7 @@ async function saveResults() {
                 window.opener.showAlert(
                     messagingResult.ok
                         ? `Message sent successfully via ${messagingResult.method.toUpperCase()}!`
-                        : `Failed to send ${messagingResult.method.toUpperCase()} message. Ensure Node server is running.`,
+                        : `Finished (Failed to Send) via ${messagingResult.method.toUpperCase()}: ${messagingResult.error || 'Messaging error'}`,
                     messagingResult.ok ? 'success' : 'error'
                 );
             }
@@ -487,7 +487,12 @@ async function sendCompletionMessage(messaging, reportUrl) {
         .replace(/\{lab_name\}/g, messaging.lab_name || '')
         .replace(/\{lab_phone\}/g, messaging.lab_phone || '');
 
-    const payload = { phone: messaging.phone, message };
+    const payload = {
+        phone: messaging.phone || '',
+        message,
+        visit_id: messaging.visit_db_id || null,
+        patient_name: messaging.patient_name || '',
+    };
     if (messaging.method !== 'sms') {
         payload.pdfUrl = `${liveServer}${cleanUrl}`;
     }
@@ -501,10 +506,15 @@ async function sendCompletionMessage(messaging, reportUrl) {
             },
             body: JSON.stringify(payload),
         });
-        return { ok: response.ok, method: messaging.method };
+        const body = await response.json().catch(() => ({}));
+        return {
+            ok: response.ok,
+            method: messaging.method,
+            error: response.ok ? null : (body.error || body.detail || `Server returned ${response.status}`),
+        };
     } catch (error) {
         console.error('Messaging error:', error);
-        return { ok: false, method: messaging.method };
+        return { ok: false, method: messaging.method, error: error.message };
     }
 }
 
@@ -524,7 +534,7 @@ function showSuccess(body, messagingResult) {
         if (messagingResult) {
             statusLine = messagingResult.ok
                 ? `✅ All results delivered — message sent via ${messagingResult.method.toUpperCase()}.`
-                : `✅ All results delivered — sending the ${messagingResult.method.toUpperCase()} message failed (is the Node bot running?).`;
+                : `⚠️ Finished (Failed to Send) — ${messagingResult.method.toUpperCase()} error: ${messagingResult.error || 'unable to send'}. Master has been notified.`;
         } else if (body.messaging && body.messaging.approval_pending) {
             statusLine = '✅ All results delivered — pending approval before the message is sent (Test Results > Check).';
         } else {

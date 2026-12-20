@@ -70,8 +70,9 @@
       "pending":                    { "label": "Pending",              "color": "danger", "i18nKey": "alerts.status_pending_badge" },
       "collected":                  { "label": "Waiting for Results",  "color": "ok",     "i18nKey": "alerts.status_waiting_results" },
       "partially_delivered":        { "label": "Partially Delivered",  "color": "info",   "i18nKey": "alerts.status_partially_delivered" },
-      "awaiting_approval":          { "label": "Waiting for Approval", "color": "warn",   "i18nKey": "alerts.status_awaiting_approval" },
-      "results_delivered_by_link":  { "label": "Delivered",            "color": "info",   "i18nKey": "alerts.status_delivered" }
+      "awaiting_approval":          { "label": "Waiting for Approval",      "color": "warn",   "i18nKey": "alerts.status_awaiting_approval" },
+      "finished_send_failed":       { "label": "Finished (Failed to Send)", "color": "danger", "i18nKey": "alerts.status_finished_send_failed" },
+      "results_delivered_by_link":  { "label": "Delivered",                 "color": "info",   "i18nKey": "alerts.status_delivered" }
     },
     "warehouseBill": {
       "demanded":  { "label": "🔴 Requested", "color": "danger", "i18nKey": "alerts.status_bill_requested" },

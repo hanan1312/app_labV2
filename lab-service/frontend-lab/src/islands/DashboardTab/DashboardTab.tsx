@@ -45,7 +45,7 @@ interface TestSummaryRow {
 type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'tests';
 
 const EMPTY_PAGED: PagedVisits = { items: [], page: 1, per_page: 100, total_pages: 1, total: 0 };
-const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'results_delivered_by_link']);
+const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'finished_send_failed', 'results_delivered_by_link']);
 
 // Port of isDateInRange() (script_lab.js:171-186), used by the 'total' drill-down's date
 // filter — kept as its own helper (rather than reusing it for 'tests' too) because the
@@ -747,6 +747,7 @@ export default function DashboardTab() {
                     <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
                     <option value="collected">{t('status.collected_short', 'Collected')}</option>
                     <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
+                    <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
                   </select>
                 </div>
 

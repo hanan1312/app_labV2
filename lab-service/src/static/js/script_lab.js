@@ -1200,10 +1200,13 @@ function canUserSeeNotification(n) {
         }
     }
 
+    if ((n.masterOnly || n.permission === 'master_only') && !isMaster) return false;
     if (n.adminOnly && !isAdmin) return false;
 
     if (n.permission) {
-        if (n.permission === 'approve_results') {
+        if (n.permission === 'master_only') {
+            if (!isMaster) return false;
+        } else if (n.permission === 'approve_results') {
             if (!isAdmin && !perms.has('approve_results')) return false;
         } else if (!isMaster && !perms.has(n.permission)) {
             return false;
@@ -1237,6 +1240,7 @@ function addNotification(text, type = 'info', options = {}) {
         permission: opts.permission || null,
         action: opts.action || '',
         adminOnly: Boolean(opts.adminOnly),
+        masterOnly: Boolean(opts.masterOnly || opts.permission === 'master_only'),
         date: opts.date || new Date().toISOString(),
         read: false,
     };
@@ -1363,6 +1367,8 @@ function handleNotificationClick(notifId) {
         setTimeout(() => {
             if (n.action === 'open-approvals') {
                 window.dispatchEvent(new CustomEvent('lab:open-pending-approvals'));
+            } else if (n.action === 'open-failed-sends') {
+                window.dispatchEvent(new CustomEvent('lab:open-failed-sends'));
             } else if (n.action === 'filter-unpaid-transactions') {
                 window.dispatchEvent(new CustomEvent('lab:filter-unpaid-transactions'));
             } else if (n.action === 'filter-expired-warehouse') {
@@ -1404,6 +1410,7 @@ async function pollUserNotifications() {
                 permission: n.permission || null,
                 action: n.action || '',
                 adminOnly: Boolean(n.admin_only),
+                masterOnly: Boolean(n.master_only || n.permission === 'master_only'),
                 date: n.created_at || new Date().toISOString(),
             });
             if (n.admin_notif_id) {
@@ -2206,12 +2213,14 @@ async function approveVisitsAndNotify(body) {
     }
 
     let sent = 0, skipped = 0, failed = 0;
+    const failureDetails = [];
     for (const result of data.results) {
-        if (!result.phone) {
+        if (result.msg_enabled === false) {
             skipped++;
             continue;
         }
         const outcome = await sendResultsReadyMessage({
+            visitId: result.visit_id,
             phone: result.phone,
             patientName: result.patient_name,
             patientId: result.patient_id,
@@ -2222,18 +2231,24 @@ async function approveVisitsAndNotify(body) {
             labName: result.lab_name,
             labPhone: result.lab_phone,
         });
-        if (outcome.ok) sent++; else failed++;
+        if (outcome.ok) {
+            sent++;
+        } else {
+            failed++;
+            if (outcome.error) failureDetails.push(outcome.error);
+        }
     }
 
-    showAlert(
-        t('approve_summary', '{approved} approved — {sent} sent, {skipped} skipped (no phone), {failed} failed.',
-          { approved: data.approved_count, sent, skipped, failed }),
-        failed > 0 ? 'warn' : 'success'
-    );
+    const summaryText = failed > 0
+        ? `${data.approved_count} approved — ${sent} sent, ${failed} finished (failed to send): ${failureDetails[0] || 'check WhatsApp configuration'}`
+        : t('approve_summary', '{approved} approved — {sent} sent, {skipped} skipped (no phone), {failed} failed.',
+            { approved: data.approved_count, sent, skipped, failed });
+    showAlert(summaryText, failed > 0 ? 'error' : 'success');
 
-    // loadInitialData()'s own refreshVisibleTables() call covers Test Results (React) via its
-    // lab:refresh-test-results event listener, no separate redraw call needed here.
     await loadInitialData();
+    if (failed > 0 && typeof pollUserNotifications === 'function') {
+        pollUserNotifications();
+    }
     return true;
 }
 
@@ -2352,6 +2367,9 @@ function openPatientHistoryModal(clientId) {
             } else if (v.status === 'awaiting_approval') {
                 pillClass = 'warn';
                 badgeText = t('status_awaiting_approval', 'Waiting for Approval');
+            } else if (v.status === 'finished_send_failed') {
+                pillClass = 'danger';
+                badgeText = t('status_finished_send_failed', 'Finished (Failed to Send)');
             } else if (v.status === 'results_delivered_by_link') {
                 pillClass = 'ok';
                 badgeText = t('status_delivered', 'Delivered');
@@ -2360,7 +2378,7 @@ function openPatientHistoryModal(clientId) {
             // --- THE NEW MULTI-FILE PRINT LOGIC ---
             let actionBtn = `<span style="color: var(--muted); font-size: 11px;">${t('status_awaiting_results', 'Awaiting Results')}</span>`;
 
-            if ((v.status === 'results_delivered_by_link' || v.status === 'partially_delivered' || v.status === 'awaiting_approval') && v.report_url) {
+            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed' || v.status === 'partially_delivered' || v.status === 'awaiting_approval') && v.report_url) {
                 // Split the comma-separated URLs
                 const urls = v.report_url.split(',').filter(url => url.trim() !== '');
 
@@ -2772,6 +2790,7 @@ async function handleFileUpload(event) {
             }
 
             const result = await sendResultsReadyMessage({
+                visitId: data.visit_db_id || visitId,
                 phone: data.phone,
                 patientName: window.currentUploadPatientName,
                 patientId: data.patient_id,
@@ -2785,7 +2804,9 @@ async function handleFileUpload(event) {
             if (result.ok) {
                 showAlert(t('message_sent_via', 'Message sent successfully via {method}!', {method: method.toUpperCase()}), 'success');
             } else {
-                showAlert(t('message_send_failed', 'Failed to send {method} message. Ensure Node server is running.', {method: method.toUpperCase()}), 'error');
+                showAlert(`Finished (Failed to Send) via ${method.toUpperCase()}: ${result.error || 'Messaging error'}`, 'error');
+                await loadInitialData();
+                if (typeof pollUserNotifications === 'function') pollUserNotifications();
             }
         }
 
@@ -2814,12 +2835,8 @@ function renderClientNotificationMessage({ template, patientName, pdfLinksText, 
         .replace(/\{lab_phone\}/g, labPhone || (labConfig?.lab_phone) || '');
 }
 
-async function sendResultsReadyMessage({ phone, patientName, patientId, reportUrls, method, publicBaseUrl, messageTemplate, labName, labPhone }) {
+async function sendResultsReadyMessage({ visitId, phone, patientName, patientId, reportUrls, method, publicBaseUrl, messageTemplate, labName, labPhone }) {
     method = method || 'whatsapp';
-    if (!phone) {
-        return { ok: false, error: 'no_phone', method };
-    }
-
     const liveServer = (publicBaseUrl || '').trim().replace(/\/+$/, '') || window.location.origin;
     const endpoint = (method === 'sms') ? '/api/whatsapp/sms' : '/api/whatsapp/send';
 
@@ -2843,8 +2860,10 @@ async function sendResultsReadyMessage({ phone, patientName, patientId, reportUr
         labPhone,
     });
     const messagingPayload = {
-        phone,
+        phone: phone || '',
         message,
+        visit_id: visitId || null,
+        patient_name: patientName || '',
     };
     if (method === 'whatsapp' && urls[0]) {
         const first = urls[0].trim();
@@ -2857,8 +2876,11 @@ async function sendResultsReadyMessage({ phone, patientName, patientId, reportUr
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(messagingPayload)
         });
+        const respBody = await waResponse.json().catch(() => ({}));
         if (!waResponse.ok) {
-            throw new Error(`Server returned ${waResponse.status}`);
+            const errMsg = respBody.error || respBody.detail || `Server returned ${waResponse.status}`;
+            console.error("Messaging Error:", waResponse.status, respBody);
+            return { ok: false, error: errMsg, detail: respBody.detail || errMsg, status: waResponse.status, method };
         }
         return { ok: true, method };
     } catch (err) {
@@ -2866,6 +2888,27 @@ async function sendResultsReadyMessage({ phone, patientName, patientId, reportUr
         return { ok: false, error: err.message, method };
     }
 }
+
+async function retryVisitNotification(visitDbId) {
+    try {
+        const res = await apiFetch(`/api/whatsapp/retry-visit/${encodeURIComponent(visitDbId)}`, { method: 'POST' });
+        const body = await res.json().catch(() => ({}));
+        if (res.ok && body.success) {
+            showAlert(t('message_retry_sent', 'Notification sent! Visit status updated to Delivered.'), 'success');
+            await loadInitialData();
+            if (typeof pollUserNotifications === 'function') pollUserNotifications();
+            return true;
+        }
+        showAlert(`Failed to send notification: ${body.error || 'HTTP ' + res.status}`, 'error');
+        await loadInitialData();
+        if (typeof pollUserNotifications === 'function') pollUserNotifications();
+        return false;
+    } catch (err) {
+        showAlert(`Failed to send notification: ${err.message}`, 'error');
+        return false;
+    }
+}
+window.retryVisitNotification = retryVisitNotification;
 
 // Variable to store the polling timer
 let waPollInterval;

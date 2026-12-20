@@ -95,13 +95,20 @@ export default function TestResultsTab() {
       setPage(1);
       if (canApprove) openApprovalModal();
     };
+    const onOpenFailedSends = () => {
+      setFilters((f) => ({ ...f, status: 'finished_send_failed' }));
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('test-results', onTabClick);
     window.addEventListener('lab:refresh-test-results', onExternalRefresh);
     window.addEventListener('lab:open-pending-approvals', onOpenApprovals);
+    window.addEventListener('lab:open-failed-sends', onOpenFailedSends);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-test-results', onExternalRefresh);
       window.removeEventListener('lab:open-pending-approvals', onOpenApprovals);
+      window.removeEventListener('lab:open-failed-sends', onOpenFailedSends);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canApprove]);
@@ -209,6 +216,7 @@ export default function TestResultsTab() {
           </label>
           <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
             <option value="results_delivered_by_link">{t('status.delivered', 'Delivered')}</option>
+            <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
             <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
           </select>
         </div>
@@ -261,11 +269,23 @@ export default function TestResultsTab() {
                     <td>
                       {v.status === 'awaiting_approval' ? (
                         <span className="pill warn">{t('alerts.status_awaiting_approval', 'Waiting for Approval')}</span>
+                      ) : v.status === 'finished_send_failed' ? (
+                        <span className="pill danger">{t('alerts.status_finished_send_failed', 'Finished (Failed to Send)')}</span>
                       ) : (
                         <span className="pill ok">{t('alerts.status_delivered', 'Delivered')}</span>
                       )}
                     </td>
-                    <td className="no-row-click" style={{ textAlign: 'right' }}>
+                    <td className="no-row-click" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      {v.status === 'finished_send_failed' && (
+                        <button
+                          className="btn ghost"
+                          style={{ borderColor: 'var(--warn)', color: 'var(--warn)', marginRight: 6 }}
+                          onClick={() => window.retryVisitNotification(v.id)}
+                          title="Retry sending WhatsApp/SMS notification"
+                        >
+                          🔄 Retry Send
+                        </button>
+                      )}
                       <button className="btn ghost" style={{ borderColor: 'var(--ok)', color: 'var(--ok)' }} onClick={() => window.printPDFReport(v.visit_id)}>
                         🖨️ Print PDF
                       </button>

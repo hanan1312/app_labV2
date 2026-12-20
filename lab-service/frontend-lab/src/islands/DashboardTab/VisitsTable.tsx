@@ -31,13 +31,14 @@ function statusBadge(row: VisitRow, skin: SkinConfig | null, t: TFunc): { pillCl
     const text = done ? t('alerts.status_delivered_suffix', '{tests} Delivered', { tests: (row.completed_tests || []).join(', ') }) : s.label;
     return { pillClass: s.colorClass, text, countBadge: `${done}/${total}` };
   }
-  const known = ['registered', 'pending', 'collected', 'awaiting_approval', 'results_delivered_by_link'];
+  const known = ['registered', 'pending', 'collected', 'awaiting_approval', 'finished_send_failed', 'results_delivered_by_link'];
   const value = known.includes(row.status) ? row.status : 'pending';
   const fallbacks: Record<string, { label: string; colorClass: string }> = {
     registered: { label: 'Registered', colorClass: 'info' },
     pending: { label: 'Pending', colorClass: 'danger' },
     collected: { label: 'Waiting for Results', colorClass: 'ok' },
     awaiting_approval: { label: 'Waiting for Approval', colorClass: 'warn' },
+    finished_send_failed: { label: 'Finished (Failed to Send)', colorClass: 'danger' },
     results_delivered_by_link: { label: 'Delivered', colorClass: 'info' },
   };
   const s = statusInfo(skin, 'visit', value, t, fallbacks[value]);
@@ -83,11 +84,15 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
           </div>
         </div>
       );
+    case 'finished_send_failed':
     case 'results_delivered_by_link':
       return (
         <div className="action-dropdown" style={{ position: 'relative', display: 'inline-block' }}>
           <button className="btn ghost">{t('alerts.action_menu_label', 'Action ▾')}</button>
           <div className="action-dropdown-content" style={dropdownContentStyle}>
+            {row.status === 'finished_send_failed' && row.id != null && (
+              <button onClick={() => window.retryVisitNotification(row.id as number)}>🔄 Retry Send</button>
+            )}
             <button onClick={() => window.printPDFReport(row.visit_id)}>{t('alerts.btn_print_report', '🖨️ Print Report')}</button>
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>
               {t('alerts.btn_upload_additional_pdf', '📤 Upload Additional PDF')}

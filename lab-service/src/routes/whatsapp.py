@@ -9,8 +9,11 @@ WhatsApp service configured in the GUI) passes through these endpoints so:
 
 from functools import wraps
 from flask import Blueprint, jsonify, request, session
+from urllib.parse import quote
 
-from src.models.user import db
+from src.models.user import db, PatientVisit, AdminNotification
+from src.models.client import Client
+from src.models.junctions import VisitReport
 from src.models.lab_config import LabConfig
 from src.utils.audit import log_activity
 from src.utils.access_control import (
@@ -319,6 +322,76 @@ def restart_proxy():
     return jsonify({'error': resp.get('error', 'Failed to restart WhatsApp session')}), (code if 400 <= code < 600 else 502)
 
 
+def _find_visit(visit_id):
+    if visit_id is None or str(visit_id).strip() == '':
+        return None
+    raw = str(visit_id).strip()
+    visit = None
+    if raw.isdigit():
+        visit = db.session.get(PatientVisit, int(raw))
+    if visit is None:
+        visit = PatientVisit.query.filter_by(visit_id=raw).first()
+    return visit
+
+
+def _record_messaging_failure(visit_id, patient_name, phone, method, http_code, error_msg, target_url='', api_mode=''):
+    """Mark the finished visit as `finished_send_failed` (when messaging is enabled),
+    write an ActivityLog failure record, and send a Master-only notification with the error log."""
+    config = LabConfig.get_config()
+    visit = _find_visit(visit_id)
+    updated_status = None
+
+    if visit is not None and bool(config.msg_enabled):
+        visit.status = 'finished_send_failed'
+        updated_status = 'finished_send_failed'
+        patient = db.session.get(Client, visit.patient_id)
+        if patient:
+            patient.sample_status = 'finished_send_failed'
+
+    visit_label = visit.visit_id if visit else (str(visit_id) if visit_id else 'N/A')
+    patient_label = (patient_name or (visit.patient_name if visit else '') or 'Unknown Patient').strip()
+    endpoint_info = target_url or get_whatsapp_config(config).get('service_url', '')
+    mode_info = api_mode or get_whatsapp_config(config).get('api_mode', 'builtin')
+    err_clean = str(error_msg or 'Unknown messaging error').strip()
+
+    log_desc = (
+        f'Messaging delivery failed ({(method or "whatsapp").upper()}, mode={mode_info}, HTTP {http_code}) '
+        f'for {patient_label} (visit={visit_label}, phone={phone or "none"}) '
+        f'at {endpoint_info}: {err_clean}'
+    )
+    log_activity(
+        event_type='messaging_error',
+        resource='messaging',
+        resource_id=str(visit.id) if visit else None,
+        status='failed',
+        description=log_desc,
+    )
+
+    db.session.add(AdminNotification(
+        message=(
+            f'🚨 Failed to send {(method or "whatsapp").upper()} report to {patient_label} '
+            f'(Visit {visit_label}, Phone: {phone or "N/A"}) — '
+            f'HTTP {http_code} [{mode_info} @ {endpoint_info}]: {err_clean}'
+        ),
+        type='danger',
+        target_tab='test-results',
+        permission='master_only',
+        action='open-failed-sends',
+    ))
+    db.session.commit()
+    return updated_status, log_desc
+
+
+def _mark_visit_delivered_on_success(visit_id):
+    visit = _find_visit(visit_id)
+    if visit is not None and visit.status == 'finished_send_failed':
+        visit.status = 'results_delivered_by_link'
+        patient = db.session.get(Client, visit.patient_id)
+        if patient:
+            patient.sample_status = 'delivered'
+        db.session.commit()
+
+
 @whatsapp_bp.route('/send', methods=['POST'])
 def send_proxy():
     data = request.get_json(silent=True) or {}
@@ -326,14 +399,40 @@ def send_proxy():
     message = (data.get('message') or '').strip()
     pdf_url = (data.get('pdfUrl') or '').strip() or None
     center_id = (data.get('centerId') or '').strip() or None
+    visit_id = data.get('visit_id') or data.get('visitId')
+    patient_name = (data.get('patient_name') or data.get('patientName') or '').strip()
 
     if not phone or not message:
-        return jsonify({'error': 'Missing phone or message'}), 400
+        err = 'Patient has no phone number on file.' if not phone else 'Missing message body.'
+        visit_status, detail = _record_messaging_failure(
+            visit_id, patient_name, phone, 'whatsapp', 400, err
+        ) if visit_id else (None, err)
+        return jsonify({'error': err, 'detail': detail, 'visit_status': visit_status}), 400
 
     ok, code, resp = send_whatsapp_message(phone, message, pdf_url=pdf_url, center_id=center_id)
     if ok:
+        _mark_visit_delivered_on_success(visit_id)
         return jsonify(resp), 200
-    return jsonify({'error': resp.get('error', 'WhatsApp send failed')}), (code if 400 <= code < 600 else 502)
+
+    err = resp.get('error') or resp.get('message') or f'WhatsApp send failed (HTTP {code})'
+    visit_status, detail = _record_messaging_failure(
+        visit_id,
+        patient_name,
+        phone,
+        'whatsapp',
+        code,
+        err,
+        target_url=resp.get('target_url', ''),
+        api_mode=resp.get('api_mode', ''),
+    )
+    return jsonify({
+        'error': err,
+        'detail': detail,
+        'http_status': code,
+        'target_url': resp.get('target_url', ''),
+        'api_mode': resp.get('api_mode', ''),
+        'visit_status': visit_status,
+    }), (code if 400 <= code < 600 else 502)
 
 
 @whatsapp_bp.route('/sms', methods=['POST'])
@@ -342,11 +441,115 @@ def sms_proxy():
     phone = (data.get('phone') or '').strip()
     message = (data.get('message') or '').strip()
     center_id = (data.get('centerId') or '').strip() or None
+    visit_id = data.get('visit_id') or data.get('visitId')
+    patient_name = (data.get('patient_name') or data.get('patientName') or '').strip()
 
     if not phone or not message:
-        return jsonify({'error': 'Missing phone or message'}), 400
+        err = 'Patient has no phone number on file.' if not phone else 'Missing message body.'
+        visit_status, detail = _record_messaging_failure(
+            visit_id, patient_name, phone, 'sms', 400, err
+        ) if visit_id else (None, err)
+        return jsonify({'error': err, 'detail': detail, 'visit_status': visit_status}), 400
 
     ok, code, resp = send_sms_message(phone, message, center_id=center_id)
     if ok:
+        _mark_visit_delivered_on_success(visit_id)
         return jsonify(resp), 200
-    return jsonify({'error': resp.get('error', 'SMS send failed')}), (code if 400 <= code < 600 else 502)
+
+    err = resp.get('error') or resp.get('message') or f'SMS send failed (HTTP {code})'
+    visit_status, detail = _record_messaging_failure(
+        visit_id,
+        patient_name,
+        phone,
+        'sms',
+        code,
+        err,
+        target_url=resp.get('target_url', ''),
+        api_mode=resp.get('api_mode', ''),
+    )
+    return jsonify({
+        'error': err,
+        'detail': detail,
+        'http_status': code,
+        'visit_status': visit_status,
+    }), (code if 400 <= code < 600 else 502)
+
+
+@whatsapp_bp.route('/retry-visit/<int:visit_id>', methods=['POST'])
+def retry_visit_notification(visit_id):
+    """Retry sending the results-ready WhatsApp/SMS notification for a finished visit."""
+    if not session.get('user_id'):
+        return jsonify({'error': 'Authentication required'}), 401
+
+    visit = db.session.get(PatientVisit, visit_id)
+    if not visit:
+        return jsonify({'error': 'Visit not found'}), 404
+
+    config = LabConfig.get_config()
+    patient = db.session.get(Client, visit.patient_id)
+    patient_name = f'{patient.first_name} {patient.last_name}' if patient else (visit.patient_name or 'عميلنا العزيز')
+    phone = (patient.phone or '').strip() if patient else ''
+    method = (config.msg_method or 'whatsapp').strip().lower()
+
+    if not phone:
+        visit_status, detail = _record_messaging_failure(
+            visit.id, patient_name, phone, method, 400, 'Patient has no phone number on file.'
+        )
+        return jsonify({'error': 'Patient has no phone number on file.', 'detail': detail, 'visit_status': visit_status}), 400
+
+    report_rows = VisitReport.query.filter_by(visit_id=visit.id).order_by(VisitReport.id).all()
+    report_urls = [r.file_path for r in report_rows if r.file_path]
+    base_url = (config.wa_public_base_url or '').strip().rstrip('/') or request.host_url.rstrip('/')
+
+    link_lines = []
+    for idx, url in enumerate(report_urls):
+        clean_path = quote(url.strip(), safe='/:?=&%@#')
+        if not clean_path.startswith('/'):
+            clean_path = '/' + clean_path
+        link_lines.append(f'📄 التقرير {idx + 1}: {base_url}{clean_path}')
+    pdf_links_text = '\n'.join(link_lines)
+    history_link = f'{base_url}/patient-history/{visit.patient_id}'
+
+    tpl = (config.wa_message_template or '').strip() or DEFAULT_WA_MESSAGE_TEMPLATE
+    message = (
+        tpl.replace('{patient_name}', patient_name)
+        .replace('{report_links}', pdf_links_text)
+        .replace('{history_link}', history_link)
+        .replace('{lab_name}', config.lab_name or '')
+        .replace('{lab_phone}', config.lab_phone or '')
+    )
+
+    first_pdf_url = None
+    if report_urls:
+        fp = quote(report_urls[0].strip(), safe='/:?=&%@#')
+        first_pdf_url = f'{base_url}{fp if fp.startswith("/") else "/" + fp}'
+
+    if method == 'sms':
+        ok, code, resp = send_sms_message(phone, message)
+    else:
+        ok, code, resp = send_whatsapp_message(phone, message, pdf_url=first_pdf_url)
+
+    if ok:
+        visit.status = 'results_delivered_by_link'
+        if patient:
+            patient.sample_status = 'delivered'
+        db.session.commit()
+        return jsonify({'success': True, 'visit_status': 'results_delivered_by_link', 'message': 'Notification sent successfully!'}), 200
+
+    err = resp.get('error') or resp.get('message') or f'Notification send failed (HTTP {code})'
+    visit_status, detail = _record_messaging_failure(
+        visit.id,
+        patient_name,
+        phone,
+        method,
+        code,
+        err,
+        target_url=resp.get('target_url', ''),
+        api_mode=resp.get('api_mode', ''),
+    )
+    return jsonify({
+        'error': err,
+        'detail': detail,
+        'http_status': code,
+        'visit_status': visit_status,
+    }), (code if 400 <= code < 600 else 502)

@@ -516,6 +516,7 @@ def save_results(visit_id):
         messaging = {
             'enabled': bool(config.msg_enabled) and not config.require_results_approval,
             'approval_pending': bool(config.require_results_approval),
+            'visit_db_id': visit.id,
             'method': config.msg_method,
             'public_base_url': config.wa_public_base_url or '',
             'message_template': config.wa_message_template or '',

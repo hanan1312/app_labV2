@@ -1102,7 +1102,7 @@ def get_user_notifications():
         return jsonify({'error': 'Authentication required'}), 401
 
     role = (session.get('role') or '').lower()
-    is_master = str(user_id).startswith('master_') or role == 'lab_master'
+    is_master = is_session_master()
     is_admin = is_master or role == 'admin'
 
     perms = set()
@@ -1117,9 +1117,54 @@ def get_user_notifications():
     active_keys = []
     now_iso = now_cairo().isoformat()
 
-    # 1. Admin / Security alerts (account recovery & unread AdminNotification rows)
+    # 1. Master-only critical error alerts (e.g. messaging send failures with detailed logs)
+    if is_master:
+        unread_master = (
+            AdminNotification.query
+            .filter_by(is_read=False, permission='master_only')
+            .order_by(AdminNotification.id.desc())
+            .all()
+        )
+        for n in unread_master:
+            key = f'admin-notif-{n.id}'
+            items.append({
+                'key': key,
+                'admin_notif_id': n.id,
+                'message': n.message,
+                'type': n.type or 'danger',
+                'target_tab': n.target_tab or 'test-results',
+                'permission': 'master_only',
+                'action': n.action or 'open-failed-sends',
+                'admin_only': True,
+                'master_only': True,
+                'created_at': n.created_at.isoformat() if n.created_at else now_iso,
+            })
+
+        failed_send_count = PatientVisit.query.filter_by(status='finished_send_failed').count()
+        if failed_send_count > 0:
+            key = 'failed-send-visits'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'🚨 {failed_send_count} finished visit(s) failed to send notification. Click to view & retry.',
+                'type': 'danger',
+                'target_tab': 'test-results',
+                'permission': 'master_only',
+                'action': 'open-failed-sends',
+                'admin_only': True,
+                'master_only': True,
+                'created_at': now_iso,
+            })
+
+    # 1b. Admin / Security alerts (account recovery & non-master-only unread AdminNotification rows)
     if is_admin and has_perm('security'):
-        unread_admin = AdminNotification.query.filter_by(is_read=False).order_by(AdminNotification.id.desc()).all()
+        unread_admin = (
+            AdminNotification.query
+            .filter(AdminNotification.is_read == False, AdminNotification.permission != 'master_only')
+            .order_by(AdminNotification.id.desc())
+            .all()
+        )
         for n in unread_admin:
             key = f'admin-notif-{n.id}'
             items.append({
@@ -1941,6 +1986,7 @@ def approve_pending_results():
             'patient_id': v.patient_id,
             'patient_name': f'{patient.first_name} {patient.last_name}' if patient else v.patient_name,
             'phone': patient.phone if patient else None,
+            'msg_enabled': bool(config.msg_enabled),
             'method': config.msg_method,
             'public_base_url': config.wa_public_base_url or '',
             'message_template': config.wa_message_template or '',
@@ -3239,6 +3285,7 @@ def upload_report():
         return jsonify({
             "success": True,
             "message": "Status updated to delivered",
+            "visit_db_id": visit.id,
             "report_urls": all_current_urls, # Sends the complete combined list back
             "phone": patient_phone,
             "patient_id": patient_id,

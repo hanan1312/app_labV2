@@ -540,16 +540,22 @@ export default function WhatsAppTab() {
               )}
             </div>
 
-            <div>
-              <label style={fieldLabelStyle}>{t('settings.lab_phone_sender', 'Lab Phone Number (Sender)')}</label>
-              <input
-                type="tel"
-                style={textInputStyle}
-                placeholder="e.g. +201000000000"
-                value={config.msg_phone}
-                onChange={(e) => setField('msg_phone', e.target.value)}
-              />
-            </div>
+            {config.msg_method === 'sms' ? (
+              <div>
+                <label style={fieldLabelStyle}>{t('settings.lab_phone_sender', 'Lab Phone Number (SMS Sender)')}</label>
+                <input
+                  type="tel"
+                  style={textInputStyle}
+                  placeholder="e.g. +201000000000"
+                  value={config.msg_phone}
+                  onChange={(e) => setField('msg_phone', e.target.value)}
+                />
+              </div>
+            ) : (
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
+                ℹ️ {t('whatsapp.sender_paired_note', 'Messages are sent automatically from the WhatsApp account paired in your WhatsApp service — no separate sender phone number is needed.')}
+              </p>
+            )}
           </div>
 
           {/* Custom Client Notification Message */}

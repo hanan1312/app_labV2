@@ -815,7 +815,10 @@ def force_change_password():
 @admin_required
 def get_admin_notifications():
     db.session.bind = current_app.lab_engine
-    items = AdminNotification.query.filter_by(is_read=False).order_by(AdminNotification.id.desc()).all()
+    q = AdminNotification.query.filter_by(is_read=False)
+    if not is_session_master():
+        q = q.filter(AdminNotification.permission != 'master_only')
+    items = q.order_by(AdminNotification.id.desc()).all()
     return jsonify([{
         'id': n.id,
         'message': n.message,
@@ -830,7 +833,10 @@ def get_admin_notifications():
 @admin_required
 def mark_admin_notifications_read():
     db.session.bind = current_app.lab_engine
-    AdminNotification.query.filter_by(is_read=False).update({'is_read': True})
+    q = AdminNotification.query.filter_by(is_read=False)
+    if not is_session_master():
+        q = q.filter(AdminNotification.permission != 'master_only')
+    q.update({'is_read': True}, synchronize_session=False)
     db.session.commit()
     return jsonify({'success': True})
 

@@ -90,6 +90,7 @@
       "waiting_results": "Waiting for Results",
       "processing": "Processing",
       "delivered": "Delivered",
+      "finished_send_failed": "Finished (Failed to Send)",
       "collected": "Sample Collected",
       "collected_short": "Collected",
       "awaiting_approval": "Waiting for Approval"
@@ -748,6 +749,7 @@
       "status_bill_requested": "🔴 Requested",
       "status_awaiting_approval": "Waiting for Approval",
       "status_delivered": "Delivered",
+      "status_finished_send_failed": "Finished (Failed to Send)",
       "status_delivered_suffix": "{tests} Delivered",
       "status_disposed": "Disposed",
       "status_entered": "Entered",
@@ -1088,6 +1090,7 @@
       "waiting_results": "في انتظار النتائج",
       "processing": "قيد الفحص",
       "delivered": "تم التسليم",
+      "finished_send_failed": "مكتمل (فشل الإرسال)",
       "collected": "تم سحب العينة",
       "collected_short": "تم السحب",
       "awaiting_approval": "بانتظار الموافقة"
@@ -1746,6 +1749,7 @@
       "status_bill_requested": "🔴 مطلوبة",
       "status_awaiting_approval": "بانتظار الموافقة",
       "status_delivered": "تم التسليم",
+      "status_finished_send_failed": "مكتمل (فشل الإرسال)",
       "status_delivered_suffix": "تم تسليم {tests}",
       "status_disposed": "تم الإتلاف",
       "status_entered": "تم الإدخال",
