@@ -511,8 +511,8 @@ def retry_visit_notification(visit_id):
         clean_path = quote(url.strip(), safe='/:?=&%@#')
         if not clean_path.startswith('/'):
             clean_path = '/' + clean_path
-        link_lines.append(f'📄 التقرير {idx + 1}: {base_url}{clean_path}')
-    pdf_links_text = '\n'.join(link_lines)
+        link_lines.append(f'📄 التقرير {idx + 1}:\n{base_url}{clean_path}')
+    pdf_links_text = '\n\n'.join(link_lines)
     history_link = f'{base_url}/patient-history/{visit.patient_id}'
 
     tpl = (config.wa_message_template or '').strip() or DEFAULT_WA_MESSAGE_TEMPLATE

@@ -13,7 +13,8 @@ DEFAULT_WA_MESSAGE_TEMPLATE = (
     "مرحباً {patient_name}،\n\n"
     "نتائج التحاليل الخاصة بك جاهزة الآن:\n\n"
     "{report_links}\n\n"
-    "لعرض السجل الطبي الكامل: {history_link}"
+    "📋 لعرض السجل الطبي الكامل:\n"
+    "{history_link}"
 )
 
 

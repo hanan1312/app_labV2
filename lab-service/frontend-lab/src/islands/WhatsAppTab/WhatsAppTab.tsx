@@ -27,7 +27,7 @@ interface WhatsAppConfig {
 }
 
 const DEFAULT_TEMPLATE =
-  'مرحباً {patient_name}،\n\nنتائج التحاليل الخاصة بك جاهزة الآن:\n\n{report_links}\n\nلعرض السجل الطبي الكامل: {history_link}';
+  'مرحباً {patient_name}،\n\nنتائج التحاليل الخاصة بك جاهزة الآن:\n\n{report_links}\n\n📋 لعرض السجل الطبي الكامل:\n{history_link}';
 
 const EMPTY_CONFIG: WhatsAppConfig = {
   msg_enabled: false,
@@ -289,7 +289,7 @@ export default function WhatsAppTab() {
   const previewBase = (config.wa_public_base_url || window.location.origin).replace(/\/+$/, '');
   const previewMessage = displayedTemplate
     .replace(/\{patient_name\}/g, 'Ahmed Mohamed')
-    .replace(/\{report_links\}/g, `📄 التقرير 1: ${previewBase}/static/reports/sample_report.pdf`)
+    .replace(/\{report_links\}/g, `📄 التقرير 1:\n${previewBase}/static/reports/sample_report.pdf`)
     .replace(/\{history_link\}/g, `${previewBase}/patient-history/1042`)
     .replace(/\{lab_name\}/g, config.lab_name || 'Helix Lab')
     .replace(/\{lab_phone\}/g, config.lab_phone || '+201000000000');
@@ -478,7 +478,7 @@ export default function WhatsAppTab() {
                 <small style={{ color: 'var(--muted)', fontSize: 11 }}>
                   {t(
                     'whatsapp.public_base_url_hint',
-                    'Used to build patient PDF & history links when the WhatsApp service runs on another host.'
+                    'Use a domain name (e.g. https://lab.example.com or http://143.47.244.219.nip.io:9050) — WhatsApp does not auto-link raw IP addresses.'
                   )}
                 </small>
               </div>

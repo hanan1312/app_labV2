@@ -176,7 +176,7 @@ def request_whatsapp_service(
     body_bytes = None
     if payload is not None:
         headers['Content-Type'] = 'application/json'
-        body_bytes = json.dumps(payload).encode('utf-8')
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode('utf-8')
 
     req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
     started = time.monotonic()

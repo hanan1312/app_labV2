@@ -2854,7 +2854,8 @@ function renderClientNotificationMessage({ template, patientName, pdfLinksText, 
         "مرحباً {patient_name}،\n\n" +
         "نتائج التحاليل الخاصة بك جاهزة الآن:\n\n" +
         "{report_links}\n\n" +
-        "لعرض السجل الطبي الكامل: {history_link}";
+        "📋 لعرض السجل الطبي الكامل:\n" +
+        "{history_link}";
     const tpl = (template && String(template).trim()) ? String(template) : defaultTemplate;
     return tpl
         .replace(/\{patient_name\}/g, safeName)
@@ -2876,8 +2877,8 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
         if (!cleanUrl.startsWith('/')) {
             cleanUrl = '/' + cleanUrl;
         }
-        return `📄 التقرير ${index + 1}: ${liveServer}${cleanUrl}`;
-    }).join('\n');
+        return `📄 التقرير ${index + 1}:\n${liveServer}${cleanUrl}`;
+    }).join('\n\n');
 
     const historyLink = `${liveServer}/patient-history/${patientId}`;
     const message = renderClientNotificationMessage({

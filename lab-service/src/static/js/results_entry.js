@@ -470,13 +470,14 @@ async function sendCompletionMessage(messaging, reportUrl) {
     let cleanUrl = encodeURI(reportUrl.trim());
     if (!cleanUrl.startsWith('/')) cleanUrl = '/' + cleanUrl;
 
-    const reportLinkLine = `📄 التقرير: ${liveServer}${cleanUrl}`;
+    const reportLinkLine = `📄 التقرير:\n${liveServer}${cleanUrl}`;
     const historyLink = `${liveServer}/patient-history/${messaging.patient_id}`;
     const defaultTpl =
         "مرحباً {patient_name}،\n\n" +
         "نتائج التحاليل الخاصة بك جاهزة الآن:\n\n" +
         "{report_links}\n\n" +
-        "لعرض السجل الطبي الكامل: {history_link}";
+        "📋 لعرض السجل الطبي الكامل:\n" +
+        "{history_link}";
     const tpl = (messaging.message_template && String(messaging.message_template).trim())
         ? String(messaging.message_template)
         : defaultTpl;

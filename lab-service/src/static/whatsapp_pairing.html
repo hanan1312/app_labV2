@@ -295,7 +295,7 @@
             const baseUrl = (waConfig?.wa_public_base_url || window.location.origin).replace(/\/+$/, '');
             const rendered = raw
                 .replace(/\{patient_name\}/g, 'Ahmed Mohamed')
-                .replace(/\{report_links\}/g, `📄 التقرير 1: ${baseUrl}/static/reports/sample_report.pdf`)
+                .replace(/\{report_links\}/g, `📄 التقرير 1:\n${baseUrl}/static/reports/sample_report.pdf`)
                 .replace(/\{history_link\}/g, `${baseUrl}/patient-history/1042`)
                 .replace(/\{lab_name\}/g, waConfig?.lab_name || 'Helix Lab')
                 .replace(/\{lab_phone\}/g, waConfig?.lab_phone || '+201000000000');
