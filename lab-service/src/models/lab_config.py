@@ -32,6 +32,7 @@ class LabConfig(db.Model):
     master_ip_lock_mode = db.Column(db.String(20), default='first_ip')  # 'first_ip' | 'allowed_list'
     master_bound_ip = db.Column(db.String(100), default='')
     master_allowed_ips = db.Column(db.Text, default='')
+    master_ip_recovery_applied = db.Column(db.Boolean, default=True)
     # Custom Financial Dashboard graphs & built-in chart overrides (JSON)
     custom_financial_charts = db.Column(db.Text, default='')
     # When True, a completed visit's results-ready message is held for a permitted user to

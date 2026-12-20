@@ -479,6 +479,7 @@ with app.app_context():
             "ALTER TABLE lab_config ADD COLUMN master_ip_lock_mode VARCHAR(20) DEFAULT 'first_ip'",
             "ALTER TABLE lab_config ADD COLUMN master_bound_ip VARCHAR(100) DEFAULT ''",
             "ALTER TABLE lab_config ADD COLUMN master_allowed_ips TEXT DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN master_ip_recovery_applied BOOLEAN DEFAULT 0",
             "ALTER TABLE lab_config ADD COLUMN custom_financial_charts TEXT DEFAULT ''",
         ]:
             try:
@@ -486,6 +487,17 @@ with app.app_context():
                 db.session.commit()
             except Exception:
                 db.session.rollback()
+
+        # One-time Master IP Lock recovery (clears stale bound IP after dynamic router IP change)
+        try:
+            db.session.execute(text(
+                "UPDATE lab_config "
+                "SET master_ip_lock_enabled = 0, master_bound_ip = '', master_ip_recovery_applied = 1 "
+                "WHERE COALESCE(master_ip_recovery_applied, 0) = 0"
+            ))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
 
         # Google Drive Automatic Database Backup settings (Settings -> Database Backup)
         db.session.bind = engine

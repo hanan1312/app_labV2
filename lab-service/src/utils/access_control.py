@@ -3,6 +3,7 @@ and WhatsApp pairing/management permissions.
 """
 
 import ipaddress
+import os
 import re
 from flask import request, session
 
@@ -140,10 +141,21 @@ def get_role_url_slug(role=None, is_master=None):
 def check_master_ip_allowed(config, client_ip, auto_bind=False):
     """Check whether `client_ip` is allowed to access `/master` (and master login/API).
 
+    Supports emergency env overrides (`MASTER_IP_LOCK_BYPASS=1` and
+    `MASTER_EXTRA_ALLOWED_IPS=ip1,cidr2`) so a router IP change never causes permanent lockout.
+
     Returns `(allowed: bool, reason: str, did_bind: bool)`.
     """
+    if str(os.environ.get('MASTER_IP_LOCK_BYPASS', '')).strip().lower() in ('1', 'true', 'yes', 'on'):
+        return True, '', False
+
     if not config or not bool(getattr(config, 'master_ip_lock_enabled', False)):
         return True, '', False
+
+    extra_entries = parse_ip_entries(os.environ.get('MASTER_EXTRA_ALLOWED_IPS', '') or '')
+    for entry in extra_entries:
+        if _ip_matches_entry(client_ip, entry):
+            return True, '', False
 
     mode = (getattr(config, 'master_ip_lock_mode', 'first_ip') or 'first_ip').strip().lower()
     bound_ip = normalize_ip(getattr(config, 'master_bound_ip', '') or '')
