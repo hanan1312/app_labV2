@@ -477,7 +477,7 @@ def sms_proxy():
 
 @whatsapp_bp.route('/retry-visit/<int:visit_id>', methods=['POST'])
 def retry_visit_notification(visit_id):
-    """Retry sending the results-ready WhatsApp/SMS notification for a finished visit."""
+    """Send or resend the results-ready WhatsApp/SMS notification for a delivered or failed-to-send visit."""
     if not session.get('user_id'):
         return jsonify({'error': 'Authentication required'}), 401
 
@@ -485,11 +485,16 @@ def retry_visit_notification(visit_id):
     if not visit:
         return jsonify({'error': 'Visit not found'}), 404
 
+    if visit.status not in ('results_delivered_by_link', 'finished_send_failed', 'partially_delivered'):
+        return jsonify({'error': 'Only finished/delivered visits can be resent to the patient.'}), 400
+
+    data = request.get_json(silent=True) or {}
     config = LabConfig.get_config()
     patient = db.session.get(Client, visit.patient_id)
     patient_name = f'{patient.first_name} {patient.last_name}' if patient else (visit.patient_name or 'عميلنا العزيز')
     phone = (patient.phone or '').strip() if patient else ''
-    method = (config.msg_method or 'whatsapp').strip().lower()
+    requested_method = (data.get('method') or '').strip().lower()
+    method = requested_method if requested_method in ('whatsapp', 'sms') else (config.msg_method or 'whatsapp').strip().lower()
 
     if not phone:
         visit_status, detail = _record_messaging_failure(

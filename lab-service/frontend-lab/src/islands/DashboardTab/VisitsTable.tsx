@@ -90,8 +90,17 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
         <div className="action-dropdown" style={{ position: 'relative', display: 'inline-block' }}>
           <button className="btn ghost">{t('alerts.action_menu_label', 'Action ▾')}</button>
           <div className="action-dropdown-content" style={dropdownContentStyle}>
-            {row.status === 'finished_send_failed' && row.id != null && (
-              <button onClick={() => window.retryVisitNotification(row.id as number)}>🔄 Retry Send</button>
+            {row.id != null && (
+              <button
+                onClick={() =>
+                  window.retryVisitNotification(row.id as number, {
+                    patientName: row.patient_name,
+                    isDelivered: row.status === 'results_delivered_by_link',
+                  })
+                }
+              >
+                {row.status === 'finished_send_failed' ? '🔄 Retry Send' : '📨 Resend Results'}
+              </button>
             )}
             <button onClick={() => window.printPDFReport(row.visit_id)}>{t('alerts.btn_print_report', '🖨️ Print Report')}</button>
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>

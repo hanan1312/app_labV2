@@ -2426,13 +2426,19 @@ function openPatientHistoryModal(clientId) {
                 }
             }
 
+            let resendBtn = '';
+            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed') && v.id) {
+                const isFailed = v.status === 'finished_send_failed';
+                resendBtn = `<button class="btn ghost" style="color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; padding: 4px 10px; font-size: 12px; margin-right: 6px;" onclick="retryVisitNotification(${v.id}, { isDelivered: ${!isFailed} })">${isFailed ? '🔄 Retry Send' : '📨 Resend'}</button>`;
+            }
+
             return `
             <tr>
                 <td style="color: var(--muted);">${formatCairoDateTime(v.date, false)}</td>
                 <td><strong>${v.visit_id}</strong></td>
                 <td>${v.tests.join('<br>')}</td>
                 <td><span style="position: relative; display: inline-block;"><span class="pill ${pillClass}">${badgeText}</span>${countBadge}</span></td>
-                <td style="text-align: right;">${actionBtn}</td>
+                <td style="text-align: right; white-space: nowrap;">${resendBtn}${actionBtn}</td>
             </tr>
             `;
         }).join('');
@@ -2517,6 +2523,19 @@ function renderVisitResultsModal(data) {
                 <div style="display: flex; gap: 10px;">
                     <button class="btn ghost" onclick="window.open('/results-entry/${data.visit_id}', 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')">${t('btn_enter_results', '🧪 Enter Results')}</button>
                     <button class="btn" style="background: var(--teal); color: #04121d;" onclick="approveVisitFromModal(${data.visit_id})">✅ ${t('results.approve_selected', 'Approve & Send')}</button>
+                </div>
+            </div>
+        `;
+    } else if (data.status === 'finished_send_failed' || data.status === 'results_delivered_by_link') {
+        const isFailed = data.status === 'finished_send_failed';
+        approvalBar.style.display = 'block';
+        approvalBar.innerHTML = `
+            <div class="card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-color: ${isFailed ? 'var(--danger)' : 'var(--ok)'};">
+                <span class="pill ${isFailed ? 'danger' : 'ok'}">${isFailed ? t('status_finished_send_failed', 'Finished (Failed to Send)') : t('status_delivered', 'Delivered')}</span>
+                <div style="display: flex; gap: 10px;">
+                    <button class="btn ghost" style="border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; color: ${isFailed ? 'var(--warn)' : 'var(--teal)'};" onclick="retryVisitNotification(${data.visit_id}, { patientName: ${JSON.stringify(data.patient_name || '')}, isDelivered: ${!isFailed} }).then(ok => { if (ok) openVisitResultsModal(${data.visit_id}); })">
+                        ${isFailed ? '🔄 ' + t('actions.retry_send', 'Retry Send') : '📨 ' + t('actions.resend_results', 'Resend to Patient')}
+                    </button>
                 </div>
             </div>
         `;
@@ -2889,12 +2908,29 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
     }
 }
 
-async function retryVisitNotification(visitDbId) {
+async function retryVisitNotification(visitDbId, opts = {}) {
+    const isDelivered = Boolean(opts && opts.isDelivered);
+    const patientLabel = (opts && opts.patientName) ? ` to ${opts.patientName}` : '';
+    const promptMsg = isDelivered
+        ? t('confirm_resend_results', `Resend delivered results notification${patientLabel} via your configured messaging service?`)
+        : t('confirm_retry_send', `Retry sending results notification${patientLabel} via your configured messaging service?`);
+    if (!window.confirm(promptMsg)) {
+        return false;
+    }
     try {
-        const res = await apiFetch(`/api/whatsapp/retry-visit/${encodeURIComponent(visitDbId)}`, { method: 'POST' });
+        const res = await apiFetch(`/api/whatsapp/retry-visit/${encodeURIComponent(visitDbId)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(opts && opts.method ? { method: opts.method } : {}),
+        });
         const body = await res.json().catch(() => ({}));
         if (res.ok && body.success) {
-            showAlert(t('message_retry_sent', 'Notification sent! Visit status updated to Delivered.'), 'success');
+            showAlert(
+                isDelivered
+                    ? t('message_resent', 'Results notification resent successfully!')
+                    : t('message_retry_sent', 'Notification sent! Visit status updated to Delivered.'),
+                'success'
+            );
             await loadInitialData();
             if (typeof pollUserNotifications === 'function') pollUserNotifications();
             return true;

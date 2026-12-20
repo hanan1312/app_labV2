@@ -276,14 +276,29 @@ export default function TestResultsTab() {
                       )}
                     </td>
                     <td className="no-row-click" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {v.status === 'finished_send_failed' && (
+                      {(v.status === 'finished_send_failed' || v.status === 'results_delivered_by_link') && (
                         <button
                           className="btn ghost"
-                          style={{ borderColor: 'var(--warn)', color: 'var(--warn)', marginRight: 6 }}
-                          onClick={() => window.retryVisitNotification(v.id)}
-                          title="Retry sending WhatsApp/SMS notification"
+                          style={{
+                            borderColor: v.status === 'finished_send_failed' ? 'var(--warn)' : 'var(--teal)',
+                            color: v.status === 'finished_send_failed' ? 'var(--warn)' : 'var(--teal)',
+                            marginRight: 6,
+                          }}
+                          onClick={() =>
+                            window.retryVisitNotification(v.id, {
+                              patientName: v.patient_name,
+                              isDelivered: v.status === 'results_delivered_by_link',
+                            })
+                          }
+                          title={
+                            v.status === 'finished_send_failed'
+                              ? t('actions.retry_send_hint', 'Retry sending WhatsApp/SMS notification')
+                              : t('actions.resend_results_hint', 'Resend results notification to patient via WhatsApp/SMS')
+                          }
                         >
-                          🔄 Retry Send
+                          {v.status === 'finished_send_failed'
+                            ? `🔄 ${t('actions.retry_send', 'Retry Send')}`
+                            : `📨 ${t('actions.resend', 'Resend')}`}
                         </button>
                       )}
                       <button className="btn ghost" style={{ borderColor: 'var(--ok)', color: 'var(--ok)' }} onClick={() => window.printPDFReport(v.visit_id)}>
