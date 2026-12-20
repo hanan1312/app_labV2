@@ -2533,12 +2533,22 @@ function renderVisitResultsModal(data) {
             <div class="card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-color: ${isFailed ? 'var(--danger)' : 'var(--ok)'};">
                 <span class="pill ${isFailed ? 'danger' : 'ok'}">${isFailed ? t('status_finished_send_failed', 'Finished (Failed to Send)') : t('status_delivered', 'Delivered')}</span>
                 <div style="display: flex; gap: 10px;">
-                    <button class="btn ghost" style="border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; color: ${isFailed ? 'var(--warn)' : 'var(--teal)'};" onclick="retryVisitNotification(${data.visit_id}, { patientName: ${JSON.stringify(data.patient_name || '')}, isDelivered: ${!isFailed} }).then(ok => { if (ok) openVisitResultsModal(${data.visit_id}); })">
+                    <button type="button" id="vr-resend-btn" class="btn ghost" style="border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; color: ${isFailed ? 'var(--warn)' : 'var(--teal)'};">
                         ${isFailed ? '🔄 ' + t('actions.retry_send', 'Retry Send') : '📨 ' + t('actions.resend_results', 'Resend to Patient')}
                     </button>
                 </div>
             </div>
         `;
+        const resendBtnEl = document.getElementById('vr-resend-btn');
+        if (resendBtnEl) {
+            resendBtnEl.addEventListener('click', async () => {
+                const ok = await retryVisitNotification(data.visit_id, {
+                    patientName: data.patient_name || '',
+                    isDelivered: !isFailed,
+                });
+                if (ok) openVisitResultsModal(data.visit_id);
+            });
+        }
     } else {
         approvalBar.style.display = 'none';
         approvalBar.innerHTML = '';
