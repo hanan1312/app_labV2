@@ -56,7 +56,7 @@ export default function TransactionHistoryTab() {
   const [data, setData] = useState<PagedTransactions>(EMPTY);
   const [summary, setSummary] = useState<TransactionsSummary>(EMPTY_SUMMARY);
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false });
+  const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false, paymentMethod: '' });
   const [refreshTick, setRefreshTick] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -112,13 +112,22 @@ export default function TransactionHistoryTab() {
       setRefreshTick((n) => n + 1);
     };
     const onFilterTransactions = (e: Event) => {
-      const detail = (e as CustomEvent<{ physician?: string; test?: string; unpaidOnly?: boolean }>).detail || {};
+      const detail =
+        (e as CustomEvent<{
+          physician?: string;
+          test?: string;
+          unpaidOnly?: boolean;
+          dateFrom?: string;
+          dateTo?: string;
+          paymentMethod?: string;
+        }>).detail || {};
       setFilters({
-        dateFrom: '',
-        dateTo: '',
+        dateFrom: detail.dateFrom || '',
+        dateTo: detail.dateTo || '',
         physician: detail.physician || '',
         test: detail.test || '',
         unpaidOnly: Boolean(detail.unpaidOnly),
+        paymentMethod: (detail.paymentMethod || '').toLowerCase(),
       });
       setPage(1);
       setRefreshTick((n) => n + 1);
@@ -145,8 +154,29 @@ export default function TransactionHistoryTab() {
   }
 
   function clearDateFilter() {
-    updateFilter({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false });
+    updateFilter({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false, paymentMethod: '' });
   }
+
+  function matchesPaymentMethodBucket(raw: string | undefined, bucket: string): boolean {
+    if (!bucket) return true;
+    const m = (raw || '').trim().toLowerCase();
+    if (bucket === 'cash') {
+      return !m || (m.includes('cash') && !m.includes('vodafone') && !m.includes('orange') && !m.includes('etisalat') && !m.includes('we '));
+    }
+    if (bucket === 'visa') {
+      return ['visa', 'card', 'master', 'credit', 'debit', 'pos', 'meeza'].some((k) => m.includes(k));
+    }
+    if (bucket === 'wallet') {
+      return ['wallet', 'instapay', 'insta', 'vodafone', 'orange', 'etisalat', 'fawry', 'we pay', 'wepay', 'mobile', 'transfer', 'محفظة'].some((k) =>
+        m.includes(k)
+      );
+    }
+    return m.includes(bucket);
+  }
+
+  const visibleItems = filters.paymentMethod
+    ? data.items.filter((row) => matchesPaymentMethodBucket(row.payment_method, filters.paymentMethod))
+    : data.items;
 
   function refresh() {
     setRefreshTick((n) => n + 1);
@@ -310,6 +340,19 @@ export default function TransactionHistoryTab() {
             onChange={(e) => updateFilter({ test: e.target.value })}
           />
         </div>
+        <div style={{ width: 135 }}>
+          <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>Method</label>
+          <select
+            style={filterInputStyle}
+            value={filters.paymentMethod}
+            onChange={(e) => updateFilter({ paymentMethod: e.target.value })}
+          >
+            <option value="">All Methods</option>
+            <option value="cash">💵 Cash</option>
+            <option value="visa">💳 Visa / Card</option>
+            <option value="wallet">📱 Wallet / InstaPay</option>
+          </select>
+        </div>
         <button className="btn ghost" onClick={clearDateFilter}>
           {t('history.clear_filter', 'Clear Filter')}
         </button>
@@ -391,7 +434,7 @@ export default function TransactionHistoryTab() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.items.map((row) => {
+                  {visibleItems.map((row) => {
                     const remaining = row.remaining_fees || 0;
                     return (
                       <tr

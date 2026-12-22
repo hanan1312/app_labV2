@@ -24,6 +24,7 @@ interface ClientRow {
   last_name: string;
   phone?: string;
   created_at?: string;
+  updated_at?: string;
 }
 
 interface PagedVisits {
@@ -40,9 +41,18 @@ interface TestSummaryRow {
   pending: number;
   collected: number;
   total: number;
+  lastActivity: string;
 }
 
 type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'tests';
+
+function normalizeTimestampKey(d: string | undefined): string {
+  if (!d || d === 'N/A') return '';
+  const m = String(d).match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
+  if (!m) return '';
+  const timePart = m[2] ? (m[2].length === 5 ? `${m[2]}:00` : m[2]) : '00:00:00';
+  return `${m[1]} ${timePart}`;
+}
 
 const EMPTY_PAGED: PagedVisits = { items: [], page: 1, per_page: 100, total_pages: 1, total: 0 };
 const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'suspended_delivery', 'finished_send_failed', 'results_delivered_by_link']);
@@ -135,6 +145,8 @@ export default function DashboardTab() {
 
   const [view, setView] = useState<ViewType>('default');
   const [page, setPage] = useState(1);
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
+  const [clientsSortOrder, setClientsSortOrder] = useState<'desc' | 'asc'>('desc');
   const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', test: '', unfinishedOnly: false });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [pagedVisits, setPagedVisits] = useState<PagedVisits>(EMPTY_PAGED);
@@ -161,7 +173,7 @@ export default function DashboardTab() {
   useEffect(() => {
     if (view !== 'pending' && view !== 'finished') return;
     const status = filters.unfinishedOnly ? 'partially_delivered' : filters.status || (view === 'pending' ? 'pending' : 'collected');
-    const params = new URLSearchParams({ page: String(page), per_page: '100', status });
+    const params = new URLSearchParams({ page: String(page), per_page: '100', status, sort: sortOrder });
     if (filters.search) params.set('search', filters.search);
     if (filters.dateFrom) params.set('date_from', filters.dateFrom);
     if (filters.dateTo) params.set('date_to', filters.dateTo);
@@ -178,7 +190,7 @@ export default function DashboardTab() {
     return () => {
       cancelled = true;
     };
-  }, [view, page, filters, refreshTick]);
+  }, [view, page, filters, sortOrder, refreshTick]);
 
   // Re-fetch on returning to the tab — replicates showTab()'s now-removed
   // `case 'dashboard': resetDashboardView(); updateDashboard(); break;` (same self-attached
@@ -327,13 +339,39 @@ export default function DashboardTab() {
     };
   }, [clients, allVisits]);
 
-  const latestClients = useMemo(
-    () =>
-      [...clients]
-        .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime())
-        .slice(0, 5),
-    [clients]
-  );
+  const latestClients = useMemo(() => {
+    // Track each client's most recent activity across profile updates AND any lab visit process
+    const latestVisitByClient = new Map<number, string>();
+    allVisits.forEach((v) => {
+      const ts = v.last_activity_at || v.date || '';
+      const key = normalizeTimestampKey(ts);
+      const prev = latestVisitByClient.get(v.patient_id);
+      if (!prev || key > normalizeTimestampKey(prev)) {
+        latestVisitByClient.set(v.patient_id, ts);
+      }
+    });
+
+    const enriched = clients.map((c) => {
+      const candidates = [c.created_at || '', c.updated_at || '', latestVisitByClient.get(c.id) || ''].filter(Boolean);
+      let latestTs = c.created_at || '';
+      let latestKey = normalizeTimestampKey(latestTs);
+      for (const cand of candidates) {
+        const k = normalizeTimestampKey(cand);
+        if (k > latestKey) {
+          latestKey = k;
+          latestTs = cand;
+        }
+      }
+      return { ...c, latestActivity: latestTs, latestKey };
+    });
+
+    enriched.sort((a, b) => {
+      const cmp = a.latestKey.localeCompare(b.latestKey);
+      if (cmp !== 0) return clientsSortOrder === 'asc' ? cmp : -cmp;
+      return clientsSortOrder === 'asc' ? a.id - b.id : b.id - a.id;
+    });
+    return enriched.slice(0, 5);
+  }, [clients, allVisits, clientsSortOrder]);
 
   const topTests = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -346,19 +384,28 @@ export default function DashboardTab() {
     const clientsWithVisits = new Set(allVisits.map((v) => v.patient_id));
     const unbooked: VisitRow[] = clients
       .filter((c) => !clientsWithVisits.has(c.id))
-      .map((c) => ({
-        patient_id: c.id,
-        date: c.created_at || 'N/A',
-        visit_id: `2024${String(c.id).padStart(4, '0')}`,
-        patient_name: `${c.first_name} ${c.last_name}`,
-        phone: c.phone || 'N/A',
-        physician_name: '',
-        tests: ['None'],
-        status: 'registered',
-      }));
+      .map((c) => {
+        const created = c.created_at || 'N/A';
+        const updated = c.updated_at || created;
+        const hasNewer = Boolean(c.updated_at && c.created_at && normalizeTimestampKey(c.updated_at) > normalizeTimestampKey(c.created_at));
+        return {
+          patient_id: c.id,
+          date: created,
+          last_activity_at: hasNewer ? updated : created,
+          has_newer_activity: hasNewer,
+          visit_id: `2024${String(c.id).padStart(4, '0')}`,
+          patient_name: `${c.first_name} ${c.last_name}`,
+          phone: c.phone || 'N/A',
+          physician_name: '',
+          tests: ['None'],
+          status: 'registered',
+        };
+      });
 
     let filtered: VisitRow[] = [...allVisits, ...unbooked];
-    if (filters.dateFrom || filters.dateTo) filtered = filtered.filter((v) => isDateInRange(v.date, filters.dateFrom, filters.dateTo));
+    if (filters.dateFrom || filters.dateTo) {
+      filtered = filtered.filter((v) => isDateInRange(v.last_activity_at || v.date, filters.dateFrom, filters.dateTo));
+    }
     if (filters.status) filtered = filtered.filter((v) => v.status === filters.status);
     if (filters.physician) {
       const p = filters.physician.toLowerCase();
@@ -382,12 +429,15 @@ export default function DashboardTab() {
         (v) => v.visit_id.toLowerCase().includes(s) || v.patient_name.toLowerCase().includes(s) || (v.phone || '').toLowerCase().includes(s)
       );
     }
-    const sortKey = (d: string | undefined) => {
-      if (!d || d === 'N/A') return '';
-      const m = d.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}(?::\d{2})?))?/);
-      return m ? `${m[1]} ${m[2] || '00:00:00'}` : '';
-    };
-    filtered.sort((a, b) => sortKey(b.date).localeCompare(sortKey(a.date)));
+    filtered.sort((a, b) => {
+      const ka = normalizeTimestampKey(a.last_activity_at || a.date);
+      const kb = normalizeTimestampKey(b.last_activity_at || b.date);
+      const cmp = ka.localeCompare(kb);
+      if (cmp !== 0) return sortOrder === 'asc' ? cmp : -cmp;
+      const ida = Number(a.id ?? a.patient_id ?? 0);
+      const idb = Number(b.id ?? b.patient_id ?? 0);
+      return sortOrder === 'asc' ? ida - idb : idb - ida;
+    });
 
     const perPage = 100;
     const totalCount = filtered.length;
@@ -395,7 +445,7 @@ export default function DashboardTab() {
     const safePage = Math.min(Math.max(1, page), totalPages);
     const startIndex = (safePage - 1) * perPage;
     return { pageItems: filtered.slice(startIndex, startIndex + perPage), totalCount, totalPages, startIndex };
-  }, [view, allVisits, clients, filters, page]);
+  }, [view, allVisits, clients, filters, page, sortOrder]);
 
   const allOrderedTestNames = useMemo(() => {
     const names = new Set<string>();
@@ -423,7 +473,7 @@ export default function DashboardTab() {
 
   const testsRows = useMemo(() => {
     if (view !== 'tests') return [] as TestSummaryRow[];
-    const summary: Record<string, { total: number; pending: number; collected: number }> = {};
+    const summary: Record<string, { total: number; pending: number; collected: number; lastActivity: string }> = {};
     const physFilter = filters.physician.trim().toLowerCase();
     const testFilterParts = filters.test
       .split('+')
@@ -432,9 +482,10 @@ export default function DashboardTab() {
     const searchLower = filters.search.trim().toLowerCase();
 
     allVisits.forEach((v) => {
+      const effectiveTs = v.last_activity_at || v.date || '';
       if (filters.dateFrom || filters.dateTo) {
-        if (!v.date) return;
-        const rowDate = v.date.includes('T') ? v.date.split('T')[0] : v.date.split(' ')[0];
+        if (!effectiveTs) return;
+        const rowDate = effectiveTs.includes('T') ? effectiveTs.split('T')[0] : effectiveTs.split(' ')[0];
         if (filters.dateFrom && rowDate < filters.dateFrom) return;
         if (filters.dateTo && rowDate > filters.dateTo) return;
       }
@@ -453,16 +504,25 @@ export default function DashboardTab() {
         ) {
           return;
         }
-        if (!summary[name]) summary[name] = { total: 0, pending: 0, collected: 0 };
+        if (!summary[name]) summary[name] = { total: 0, pending: 0, collected: 0, lastActivity: '' };
         summary[name].total++;
         if (v.status === 'pending') summary[name].pending++;
         if (COLLECTED_LIKE.has(v.status)) summary[name].collected++;
+        if (normalizeTimestampKey(effectiveTs) > normalizeTimestampKey(summary[name].lastActivity)) {
+          summary[name].lastActivity = effectiveTs;
+        }
       });
     });
     return Object.entries(summary)
-      .map(([name, s], i) => ({ id: i + 1, name, ...s }))
-      .sort((a, b) => b.total - a.total);
-  }, [view, allVisits, filters]);
+      .sort((a, b) => {
+        const ka = normalizeTimestampKey(a[1].lastActivity);
+        const kb = normalizeTimestampKey(b[1].lastActivity);
+        const cmp = ka.localeCompare(kb);
+        if (cmp !== 0) return sortOrder === 'asc' ? cmp : -cmp;
+        return b[1].total - a[1].total;
+      })
+      .map(([name, s], i) => ({ id: i + 1, name, ...s }));
+  }, [view, allVisits, filters, sortOrder]);
 
   const testsTotals = useMemo(
     () =>
@@ -634,8 +694,17 @@ export default function DashboardTab() {
       {view === 'default' ? (
         <div className="bento" style={{ marginTop: 24 }}>
           <div className={`card ${graphPrefs.hideDefaultDemandChart && (!canViewFinancials || graphPrefs.dashboardPinnedIds.length === 0) ? 'col-12' : 'col-6'}`}>
-            <div className="card-h">
-              <h3 style={{ color: 'var(--text)' }}>{t('dashboard.latest_clients', 'Latest Registered Clients')}</h3>
+            <div className="card-h" style={{ gap: 8, flexWrap: 'wrap' }}>
+              <h3 style={{ color: 'var(--text)', margin: 0 }}>{t('dashboard.latest_clients', 'Latest Registered Clients')}</h3>
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ padding: '4px 10px', fontSize: 11, borderColor: 'var(--teal)', color: 'var(--teal)' }}
+                onClick={() => setClientsSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'))}
+                title="Toggle sorting between Newest → Oldest and Oldest → Newest"
+              >
+                {clientsSortOrder === 'asc' ? '⬆️ Oldest → Newest' : '⬇️ Newest → Oldest'}
+              </button>
             </div>
             <div className="table-container" style={{ background: 'transparent', border: 'none', boxShadow: 'none' }}>
               <table style={{ width: '100%', fontSize: 13 }}>
@@ -643,13 +712,21 @@ export default function DashboardTab() {
                   <tr>
                     <th>{t('table_headers.id', 'ID')}</th>
                     <th>{t('table_headers.name', 'Name')}</th>
+                    <th
+                      style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                      onClick={() => setClientsSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'))}
+                      title="Click to toggle sort order"
+                    >
+                      {t('table_headers.latest_activity', 'Latest Activity')}{' '}
+                      <span style={{ color: 'var(--teal)', fontSize: 10 }}>{clientsSortOrder === 'asc' ? '▲' : '▼'}</span>
+                    </th>
                     <th style={{ textAlign: 'right' }}>{t('table_headers.action', 'Action')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {latestClients.length === 0 ? (
                     <tr>
-                      <td colSpan={3} style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}>
+                      <td colSpan={4} style={{ textAlign: 'center', color: 'var(--muted)', padding: 20 }}>
                         {t('alerts.empty_no_clients_registered', 'No clients registered yet.')}
                       </td>
                     </tr>
@@ -669,6 +746,7 @@ export default function DashboardTab() {
                               { label: 'Patient Code', value: `2024${String(c.id).padStart(4, '0')}` },
                               { label: 'Phone', value: c.phone || 'N/A' },
                               { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
+                              { label: 'Latest Activity', value: c.latestActivity ? window.formatCairoDateTime(c.latestActivity, false) : 'N/A' },
                             ],
                             actions: [
                               { label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) },
@@ -683,6 +761,9 @@ export default function DashboardTab() {
                         </td>
                         <td>
                           {c.first_name} {c.last_name}
+                        </td>
+                        <td style={{ color: 'var(--muted)', fontSize: 11.5, whiteSpace: 'nowrap' }}>
+                          {c.latestActivity ? window.formatCairoDateTime(c.latestActivity, false) : 'N/A'}
                         </td>
                         <td style={{ textAlign: 'right' }}>
                           <button
@@ -956,15 +1037,26 @@ export default function DashboardTab() {
                 )}
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15, gap: 8, flexWrap: 'wrap' }}>
                 <h3 style={{ margin: 0, color: 'var(--text)' }}>{t('alerts.title_ordered_tests', 'List of Ordered Tests')}</h3>
-                <button
-                  className="btn ghost"
-                  style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}
-                  onClick={(e) => window.exportTableToExcel(e.currentTarget, 'list_of_ordered_tests_report', '#dashboard-tests-table .table-container')}
-                >
-                  📥 <span>{t('actions.export_excel', 'Export to Excel')}</span>
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ borderColor: 'var(--teal)', color: 'var(--teal)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 5 }}
+                    onClick={() => setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'))}
+                    title="Toggle sorting between Newest → Oldest and Oldest → Newest"
+                  >
+                    {sortOrder === 'asc' ? '⬆️ Oldest → Newest' : '⬇️ Newest → Oldest'}
+                  </button>
+                  <button
+                    className="btn ghost"
+                    style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}
+                    onClick={(e) => window.exportTableToExcel(e.currentTarget, 'list_of_ordered_tests_report', '#dashboard-tests-table .table-container')}
+                  >
+                    📥 <span>{t('actions.export_excel', 'Export to Excel')}</span>
+                  </button>
+                </div>
               </div>
               <div id="dashboard-tests-table" className="table-container">
                 <table>
@@ -972,6 +1064,14 @@ export default function DashboardTab() {
                     <tr>
                       <th>{t('alerts.th_hash', '#')}</th>
                       <th>{t('alerts.th_test_name', 'Test Name')}</th>
+                      <th
+                        onClick={() => setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'))}
+                        style={{ cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' }}
+                        title="Click to switch between Newest → Oldest and Oldest → Newest"
+                      >
+                        {t('table_headers.latest_activity', 'Latest Activity')}{' '}
+                        <span style={{ color: 'var(--teal)', fontSize: 11 }}>{sortOrder === 'asc' ? '▲' : '▼'}</span>
+                      </th>
                       <th>{t('alerts.th_pending_samples', 'Pending Samples')}</th>
                       <th>{t('alerts.th_collected_samples', 'Collected Samples')}</th>
                       <th>{t('alerts.th_total_demanded', 'Total Demanded')}</th>
@@ -980,7 +1080,7 @@ export default function DashboardTab() {
                   <tbody>
                     {testsRows.length === 0 ? (
                       <tr>
-                        <td colSpan={5} style={{ textAlign: 'center', padding: 20, color: 'var(--muted)' }}>
+                        <td colSpan={6} style={{ textAlign: 'center', padding: 20, color: 'var(--muted)' }}>
                           {t('alerts.no_entries_match_filters', 'No entries match your filters.')}
                         </td>
                       </tr>
@@ -999,6 +1099,7 @@ export default function DashboardTab() {
                                 { label: 'Total Demanded', value: `${row.total} order(s)` },
                                 { label: 'Pending Collection', value: `${row.pending} sample(s)` },
                                 { label: 'Collected / In Lab / Delivered', value: `${row.collected} sample(s)` },
+                                { label: 'Latest Activity', value: row.lastActivity ? window.formatCairoDateTime(row.lastActivity, false) : 'N/A' },
                               ],
                               actions: [
                                 {
@@ -1038,6 +1139,9 @@ export default function DashboardTab() {
                           <td>
                             <strong>{row.name}</strong>
                           </td>
+                          <td style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                            {row.lastActivity ? window.formatCairoDateTime(row.lastActivity, false) : 'N/A'}
+                          </td>
                           <td>
                             <span className="pill ghost">{t('alerts.pill_pending_count', '{count} Pending', { count: row.pending })}</span>
                           </td>
@@ -1067,6 +1171,11 @@ export default function DashboardTab() {
                 onCollectSample={handleCollectSample}
                 onRowClick={(id) => window.openVisitResultsModal(id)}
                 onBulkDelete={handleBulkDelete}
+                sortOrder={sortOrder}
+                onToggleSortOrder={() => {
+                  setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'));
+                  setPage(1);
+                }}
                 exportFilename="list_of_all_appointments_report"
                 containerId="dashboard-total-table"
                 t={t}
@@ -1086,6 +1195,11 @@ export default function DashboardTab() {
                 onCollectSample={handleCollectSample}
                 onRowClick={(id) => window.openVisitResultsModal(id)}
                 onBulkDelete={handleBulkDelete}
+                sortOrder={sortOrder}
+                onToggleSortOrder={() => {
+                  setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'));
+                  setPage(1);
+                }}
                 exportFilename={`${view}_appointments_report`}
                 containerId="dashboard-visits-table"
                 t={t}

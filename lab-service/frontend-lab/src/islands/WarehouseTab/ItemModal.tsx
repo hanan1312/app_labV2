@@ -1,6 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
+import CustomSelectWithAdd from './CustomSelectWithAdd';
+
+const SUB_UNIT_TYPE_OPTIONS = ['bottles', 'vials', 'tubes', 'strips', 'kits', 'packs', 'ampoules', 'cartridges'];
+const PACKAGE_UNIT_OPTIONS = ['Litre', 'L', 'ml', 'kg', 'g', 'pcs', 'tests'];
+const CONSUMPTION_UNIT_OPTIONS = ['ml', 'µl', 'L', 'g', 'mg', 'tests', 'pcs'];
 
 export interface WarehouseItemRow {
   id: number;
@@ -199,22 +204,14 @@ export default function ItemModal({ editingItem, categories, isAdmin = false, on
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10, marginBottom: 12 }}>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 11, textTransform: 'uppercase' }}>Item Type Inside Box</label>
-                <input
-                  type="text"
-                  list="warehouse-subunit-type-list"
-                  placeholder="e.g. bottles"
-                  style={{ width: '100%', marginTop: 4 }}
+                <CustomSelectWithAdd
+                  storageKey="wh_custom_subunit_types"
+                  defaultOptions={SUB_UNIT_TYPE_OPTIONS}
                   value={subUnitType}
-                  onChange={(e) => setSubUnitType(e.target.value)}
+                  onChange={setSubUnitType}
+                  placeholder="Select type..."
+                  addPlaceholder="e.g. canisters..."
                 />
-                <datalist id="warehouse-subunit-type-list">
-                  <option value="bottles" />
-                  <option value="vials" />
-                  <option value="tubes" />
-                  <option value="strips" />
-                  <option value="kits" />
-                  <option value="packs" />
-                </datalist>
               </div>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 11, textTransform: 'uppercase' }}>Count per Box</label>
@@ -230,22 +227,14 @@ export default function ItemModal({ editingItem, categories, isAdmin = false, on
               </div>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 11, textTransform: 'uppercase' }}>Bottle Package Unit</label>
-                <input
-                  type="text"
-                  list="warehouse-package-unit-list"
-                  placeholder="e.g. Litre"
-                  style={{ width: '100%', marginTop: 4 }}
+                <CustomSelectWithAdd
+                  storageKey="wh_custom_package_units"
+                  defaultOptions={PACKAGE_UNIT_OPTIONS}
                   value={packageUnit}
-                  onChange={(e) => setPackageUnit(e.target.value)}
+                  onChange={setPackageUnit}
+                  placeholder="Select unit..."
+                  addPlaceholder="e.g. Gallon..."
                 />
-                <datalist id="warehouse-package-unit-list">
-                  <option value="Litre" />
-                  <option value="L" />
-                  <option value="ml" />
-                  <option value="kg" />
-                  <option value="g" />
-                  <option value="pcs" />
-                </datalist>
               </div>
             </div>
 
@@ -264,23 +253,14 @@ export default function ItemModal({ editingItem, categories, isAdmin = false, on
               </div>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 11, textTransform: 'uppercase' }}>Measure Unit</label>
-                <input
-                  type="text"
-                  list="warehouse-consumption-unit-list"
-                  placeholder="e.g. ml"
-                  style={{ width: '100%', marginTop: 4 }}
+                <CustomSelectWithAdd
+                  storageKey="wh_custom_consumption_units"
+                  defaultOptions={CONSUMPTION_UNIT_OPTIONS}
                   value={consumptionUnit}
-                  onChange={(e) => setConsumptionUnit(e.target.value)}
+                  onChange={setConsumptionUnit}
+                  placeholder="Select unit..."
+                  addPlaceholder="e.g. drops, doses..."
                 />
-                <datalist id="warehouse-consumption-unit-list">
-                  <option value="ml" />
-                  <option value="µl" />
-                  <option value="L" />
-                  <option value="g" />
-                  <option value="mg" />
-                  <option value="tests" />
-                  <option value="pcs" />
-                </datalist>
               </div>
             </div>
 

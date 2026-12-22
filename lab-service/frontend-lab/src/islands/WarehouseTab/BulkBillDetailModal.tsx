@@ -7,13 +7,13 @@ import BillStatusSelect from './BillStatusSelect';
 interface Props {
   bulkBillId: string;
   bills: WarehouseBillRow[];
-  isAdmin: boolean;
+  canConfirmBills: boolean;
   onClose: () => void;
   onStatusChanged: () => void;
   onReceive: (billId: number) => void;
 }
 
-export default function BulkBillDetailModal({ bulkBillId, bills, isAdmin, onClose, onStatusChanged, onReceive }: Props) {
+export default function BulkBillDetailModal({ bulkBillId, bills, canConfirmBills, onClose, onStatusChanged, onReceive }: Props) {
   const { t } = useTranslations();
   if (bills.length === 0) return null;
 
@@ -79,7 +79,12 @@ export default function BulkBillDetailModal({ bulkBillId, bills, isAdmin, onClos
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
           <span style={{ color: 'var(--text)', fontWeight: 600 }}>Status:</span>
-          <BillStatusSelect status={status} isAdmin={isAdmin} onChange={updateStatus} />
+          <BillStatusSelect
+            status={status}
+            canConfirm={canConfirmBills}
+            hasUnconfirmedItems={bills.some((b) => b.status === 'demanded')}
+            onChange={updateStatus}
+          />
         </div>
 
         <div className="table-container">

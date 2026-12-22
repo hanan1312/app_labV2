@@ -349,10 +349,12 @@ def _record_messaging_failure(visit_id, patient_name, phone, method, http_code, 
 
     if visit is not None and (bool(config.msg_enabled) or visit.status == 'suspended_delivery'):
         visit.status = 'finished_send_failed'
+        visit.touch_activity()
         updated_status = 'finished_send_failed'
         patient = db.session.get(Client, visit.patient_id)
         if patient:
             patient.sample_status = 'finished_send_failed'
+            patient.updated_at = datetime.utcnow()
         # Close any open suspended delivery row so this visit never stays stuck in suspended
         SuspendedReportDelivery.query.filter_by(visit_id=visit.id, status='suspended').update(
             {'status': 'failed', 'last_error': err_clean[:500]},
@@ -462,10 +464,12 @@ def _queue_suspended_delivery(
 
     if visit is not None and bool(config.msg_enabled):
         visit.status = 'suspended_delivery'
+        visit.touch_activity()
         updated_status = 'suspended_delivery'
         patient = db.session.get(Client, visit.patient_id)
         if patient:
             patient.sample_status = 'suspended_delivery'
+            patient.updated_at = datetime.utcnow()
 
         existing = SuspendedReportDelivery.query.filter_by(visit_id=visit.id, status='suspended').first()
         urls_json = json.dumps(pdf_urls) if pdf_urls else None
@@ -520,9 +524,11 @@ def _mark_visit_delivered_on_success(visit_id):
     if visit is not None:
         if visit.status in ('finished_send_failed', 'suspended_delivery'):
             visit.status = 'results_delivered_by_link'
+            visit.touch_activity()
             patient = db.session.get(Client, visit.patient_id)
             if patient:
                 patient.sample_status = 'delivered'
+                patient.updated_at = datetime.utcnow()
         # Clear any suspended queue item for this visit if it was delivered
         SuspendedReportDelivery.query.filter_by(visit_id=visit.id, status='suspended').update(
             {'status': 'sent', 'sent_at': datetime.utcnow(), 'last_error': ''},
@@ -687,9 +693,11 @@ def flush_suspended_deliveries(force_send=False):
                 visit = db.session.get(PatientVisit, item.visit_id)
                 if visit:
                     visit.status = 'results_delivered_by_link'
+                    visit.touch_activity()
                     patient = db.session.get(Client, visit.patient_id)
                     if patient:
                         patient.sample_status = 'delivered'
+                        patient.updated_at = datetime.utcnow()
                 sent_records.append({
                     'visit_id': item.visit_id,
                     'visit_code': item.visit_code,
@@ -708,9 +716,11 @@ def flush_suspended_deliveries(force_send=False):
                     visit = db.session.get(PatientVisit, item.visit_id)
                     if visit:
                         visit.status = 'finished_send_failed'
+                        visit.touch_activity()
                         patient = db.session.get(Client, visit.patient_id)
                         if patient:
                             patient.sample_status = 'finished_send_failed'
+                            patient.updated_at = datetime.utcnow()
                     failed_records.append({
                         'visit_id': item.visit_id,
                         'visit_code': item.visit_code,
@@ -1065,8 +1075,10 @@ def retry_visit_notification(visit_id):
 
     if ok:
         visit.status = 'results_delivered_by_link'
+        visit.touch_activity()
         if patient:
             patient.sample_status = 'delivered'
+            patient.updated_at = datetime.utcnow()
         SuspendedReportDelivery.query.filter_by(visit_id=visit.id, status='suspended').update(
             {'status': 'sent', 'sent_at': datetime.utcnow(), 'last_error': ''},
             synchronize_session=False,
@@ -1198,8 +1210,10 @@ def retry_batch_notifications():
 
         if ok:
             visit.status = 'results_delivered_by_link'
+            visit.touch_activity()
             if patient:
                 patient.sample_status = 'delivered'
+                patient.updated_at = datetime.utcnow()
             SuspendedReportDelivery.query.filter_by(visit_id=visit.id, status='suspended').update(
                 {'status': 'sent', 'sent_at': datetime.utcnow(), 'last_error': ''},
                 synchronize_session=False,

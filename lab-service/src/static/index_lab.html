@@ -102,12 +102,10 @@
                         <option value="clinic">Clinic Workspace</option>
                         <option value="lab">Lab Workspace</option>
                     </select>
-                    <div id="role-simulator-container" style="display: none; align-items: center; gap: 10px;">
-                        <span style="font-size: 12px; color: var(--muted);">View As:</span>
-                        <select id="role-simulator" onchange="switchRole(this.value)" style="padding: 5px; background: rgba(0,0,0,0.5); color: white; border-radius: 4px;">
-                            <option value="lab_master">👑 Lab Master</option>
-                            <option value="Admin">👨‍💼 Admin</option>
-                            <option value="User">👩‍💻 User</option>
+                    <div id="role-simulator-container" style="display: none; align-items: center; gap: 8px;">
+                        <span style="font-size: 12px; color: var(--muted); white-space: nowrap;">View As:</span>
+                        <select id="role-simulator" onchange="switchRole(this.value)" style="padding: 6px 10px; height: 36px; max-width: 240px; background: var(--bg-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font-size: 12.5px;">
+                            <option value="lab_master">👑 Lab Master (Full Access)</option>
                         </select>
                     </div>
                     <button id="topbar-cameras-btn" class="icon-btn cam-btn" onclick="openCamerasMonitorWindow()" title="Live Cameras Split-Screen Monitor (Opens in New Window)" style="display: none;">
@@ -537,9 +535,19 @@
                     <!-- Migrated to React — see frontend-lab/src/islands/ActivityLogTab. Mounted by react/lab-islands.js. -->
                     <div id="activity-log-react-root"></div>
                 </div>
+
+                <div id="system-logs" class="tab-content">
+                    <!-- System Errors, Diagnostics & Filtered Downloads — see frontend-lab/src/islands/SystemLogsTab. -->
+                    <div id="system-logs-react-root"></div>
+                </div>
             </section>
             <footer class="app-license-footer" data-app-license></footer>
         </main>
+    </div>
+    <div id="shift-close-return-banner" style="display: none; position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 9500; background: linear-gradient(135deg, #0f172a, #134e4a); border: 1.5px solid var(--teal); color: #f8fafc; padding: 10px 18px; border-radius: 999px; box-shadow: 0 14px 36px rgba(0,0,0,0.55); align-items: center; gap: 12px; font-size: 13px; font-weight: 600;">
+        <span id="shift-close-return-label">Inspecting records for Shift Close</span>
+        <button type="button" class="btn" onclick="returnToShiftCloseModal()" style="padding: 6px 14px; font-size: 12px; background: var(--teal); color: #04121d; font-weight: 800;">↩ Back to Close Shift</button>
+        <button type="button" class="btn ghost" onclick="hideShiftCloseReturnBanner()" style="padding: 4px 8px; font-size: 11px; color: #cbd5e1;">✕</button>
     </div>
     <script src="/js/version.js"></script>
     <script src="/js/config.js"></script>

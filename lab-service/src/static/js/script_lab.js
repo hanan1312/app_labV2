@@ -1009,10 +1009,11 @@ function _buildOfflineGetFallback(ep) {
     if (
         base.endsWith('/paged') ||
         base === '/api/activity-log' ||
+        base === '/api/system-logs' ||
         base === '/api/visits/paged' ||
         base === '/api/transactions/paged'
     ) {
-        return { items: [], total: 0, page: 1, per_page: 20, pages: 1, offline: true };
+        return { items: [], total: 0, page: 1, per_page: 20, total_pages: 1, pages: 1, offline: true };
     }
     if (
         base === '/api/clients' ||
@@ -1100,6 +1101,14 @@ async function _queryCachedCollectionIfApplicable(ep) {
         if (test) {
             rows = rows.filter((v) => Array.isArray(v.tests) && v.tests.some((tName) => String(tName).toLowerCase() === test));
         }
+
+        const sortDir = (params.get('sort') || 'desc').trim().toLowerCase();
+        const visitSortKey = (v) => String(v.last_activity_at || v.date || '').replace('T', ' ');
+        rows.sort((a, b) => {
+            const cmp = visitSortKey(a).localeCompare(visitSortKey(b));
+            if (cmp !== 0) return sortDir === 'asc' ? cmp : -cmp;
+            return sortDir === 'asc' ? Number(a.id || 0) - Number(b.id || 0) : Number(b.id || 0) - Number(a.id || 0);
+        });
 
         if (params.has('page')) {
             const page = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
@@ -1250,6 +1259,8 @@ async function _applyOptimisticCacheUpdate(ep, method, payload, tempId) {
                         return Object.assign({}, v, {
                             approval_status: 'approved',
                             status: 'suspended_delivery',
+                            last_activity_at: nowStr,
+                            has_newer_activity: Boolean(v.date && v.date !== nowStr),
                             offline_queued: true,
                         });
                     });
@@ -1313,7 +1324,12 @@ async function _applyOptimisticCacheUpdate(ep, method, payload, tempId) {
                 if (cachedVisits && Array.isArray(cachedVisits.data)) {
                     const updated = cachedVisits.data.map((v) =>
                         String(v.visit_id) === targetVisit || String(v.id) === targetVisit
-                            ? Object.assign({}, v, { status: 'collected', offline_queued: true })
+                            ? Object.assign({}, v, {
+                                status: 'collected',
+                                last_activity_at: nowStr,
+                                has_newer_activity: Boolean(v.date && v.date !== nowStr),
+                                offline_queued: true,
+                            })
                             : v
                     );
                     await offlineCachePut('/api/visits', updated, 200);
@@ -1451,7 +1467,7 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
     }
-    if (base === '/api/auth/admin-notifications/mark-read' || base === '/api/auth/presence' || base === '/api/activity/view') {
+    if (base === '/api/auth/admin-notifications/mark-read' || base === '/api/auth/presence' || base === '/api/activity/view' || base === '/api/system-logs/client-error') {
         return new Response(JSON.stringify({ success: true, offline: true }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -2216,30 +2232,20 @@ function getNotificationTabLabel(tabId) {
         settings: 'Settings',
         security: 'Security',
         'activity-log': 'Activity Log',
+        'system-logs': 'System Logs',
     };
     return fallbacks[tabId] || tabId;
 }
 
 function canUserSeeNotification(n) {
-    if (!currentUser) return false;
-    const role = (currentUser.role || '').toLowerCase();
-    const isMaster = String(currentUser.id || '').startsWith('master_') || role === 'lab_master';
+    const eff = getEffectiveUser();
+    if (!eff) return false;
+    const role = (eff.role || '').toLowerCase();
+    const isMaster = isMasterUser();
     const isAdmin = isMaster || role === 'admin';
     const perms = new Set(
-        (currentUser.permissions || '').split(',').map(p => p.trim()).filter(Boolean)
+        (eff.permissions || '').split(',').map(p => p.trim()).filter(Boolean)
     );
-
-    // Honor the master's "View As" simulator when active
-    if (typeof currentActiveRole !== 'undefined' && currentActiveRole) {
-        if (currentActiveRole === 'User') {
-            if (n.adminOnly) return false;
-            if (['settings', 'security', 'financial-overview', 'transaction-history'].includes(n.targetTab)) {
-                return false;
-            }
-        } else if (currentActiveRole === 'Admin' && n.targetTab === 'settings') {
-            return false;
-        }
-    }
 
     if ((n.masterOnly || n.permission === 'master_only') && !isMaster) return false;
     if (n.adminOnly && !isAdmin) return false;
@@ -2541,8 +2547,13 @@ document.addEventListener('click', function(e) {
 
 function updateUserInfo() {
     const userInfoDiv = document.getElementById('user-info');
-    if (currentUser && labConfig && userInfoDiv) {
-        userInfoDiv.innerHTML = `<strong>${currentUser.username}</strong> (${currentUser.role})<br>`;
+    if (currentUser && userInfoDiv) {
+        const displayRole = isRealMasterUser() ? 'master' : (currentUser.role || 'user');
+        const sim = window._viewAsSimulation;
+        const simBadge = sim
+            ? ` <span class="pill warn" style="margin-left:6px; font-size:11px; padding:2px 8px;" title="Previewing interface with this account's exact permissions">👁️ Viewing as: ${_escapeSyncHtml(sim.username)} (${_escapeSyncHtml(sim.role)})</span>`
+            : '';
+        userInfoDiv.innerHTML = `<strong>${_escapeSyncHtml(currentUser.username)}</strong> (${_escapeSyncHtml(displayRole)})${simBadge}`;
     }
 }
 
@@ -2558,14 +2569,44 @@ async function initApp() {
 // to decide whether to show its "Approve & Send" action — kept as a global rather than
 // recomputed locally there so both places can never disagree about who's allowed to approve.
 let userCanApproveResults = false;
+window._viewAsSimulation = null;
 
-function isMasterUser() {
+function isRealMasterUser() {
     return Boolean(
         currentUser && (
             currentUser.is_master === true ||
             String(currentUser.id || '').startsWith('master_') ||
             (currentUser.role || '').toLowerCase() === 'lab_master' ||
             (currentUser.username || '').toLowerCase() === 'lab_master'
+        )
+    );
+}
+window.isRealMasterUser = isRealMasterUser;
+
+function getEffectiveUser() {
+    if (isRealMasterUser() && window._viewAsSimulation) {
+        const sim = window._viewAsSimulation;
+        return {
+            id: sim.id,
+            username: sim.username,
+            role: sim.role,
+            is_master: false,
+            is_simulated: true,
+            permissions: Array.isArray(sim.permissions) ? sim.permissions.join(',') : String(sim.permissions || ''),
+        };
+    }
+    return currentUser;
+}
+window.getEffectiveUser = getEffectiveUser;
+
+function isMasterUser() {
+    const eff = getEffectiveUser();
+    return Boolean(
+        eff && !eff.is_simulated && (
+            eff.is_master === true ||
+            String(eff.id || '').startsWith('master_') ||
+            (eff.role || '').toLowerCase() === 'lab_master' ||
+            (eff.username || '').toLowerCase() === 'lab_master'
         )
     );
 }
@@ -2646,19 +2687,21 @@ window.addEventListener('popstate', () => {
 });
 
 function userCanPairWhatsApp() {
-    if (!currentUser) return false;
+    const eff = getEffectiveUser();
+    if (!eff) return false;
     if (isMasterUser()) return true;
-    const perms = currentUser.permissions
-        ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+    const perms = eff.permissions
+        ? eff.permissions.split(',').map(p => p.trim()).filter(Boolean)
         : [];
     return perms.includes('whatsapp_pairing');
 }
 
 function userCanViewCameras() {
-    if (!currentUser) return false;
+    const eff = getEffectiveUser();
+    if (!eff) return false;
     if (isMasterUser()) return true;
-    const perms = currentUser.permissions
-        ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+    const perms = eff.permissions
+        ? eff.permissions.split(',').map(p => p.trim()).filter(Boolean)
         : [];
     return perms.includes('cameras');
 }
@@ -2716,9 +2759,10 @@ function openCamerasMonitorWindow() {
 }
 
 function setupUIForRole() {
+    const eff = getEffectiveUser();
     const isMaster = isMasterUser();
-    const permissions = currentUser?.permissions
-        ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+    const permissions = eff?.permissions
+        ? eff.permissions.split(',').map(p => p.trim()).filter(Boolean)
         : [];
     const allTabs = document.querySelectorAll('.nav-tab');
     let firstAllowedTab = null;
@@ -5672,54 +5716,150 @@ async function processWarehouseExcelImport(event) {
 // vanilla.
 
 let currentActiveRole = 'lab_master';
+let _viewAsUsersCache = [];
+let _viewAsRolesCache = [];
 
-// THE SECURITY BOUNCER (Master "View As" Role Simulator)
-function switchRole(role, isInitialLoad = false) {
-    currentActiveRole = role;
-    const roleLower = (role || '').toLowerCase();
+async function populateViewAsDropdown() {
+    if (!isRealMasterUser()) return;
+    const selectEl = document.getElementById('role-simulator');
+    if (!selectEl) return;
 
-    // Select all the sensitive tabs in the sidebar
-    const settingsTab = document.querySelector('.nav-tab[data-tab="settings"]');
-    const financialTab = document.querySelector('.nav-tab[data-tab="financial-overview"]');
-    const historyTab = document.querySelector('.nav-tab[data-tab="transaction-history"]');
+    const prevVal = selectEl.value || 'lab_master';
+    try {
+        const [usersRes, rolesRes] = await Promise.all([
+            apiFetch('/api/auth/users'),
+            apiFetch('/api/auth/roles'),
+        ]);
+        const rawUsers = usersRes.ok ? await usersRes.json() : [];
+        const rawRoles = rolesRes.ok ? await rolesRes.json() : [];
 
-    // Reset simulated tabs to visible first (Master View-As simulator only)
-    if (settingsTab) settingsTab.style.display = 'flex';
-    if (financialTab) financialTab.style.display = 'flex';
-    if (historyTab) historyTab.style.display = 'flex';
+        _viewAsUsersCache = (Array.isArray(rawUsers) ? rawUsers : []).filter(
+            (u) =>
+                !String(u.username || '').toLowerCase().endsWith('_master') &&
+                !String(u.role || '').toLowerCase().endsWith('_master')
+        );
+        _viewAsRolesCache = Array.isArray(rawRoles) ? rawRoles : [];
 
-    // Apply strict rules based on the simulated role
-    if (roleLower === 'lab_master') {
-        // Lab Master sees EVERYTHING. No restrictions.
-        console.log("Logged in as Lab Master");
-    } else if (roleLower === 'admin') {
-        // Admin owns the lab, but doesn't handle software configuration.
-        // Hide: Settings
-        if (settingsTab) settingsTab.style.display = 'none';
+        const escapeOpt = (str) =>
+            String(str || '')
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
 
-        // If they were on the settings tab, kick them out to the dashboard
-        const settingsEl = document.getElementById('settings');
-        if (settingsEl && settingsEl.classList.contains('active-tab')) {
-            document.querySelector('.nav-tab[data-tab="dashboard"]')?.click();
+        let html = `<option value="lab_master">👑 Lab Master (Full Access)</option>`;
+
+        if (_viewAsUsersCache.length > 0) {
+            html += `<optgroup label="👤 Created Users">`;
+            _viewAsUsersCache.forEach((u) => {
+                const permsArr = (u.permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+                const statusTag = u.is_active === false ? ' [Inactive]' : '';
+                html += `<option value="user:${u.id}">👤 ${escapeOpt(u.username)} (${escapeOpt(u.role)} · ${permsArr.length} perms)${statusTag}</option>`;
+            });
+            html += `</optgroup>`;
         }
-    } else if (roleLower === 'user') {
-        // Secretary only handles daily patient flow.
-        // Hide: Settings, Financials, Transaction History
-        if (settingsTab) settingsTab.style.display = 'none';
-        if (financialTab) financialTab.style.display = 'none';
-        if (historyTab) historyTab.style.display = 'none';
 
-        // Kick them out if they are on a forbidden tab
-        const activeTab = document.querySelector('.tab-content.active-tab');
-        if (activeTab && (activeTab.id === 'settings' || activeTab.id === 'financial-overview' || activeTab.id === 'transaction-history')) {
-            document.querySelector('.nav-tab[data-tab="dashboard"]')?.click();
+        if (_viewAsRolesCache.length > 0) {
+            html += `<optgroup label="🎭 Roles (Default Permissions)">`;
+            _viewAsRolesCache.forEach((r) => {
+                const permsArr = (r.default_permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+                html += `<option value="role:${escapeOpt(r.name)}">🎭 Role: ${escapeOpt(r.name)} (${permsArr.length} perms)</option>`;
+            });
+            html += `</optgroup>`;
         }
+
+        selectEl.innerHTML = html;
+        if ([...selectEl.options].some((o) => o.value === prevVal)) {
+            selectEl.value = prevVal;
+            // If currently simulating a user/role whose permissions just changed, re-apply live!
+            if (prevVal !== 'lab_master') {
+                switchRole(prevVal, true);
+            }
+        } else {
+            selectEl.value = 'lab_master';
+            if (window._viewAsSimulation) {
+                switchRole('lab_master', true);
+            }
+        }
+    } catch (err) {
+        console.warn('Could not load users for View As selector:', err);
     }
-    if (typeof renderNotifications === 'function') {
-        renderNotifications();
+}
+window.populateViewAsDropdown = populateViewAsDropdown;
+window.addEventListener('lab:users-updated', () => populateViewAsDropdown());
+window.addEventListener('lab:refresh-security', () => populateViewAsDropdown());
+
+// THE SECURITY BOUNCER (Master "View As" Real Created-User & Role Permission Simulator)
+function switchRole(selection, isInitialLoad = false) {
+    if (!isRealMasterUser()) return;
+    const val = String(selection || 'lab_master').trim();
+    currentActiveRole = val;
+
+    if (val === 'lab_master') {
+        window._viewAsSimulation = null;
+        setupUIForRole();
+        updateUserInfo();
+        if (typeof renderNotifications === 'function') renderNotifications();
+        window.dispatchEvent(new CustomEvent('lab:view-as-changed', { detail: { simulation: null } }));
+        if (!isInitialLoad) {
+            showAlert(t('role_switched', 'Returned to Master view (Full Access).'), 'success');
+        }
+        return;
     }
-    if (!isInitialLoad) {
-        showAlert(t('role_switched', 'Role switched to {role}. Interface updated.', {role: role}), 'success');
+
+    let sim = null;
+    if (val.startsWith('user:')) {
+        const uid = Number(val.slice(5));
+        const foundUser = _viewAsUsersCache.find((u) => Number(u.id) === uid);
+        if (foundUser) {
+            const perms = (foundUser.permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+            sim = {
+                type: 'user',
+                id: foundUser.id,
+                username: foundUser.username,
+                role: foundUser.role || 'user',
+                permissions: perms,
+            };
+        }
+    } else if (val.startsWith('role:')) {
+        const rName = val.slice(5);
+        const foundRole = _viewAsRolesCache.find((r) => String(r.name).toLowerCase() === rName.toLowerCase());
+        if (foundRole) {
+            const perms = (foundRole.default_permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+            sim = {
+                type: 'role',
+                id: `role_${foundRole.name}`,
+                username: `Role: ${foundRole.name}`,
+                role: foundRole.name,
+                permissions: perms,
+            };
+        }
+    } else {
+        // Legacy fallback if called with 'Admin' / 'User'
+        const foundRole = _viewAsRolesCache.find((r) => String(r.name).toLowerCase() === val.toLowerCase());
+        const perms = foundRole
+            ? (foundRole.default_permissions || '').split(',').map((p) => p.trim()).filter(Boolean)
+            : [];
+        sim = {
+            type: 'role',
+            id: `role_${val}`,
+            username: `Role: ${val}`,
+            role: val.toLowerCase(),
+            permissions: perms,
+        };
+    }
+
+    window._viewAsSimulation = sim;
+    setupUIForRole();
+    updateUserInfo();
+    if (typeof renderNotifications === 'function') renderNotifications();
+    window.dispatchEvent(new CustomEvent('lab:view-as-changed', { detail: { simulation: sim } }));
+
+    if (!isInitialLoad && sim) {
+        showAlert(
+            `👁️ Viewing as ${sim.username} (${sim.role}) — showing exact ${sim.permissions.length} granted permission(s).`,
+            'info'
+        );
     }
 }
 
@@ -5729,18 +5869,20 @@ function switchRole(role, isInitialLoad = false) {
 async function initializeUserSecurity() {
     try {
         const userData = currentUser || await (async () => {
-            const response = await fetch('/api/auth/current_user');
+            const response = await apiFetch('/api/auth/current_user');
             return response.ok ? await response.json() : null;
         })();
         if (!userData) return;
+        if (!currentUser) {
+            currentUser = userData;
+            window.currentUser = userData;
+        }
 
         const simulator = document.getElementById('role-simulator-container');
         if (userData.is_master || (userData.id && String(userData.id).startsWith('master_'))) {
-            // UNHIDE the Role Simulator dropdown because Master is logged in
             if (simulator) simulator.style.display = 'flex';
+            await populateViewAsDropdown();
         } else {
-            // Keep the simulator completely hidden for non-masters;
-            // setupUIForRole() already strictly enforces their granted permissions.
             if (simulator) simulator.style.display = 'none';
         }
     } catch (error) {
@@ -6157,6 +6299,105 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 // "Activity Log" (activity-log tab, incl. online-users polling) migrated to React —
 // frontend-lab/src/islands/ActivityLogTab, mounted by react/lab-islands.js.
+
+// Fire-and-forget frontend runtime error capture -> System Logs tab
+let _lastClientErrKey = '';
+let _lastClientErrAt = 0;
+function _reportClientErrorToSystemLogs(message, stack, category) {
+    try {
+        if (!currentUser || !navigator.onLine) return;
+        const msg = String(message || 'Unknown frontend error').slice(0, 1200);
+        const key = `${category}:${msg.slice(0, 120)}`;
+        const now = Date.now();
+        if (key === _lastClientErrKey && now - _lastClientErrAt < 5000) return;
+        _lastClientErrKey = key;
+        _lastClientErrAt = now;
+        fetch('/api/system-logs/client-error', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                level: 'ERROR',
+                category: category || 'js_error',
+                message: msg,
+                stack: String(stack || '').slice(0, 6000),
+                page_url: window.location.pathname + window.location.search,
+            }),
+        }).catch(() => {});
+    } catch {}
+}
+window.addEventListener('error', (event) => {
+    const err = event && event.error;
+    const msg = (err && err.message) || (event && event.message) || 'Unhandled JS error';
+    const stack = (err && err.stack) || `${event?.filename || ''}:${event?.lineno || ''}:${event?.colno || ''}`;
+    _reportClientErrorToSystemLogs(msg, stack, 'js_error');
+});
+window.addEventListener('unhandledrejection', (event) => {
+    const reason = event && event.reason;
+    const msg = reason instanceof Error ? reason.message : String(reason || 'Unhandled Promise rejection');
+    const stack = reason instanceof Error ? reason.stack : '';
+    _reportClientErrorToSystemLogs(msg, stack, 'unhandled_rejection');
+});
+
+// Universal click-outside-to-close + Escape handler for ALL popup modals (React & vanilla)
+let _modalBackdropMouseDownTarget = null;
+document.addEventListener('mousedown', (e) => {
+    const t = e.target;
+    _modalBackdropMouseDownTarget = (t && t.classList && t.classList.contains('modal')) ? t : null;
+});
+
+function _closeModalElement(modalEl) {
+    if (!modalEl || !document.contains(modalEl)) return;
+    if (getComputedStyle(modalEl).display === 'none') return;
+    const closeBtn = modalEl.querySelector(':scope > .modal-content > .close, .close, [data-modal-close]');
+    if (closeBtn && typeof closeBtn.click === 'function') {
+        closeBtn.click();
+    } else {
+        modalEl.style.display = 'none';
+    }
+}
+
+document.addEventListener('click', (e) => {
+    const target = e.target;
+    if (target && target === _modalBackdropMouseDownTarget && target.classList && target.classList.contains('modal')) {
+        // Defer a microtask so any React modal's own backdrop onClick runs first without double-firing
+        setTimeout(() => _closeModalElement(target), 0);
+    }
+    _modalBackdropMouseDownTarget = null;
+});
+
+document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const openModals = Array.from(document.querySelectorAll('.modal')).filter(
+        (el) => getComputedStyle(el).display !== 'none'
+    );
+    if (openModals.length > 0) {
+        _closeModalElement(openModals[openModals.length - 1]);
+    }
+});
+
+function showShiftCloseReturnBanner(contextLabel) {
+    const banner = document.getElementById('shift-close-return-banner');
+    const lbl = document.getElementById('shift-close-return-label');
+    if (lbl) lbl.textContent = contextLabel ? `🔍 Checking ${contextLabel} for Shift Close` : '🔍 Checking records for Shift Close';
+    if (banner) banner.style.display = 'inline-flex';
+}
+window.showShiftCloseReturnBanner = showShiftCloseReturnBanner;
+
+function hideShiftCloseReturnBanner() {
+    const banner = document.getElementById('shift-close-return-banner');
+    if (banner) banner.style.display = 'none';
+}
+window.hideShiftCloseReturnBanner = hideShiftCloseReturnBanner;
+
+function returnToShiftCloseModal() {
+    hideShiftCloseReturnBanner();
+    showTab('day-close');
+    setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('lab:resume-shift-close'));
+    }, 60);
+}
+window.returnToShiftCloseModal = returnToShiftCloseModal;
 
 // Fired once per tab switch (see showTab()) rather than on every background polling GET —
 // that would be noise, not a meaningful "what did they look at". Fire-and-forget: a failed

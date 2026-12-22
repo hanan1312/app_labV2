@@ -30,6 +30,13 @@ declare global {
     isLocalHostOrLan?: () => boolean;
     markOfflineState?: (isOffline: boolean) => void;
     updateOfflineStatusIndicator?: (forceOffline?: boolean | null, syncing?: boolean) => Promise<void>;
+    _viewAsSimulation?: {
+      type: 'user' | 'role';
+      id: number | string;
+      username: string;
+      role: string;
+      permissions: string[];
+    } | null;
     // script_lab.js:4416-4433 — still runs on its own DOMContentLoaded listener and stays the
     // one thing populating the vanilla-scope `availableTests` array that the not-yet-migrated
     // Book Test modal and Excel import/export engine read directly (Test Panels and the

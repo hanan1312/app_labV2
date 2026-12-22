@@ -3,7 +3,7 @@ import re
 import sys
 import math
 from functools import wraps
-from sqlalchemy import create_engine, text, event, or_
+from sqlalchemy import create_engine, text, event, or_, func
 from sqlalchemy.engine import Engine
 from datetime import datetime, date, timedelta
 import time
@@ -50,6 +50,8 @@ from src.models.junctions import (
 )
 from src.models.test_panel import TestPanel, TestPanelItem
 from src.models.camera import LabCamera
+from src.models.system_log import SystemLog
+from src.models.shift_close import ShiftClose
 from src.routes.user import user_bp, admin_required
 from src.routes.patient import patient_bp
 from src.routes.clinic import clinic_bp
@@ -61,6 +63,9 @@ from src.routes.reports import reports_bp, build_report_context
 from src.routes.whatsapp import whatsapp_bp, start_suspended_delivery_worker
 from src.routes.biometric import biometric_bp
 from src.routes.cameras import cameras_bp
+from src.routes.system_logs import system_logs_bp
+from src.routes.shift_close import shift_close_bp
+from src.utils.system_logger import init_system_logger, record_system_log
 from src.utils.error_handlers import register_error_handlers
 from src.utils.audit import (
     log_activity, derive_resource, derive_resource_id, EVENT_TYPE_BY_METHOD,
@@ -83,6 +88,7 @@ from src.utils.access_control import (
     normalize_ip,
     user_can_pair_whatsapp,
     user_can_view_cameras,
+    user_can_confirm_warehouse_bills,
     validate_ip_entries,
 )
 
@@ -114,6 +120,8 @@ app.register_blueprint(reports_bp, url_prefix='/api')
 app.register_blueprint(whatsapp_bp, url_prefix='/api/whatsapp')
 app.register_blueprint(biometric_bp)
 app.register_blueprint(cameras_bp)
+app.register_blueprint(system_logs_bp)
+app.register_blueprint(shift_close_bp)
 
 db.init_app(app)
 
@@ -434,6 +442,7 @@ with app.app_context():
             "ALTER TABLE patient_visits ADD COLUMN approval_status VARCHAR(20)",
             "ALTER TABLE patient_visits ADD COLUMN approved_by VARCHAR(100)",
             "ALTER TABLE patient_visits ADD COLUMN approved_at DATETIME",
+            "ALTER TABLE patient_visits ADD COLUMN last_activity_at VARCHAR(100)",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -609,7 +618,7 @@ with app.app_context():
         db.Model.metadata.create_all(bind=engine, tables=[
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
             SuspendedReportDelivery.__table__, Physician.__table__, FingerprintPunchLog.__table__,
-            LabCamera.__table__,
+            LabCamera.__table__, SystemLog.__table__, ShiftClose.__table__,
         ])
 
         # Clickable / permission-scoped notification metadata on admin_notifications + biometric & camera migrations
@@ -648,6 +657,14 @@ with app.app_context():
                 db.session.rollback()
         # Start background worker that automatically delivers suspended WhatsApp reports once internet returns
         start_suspended_delivery_worker(app)
+        init_system_logger(app)
+        record_system_log(
+            message='Helix Lab server initialized and ready.',
+            level='INFO',
+            source='system',
+            category='startup',
+            app=app,
+        )
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
     '/api/auth/reset-password','/api/auth/policy','/api/biometric/punch',}
 
@@ -666,8 +683,11 @@ def require_permission(permission_name):
             user_id = session.get('user_id')
             if is_session_master():
                 return f(*args, **kwargs)
-            has_permission = UserPermission.query.filter_by(
-                user_id=user_id, permission=permission_name).first() is not None
+            candidates = {permission_name, permission_name.replace('_', '-'), permission_name.replace('-', '_')}
+            has_permission = UserPermission.query.filter(
+                UserPermission.user_id == user_id,
+                UserPermission.permission.in_(candidates),
+            ).first() is not None
             if not has_permission:
                 return jsonify({'error': 'Permission denied'}), 403
             return f(*args, **kwargs)
@@ -2294,10 +2314,14 @@ def save_transaction():
         patient_name=data['patient_name'],
         visit_id=data['transaction_id'],
         date=booking_date,
+        last_activity_at=booking_date,
         status='pending', # Explicitly set this to pending
         referred_by=raw_physician or 'Self',
     )
     db.session.add(new_visit)
+    booked_client = Client.query.get(data['patient_id'])
+    if booked_client:
+        booked_client.updated_at = datetime.utcnow()
     _ensure_physician_in_directory(raw_physician)
 
     # 3. REMOVED: Do not overwrite the patient's test_type or sample_status here anymore!
@@ -2334,12 +2358,14 @@ def get_all_visits():
     if status:
         query = query.filter(PatientVisit.status == status)
 
+    activity_col = func.coalesce(func.nullif(PatientVisit.last_activity_at, ''), PatientVisit.date)
+
     date_from = request.args.get('date_from')
     date_to = request.args.get('date_to')
     if date_from:
-        query = query.filter(PatientVisit.date >= date_from)
+        query = query.filter(activity_col >= date_from)
     if date_to:
-        query = query.filter(PatientVisit.date <= date_to + ' 23:59:59')
+        query = query.filter(activity_col <= date_to + ' 23:59:59')
 
     gender = request.args.get('gender')
     search = request.args.get('search')
@@ -2370,7 +2396,11 @@ def get_all_visits():
             )
             query = query.filter(PatientVisit.id.in_(subq))
 
-    query = query.order_by(PatientVisit.id.desc())
+    sort_dir = (request.args.get('sort') or 'desc').strip().lower()
+    if sort_dir == 'asc':
+        query = query.order_by(activity_col.asc(), PatientVisit.id.asc())
+    else:
+        query = query.order_by(activity_col.desc(), PatientVisit.id.desc())
 
     page = request.args.get('page', type=int)
     total = None
@@ -2420,12 +2450,15 @@ def get_all_visits():
         patient = clients_by_id.get(v.patient_id)
         report_paths = reports_by_visit.get(v.id)
 
+        effective_activity = (v.last_activity_at or '').strip() or v.date
         results.append({
             'id': v.id,
             'visit_id': v.visit_id,
             'patient_id': v.patient_id,
             'patient_name': f'{patient.first_name} {patient.last_name}' if patient else v.patient_name,
             'date': v.date,
+            'last_activity_at': effective_activity,
+            'has_newer_activity': bool(v.last_activity_at and v.date and v.last_activity_at != v.date),
             'tests': [name for _lab_test_id, name in booked],
             # Parallel to 'tests' above (same order) — lab_test_id per booked test, needed to
             # create a LabReferral ("Lab-to-Lab") against a specific test on this visit; kept
@@ -2547,9 +2580,11 @@ def approve_pending_results():
         # workflow exists for — v.status only reaches 'results_delivered_by_link' here, not
         # when results were first entered/uploaded (see save_results()/upload_report()).
         v.status = 'results_delivered_by_link'
+        v.touch_activity()
         patient = clients_by_id.get(v.patient_id)
         if patient:
             patient.sample_status = 'delivered'
+            patient.updated_at = datetime.utcnow()
         results.append({
             'visit_id': v.id,
             'patient_id': v.patient_id,
@@ -2593,8 +2628,12 @@ def collect_sample(visit_id):
     visit = PatientVisit.query.filter_by(visit_id=visit_id).first()
     if visit:
         visit.status = 'collected'
+        visit.touch_activity()
+        patient = Client.query.get(visit.patient_id)
+        if patient:
+            patient.updated_at = datetime.utcnow()
         db.session.commit()
-        return jsonify({"success": True})
+        return jsonify({"success": True, "last_activity_at": visit.last_activity_at})
     return jsonify({"error": "Visit not found"}), 404    
 
 @app.route('/api/transactions', methods=['GET'])
@@ -4519,12 +4558,14 @@ def upload_report():
         else:
             visit.status = 'results_delivered_by_link'
             visit.approval_status = 'not_required'
+        visit.touch_activity()
 
         patient = Client.query.get(visit.patient_id)
         patient_phone = None
 
         if patient:
             patient_phone = patient.phone
+            patient.updated_at = datetime.utcnow()
             if not config.require_results_approval:
                 patient.sample_status = 'delivered'
 
@@ -4844,18 +4885,31 @@ def _is_admin_or_master():
 @app.route('/api/warehouse/bills/<int:bill_id>/status', methods=['PUT'])
 @require_permission('warehouse')
 def update_bill_status(bill_id):
-    """Any warehouse user can move a bill to 'demanded' or 'delivered' — marking stock as
-    physically delivered is a routine receiving-desk action. 'ordered' ("Confirmed") stays
-    admin-only: it's the actual purchase sign-off, the one step in this lifecycle someone
-    other than an admin shouldn't be able to grant themselves."""
+    """Warehouse bill status transitions:
+    - Confirming a bill (`ordered`) requires Admin/Master or `confirm_warehouse_bills` permission.
+    - Marking a bill `delivered` is allowed for regular warehouse users ONLY AFTER the bill
+      has been confirmed (`ordered`) by an Admin or authorized user.
+    - Reverting a confirmed/delivered bill back to `demanded` also requires confirmation authority."""
     data = request.json or {}
     new_status = data.get('status')
     if new_status not in WAREHOUSE_BILL_STATUSES:
         return jsonify({'error': f"Invalid status — must be one of {sorted(WAREHOUSE_BILL_STATUSES)}"}), 400
-    if new_status == 'ordered' and not _is_admin_or_master():
-        return jsonify({'error': 'Only admins can confirm (mark as ordered) a bill'}), 403
+    can_confirm = user_can_confirm_warehouse_bills()
+    if new_status == 'ordered' and not can_confirm:
+        return jsonify({'error': 'Only Admins or authorized users can confirm (mark as ordered) a bill'}), 403
     bill = WarehouseBill.query.get(bill_id)
-    if not bill: return jsonify({'error': 'Bill not found'}), 404
+    if not bill:
+        return jsonify({'error': 'Bill not found'}), 404
+
+    if not can_confirm:
+        if new_status == 'delivered' and bill.status == 'demanded':
+            return jsonify({
+                'error': 'This bill must be confirmed by an Admin or authorized user before it can be marked Delivered.'
+            }), 403
+        if new_status == 'demanded' and bill.status in ('ordered', 'delivered'):
+            return jsonify({
+                'error': 'Only Admins or authorized users can revert a confirmed or delivered bill back to Requested.'
+            }), 403
 
     bill.status = new_status
     db.session.commit()
@@ -4911,17 +4965,29 @@ def create_bulk_bill():
 @app.route('/api/warehouse/bulk-bills/<bulk_bill_id>/status', methods=['PUT'])
 @require_permission('warehouse')
 def update_bulk_bill_status(bulk_bill_id):
-    """Updates every bill in a bulk bill at once — see update_bill_status() for the
-    per-bill equivalent and the demanded/delivered-vs-ordered permission split."""
+    """Updates every bill in a bulk bill at once — enforces the same confirmation rule as
+    update_bill_status(): users without confirmation authority cannot mark unconfirmed bills
+    as Delivered until an Admin or authorized user confirms them first."""
     data = request.json or {}
     new_status = data.get('status')
     if new_status not in WAREHOUSE_BILL_STATUSES:
         return jsonify({'error': f"Invalid status — must be one of {sorted(WAREHOUSE_BILL_STATUSES)}"}), 400
-    if new_status == 'ordered' and not _is_admin_or_master():
-        return jsonify({'error': 'Only admins can confirm (mark as ordered) a bill'}), 403
+    can_confirm = user_can_confirm_warehouse_bills()
+    if new_status == 'ordered' and not can_confirm:
+        return jsonify({'error': 'Only Admins or authorized users can confirm (mark as ordered) a bill'}), 403
     bills = WarehouseBill.query.filter_by(work_order_id=bulk_bill_id).all()
     if not bills:
         return jsonify({'error': 'Bill not found'}), 404
+
+    if not can_confirm:
+        if new_status == 'delivered' and any(b.status == 'demanded' for b in bills):
+            return jsonify({
+                'error': 'This bill must be confirmed by an Admin or authorized user before it can be marked Delivered.'
+            }), 403
+        if new_status == 'demanded' and any(b.status in ('ordered', 'delivered') for b in bills):
+            return jsonify({
+                'error': 'Only Admins or authorized users can revert a confirmed or delivered bill back to Requested.'
+            }), 403
 
     for bill in bills:
         bill.status = new_status
@@ -4971,6 +5037,11 @@ def receive_warehouse_bill(bill_id):
     )
     raw_count = data.get('sub_units_per_box') if 'sub_units_per_box' in data else item.sub_units_per_box
     sub_units_per_box = _parse_optional_int(raw_count, 0)
+    incoming_amount_per_scan = (
+        _parse_optional_float(data.get('amount_per_scan'), 0.0)
+        if 'amount_per_scan' in data
+        else float(item.amount_per_scan or 0.0)
+    )
 
     has_sub_units = bool(
         sub_units_per_box > 0 and (sub_unit_type or sub_units_per_box > 1 or sub_unit_total_amount > 0)
@@ -4982,17 +5053,30 @@ def receive_warehouse_bill(bill_id):
         if sub_units_per_box > 500:
             return jsonify({'error': 'Maximum 500 sub-units (bottles) per box.'}), 400
 
-        # Persist packaging defaults back on item if they weren't filled yet
+        # Persist packaging defaults back on item if they weren't filled yet (or when updated by Admin/Master)
+        is_admin_user = session.get('role') == 'admin' or is_session_master()
         if not item.sub_unit_type and sub_unit_type:
             item.sub_unit_type = sub_unit_type
         if not item.package_unit and package_unit:
             item.package_unit = package_unit
-        if not item.consumption_unit and consumption_unit:
+        if consumption_unit and (not item.consumption_unit or is_admin_user):
             item.consumption_unit = consumption_unit
-        if not item.sub_unit_total_amount and sub_unit_total_amount > 0:
+        if sub_unit_total_amount > 0 and (not item.sub_unit_total_amount or is_admin_user):
             item.sub_unit_total_amount = sub_unit_total_amount
         if (item.sub_units_per_box or 1) <= 1 and sub_units_per_box > 1:
             item.sub_units_per_box = sub_units_per_box
+        if incoming_amount_per_scan > 0:
+            old_step = float(item.amount_per_scan or 0.0)
+            if old_step <= 0 or is_admin_user:
+                item.amount_per_scan = incoming_amount_per_scan
+                if old_step > 0 and abs(incoming_amount_per_scan - old_step) > 1e-6:
+                    log_activity(
+                        'update', resource='warehouse', resource_id=item.id,
+                        description=(
+                            f"Admin updated '{item.name}' amount per scan on receive: "
+                            f"{_fmt_wh_num(old_step)} -> {_fmt_wh_num(incoming_amount_per_scan)} {consumption_unit}"
+                        ),
+                    )
 
         created_batches_payload = []
         today = date.today()
@@ -5391,8 +5475,8 @@ def scan_consume_warehouse_barcode():
             sub.status = 'exhausted'
             sub.finished_at = datetime.utcnow()
             memo = (
-                f"🧪 {item_name} — {singular} {unit_pos} ({sub.barcode}) FINISHED! "
-                f"Full {_fmt_wh_num(sub.total_amount)} {cons_unit} consumed across {sub.scans_count} scan(s). "
+                f"🧪 {item_name} — {singular} {unit_pos} ({sub.barcode}) FINISHED after {sub.scans_count} scan(s) "
+                f"(total {_fmt_wh_num(sub.total_amount)} {cons_unit} at {_fmt_wh_num(step)} {cons_unit}/scan). "
                 f"Bottle barcode is now expired."
             )
             sub.finished_memo = memo

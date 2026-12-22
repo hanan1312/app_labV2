@@ -7,6 +7,8 @@ export interface VisitRow {
   patient_id: number;
   patient_name: string;
   date: string;
+  last_activity_at?: string;
+  has_newer_activity?: boolean;
   tests: string[];
   completed_tests?: string[];
   status: string;
@@ -178,6 +180,8 @@ export default function VisitsTable({
   onRowClick,
   onBulkDelete,
   extraBulkAction,
+  sortOrder,
+  onToggleSortOrder,
   exportFilename,
   containerId,
   t,
@@ -199,6 +203,8 @@ export default function VisitsTable({
   // (.visit-checkbox) — so this is a from-scratch (but intent-faithful) implementation, not a
   // port of working code.
   extraBulkAction?: { label: string; onClick: (selectedIds: number[]) => void };
+  sortOrder?: 'desc' | 'asc';
+  onToggleSortOrder?: () => void;
   exportFilename: string;
   containerId: string;
   t: TFunc;
@@ -243,33 +249,46 @@ export default function VisitsTable({
 
   return (
     <>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15, gap: 8, flexWrap: 'wrap' }}>
         <h3 style={{ margin: 0, color: 'var(--text)' }}>{title}</h3>
-        {selected.size > 0 && extraBulkAction && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginLeft: 'auto' }}>
+          {selected.size > 0 && extraBulkAction && (
+            <button
+              className="btn"
+              style={{ background: 'var(--ok)', color: 'white', padding: '6px 12px', fontSize: 12 }}
+              onClick={() => extraBulkAction.onClick([...selected])}
+            >
+              {extraBulkAction.label}
+            </button>
+          )}
+          {selected.size > 0 && (
+            <button
+              className="btn btn-danger"
+              style={{ padding: '6px 12px', fontSize: 12 }}
+              onClick={onBulkDelete}
+            >
+              🗑️ <span>{t('actions.delete_selected', 'Delete Selected')}</span>
+            </button>
+          )}
+          {onToggleSortOrder && (
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ borderColor: 'var(--teal)', color: 'var(--teal)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 5 }}
+              onClick={onToggleSortOrder}
+              title="Toggle sorting between Newest → Oldest and Oldest → Newest"
+            >
+              {sortOrder === 'asc' ? '⬆️ Oldest → Newest' : '⬇️ Newest → Oldest'}
+            </button>
+          )}
           <button
-            className="btn"
-            style={{ background: 'var(--ok)', color: 'white', padding: '6px 12px', fontSize: 12, marginLeft: 'auto', marginRight: 8 }}
-            onClick={() => extraBulkAction.onClick([...selected])}
+            className="btn ghost"
+            style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}
+            onClick={(e) => window.exportTableToExcel(e.currentTarget, exportFilename, `#${containerId} .table-container`)}
           >
-            {extraBulkAction.label}
+            📥 <span>{t('actions.export_excel', 'Export to Excel')}</span>
           </button>
-        )}
-        {selected.size > 0 && (
-          <button
-            className="btn btn-danger"
-            style={{ padding: '6px 12px', fontSize: 12, marginLeft: extraBulkAction ? 0 : 'auto', marginRight: 8 }}
-            onClick={onBulkDelete}
-          >
-            🗑️ <span>{t('actions.delete_selected', 'Delete Selected')}</span>
-          </button>
-        )}
-        <button
-          className="btn ghost"
-          style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '6px 12px', fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 }}
-          onClick={(e) => window.exportTableToExcel(e.currentTarget, exportFilename, `#${containerId} .table-container`)}
-        >
-          📥 <span>{t('actions.export_excel', 'Export to Excel')}</span>
-        </button>
+        </div>
       </div>
       <div id={containerId} className="table-container">
         <table>
@@ -279,7 +298,18 @@ export default function VisitsTable({
                 <input type="checkbox" checked={allChecked} onChange={(e) => onToggleAll(e.target.checked)} />
               </th>
               <th>{t('alerts.th_hash', '#')}</th>
-              <th>{t('alerts.th_date_created', 'Date Created')}</th>
+              <th
+                onClick={onToggleSortOrder}
+                style={onToggleSortOrder ? { cursor: 'pointer', userSelect: 'none', whiteSpace: 'nowrap' } : undefined}
+                title={onToggleSortOrder ? 'Click to switch between Newest → Oldest and Oldest → Newest' : undefined}
+              >
+                {t('alerts.th_date_created', 'Date & Time')}
+                {onToggleSortOrder && (
+                  <span style={{ marginLeft: 5, color: 'var(--teal)', fontSize: 11 }}>
+                    {sortOrder === 'asc' ? '▲' : '▼'}
+                  </span>
+                )}
+              </th>
               <th>{t('alerts.th_trans_id', 'Trans ID')}</th>
               <th>{t('alerts.th_patient', 'Patient')}</th>
               <th>{t('alerts.th_phone', 'Phone')}</th>
@@ -332,7 +362,23 @@ export default function VisitsTable({
                       )}
                     </td>
                     <td>{startIndex + index + 1}</td>
-                    <td style={{ color: 'var(--muted)' }}>{window.formatCairoDateTime(row.date, false)}</td>
+                    <td
+                      style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}
+                      title={
+                        row.has_newer_activity && row.date
+                          ? `Latest process: ${window.formatCairoDateTime(row.last_activity_at || row.date, false)} · Originally created: ${window.formatCairoDateTime(row.date, false)}`
+                          : undefined
+                      }
+                    >
+                      <div style={{ color: row.has_newer_activity ? 'var(--text)' : 'var(--muted)', fontWeight: row.has_newer_activity ? 600 : 400 }}>
+                        {window.formatCairoDateTime(row.last_activity_at || row.date, false)}
+                      </div>
+                      {row.has_newer_activity && (
+                        <div style={{ fontSize: 10, color: 'var(--teal)', marginTop: 1 }}>
+                          ⚡ Updated
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <strong>{row.visit_id}</strong>
                       {row.offline_queued && (

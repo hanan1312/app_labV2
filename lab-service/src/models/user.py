@@ -200,8 +200,17 @@ class PatientVisit(db.Model):
     approval_status = db.Column(db.String(20))
     approved_by = db.Column(db.String(100))  # session username/master id — no real User row to FK for master_* sessions
     approved_at = db.Column(db.DateTime)
+    # Latest process timestamp in Cairo wall-clock 'YYYY-MM-DD HH:MM:SS' (updated whenever a
+    # sample is collected, results entered, PDF uploaded, approved, or resent) so an older
+    # record rises to the front of Dashboard tables with the exact time the latest process occurred.
+    last_activity_at = db.Column(db.String(100))
     # test_names/report_url used to live here (JSON string / comma-separated paths); now in
     # visit_tests/visit_reports (see src/models/junctions.py, get_visit_test_names()/get_visit_report_url())
+
+    def touch_activity(self, timestamp=None):
+        """Record the latest Cairo date+time a process occurred on this visit."""
+        from src.utils.timezone import now_cairo
+        self.last_activity_at = timestamp or now_cairo().strftime('%Y-%m-%d %H:%M:%S')
 
 
 class WarehouseItem(db.Model):

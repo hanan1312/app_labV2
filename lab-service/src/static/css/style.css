@@ -762,6 +762,119 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
     100% { background-position: -200% 0; }
 }
 
+/* Financial Tab: Dashed "Configure New Graph" Staging Frame */
+.fin-new-graph-frame {
+    margin-bottom: 20px;
+    border: 2px dashed var(--border-strong);
+    border-radius: 16px;
+    background: linear-gradient(135deg, rgba(45, 212, 191, 0.05), rgba(56, 189, 248, 0.04));
+    transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+.fin-new-graph-frame:hover {
+    border-color: var(--teal);
+    background: linear-gradient(135deg, rgba(45, 212, 191, 0.1), rgba(56, 189, 248, 0.08));
+    box-shadow: 0 10px 28px -16px var(--accent-glow);
+}
+.fin-new-graph-frame.has-preview {
+    border-color: var(--teal);
+    background: var(--surface);
+    padding: 20px;
+    box-shadow: 0 12px 32px -18px var(--accent-glow);
+}
+.fin-new-graph-trigger {
+    width: 100%;
+    padding: 26px 20px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    text-align: center;
+    font-family: inherit;
+}
+.fin-new-graph-plus {
+    width: 44px;
+    height: 44px;
+    border-radius: 12px;
+    display: grid;
+    place-items: center;
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--teal);
+    background: var(--accent-soft);
+    border: 1px dashed var(--teal);
+    transition: transform 0.18s ease, background 0.18s ease;
+}
+.fin-new-graph-frame:hover .fin-new-graph-plus {
+    transform: scale(1.08);
+    background: rgba(45, 212, 191, 0.22);
+}
+.fin-new-graph-label {
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text);
+}
+.fin-new-graph-hint {
+    font-size: 12.5px;
+    color: var(--muted);
+    max-width: 560px;
+    line-height: 1.45;
+}
+.fin-staged-graph-wrap {
+    width: 100%;
+}
+.fin-section-heading {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin: 22px 0 12px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+}
+.fin-section-heading:first-of-type {
+    margin-top: 4px;
+}
+.fin-section-heading-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: var(--text);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    letter-spacing: -0.01em;
+}
+.fin-section-heading-sub {
+    margin: 3px 0 0;
+    font-size: 12.5px;
+    color: var(--muted);
+}
+.fin-load-more-bar {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 10px 0 24px;
+    padding: 18px 20px;
+    border-radius: 14px;
+    border: 1px dashed var(--border-strong);
+    background: var(--subpanel-bg);
+}
+.fin-load-more-actions {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
 /* =========================================
    SETTINGS PAGE STYLES
    ========================================= */

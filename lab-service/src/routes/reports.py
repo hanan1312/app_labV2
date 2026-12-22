@@ -495,6 +495,9 @@ def save_results(visit_id):
             visit.approval_status = 'not_required'
     else:
         visit.status = 'partially_delivered'
+    visit.touch_activity()
+    if patient:
+        patient.updated_at = datetime.utcnow()
     db.session.commit()
 
     base_url = request.host_url

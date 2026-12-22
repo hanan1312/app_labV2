@@ -348,9 +348,9 @@ const TAB_GUIDES: Record<string, TabGuide> = {
       'ازاي أتابع التحاليل المحوّلة لمعامل خارجية (Lab-to-Lab)؟',
     ],
     overviewEn:
-      '🗓️ **Day Close:** Daily cash reconciliation comparing cash/card collections against expenses, plus managing **Lab-to-Lab External Referrals** (tracking sent samples, received results, and marking external lab fees paid).',
+      '🗓️ **Day Close & Shift Handover:** Click **🔒 Close Shift** before Lab-to-Lab to enter drawer Cash, Visa, Wallet, Unpaid patient balances, and shift payments, compare side-by-side against System totals (highlighting `+ve` / `-ve` differences), and add feedback comments. Submitted shifts lock automatically until an **Admin approves an edit**. Regular users see Shift Close & Lab-to-Lab; Admins see full daily financials & audits.',
     overviewAr:
-      '🗓️ **إغلاق اليومية (Day Close):** مراجعة وتقفيل إيرادات ومصروفات اليوم، ومتابعة التحاليل المحوّلة لمعامل خارجية (**Lab-to-Lab**) واستلام نتائجها وسداد رسومها.',
+      '🗓️ **إغلاق اليومية وتقفيل الشفت (Day Close):** اضغط **🔒 تقفيل الشفت** قبل قسم التحويلات لإدخال الكاش والفيزا والمحافظ والمتبقي ومصروفات الشفت ومقارنتها تلقائياً بإجمالي النظام مع إظهار الفروقات (`+` أو `−`) وإضافة تعليق تفسيري. يُقفل الشفت بعد الإرسال ولا يُعدّل إلا بموافقة **المدير**. الموظف يرى تقفيل الشفت والتحويلات، والمدير يرى كافة التفاصيل.',
   },
   warehouse: {
     title: 'Warehouse & Barcodes',
@@ -467,6 +467,23 @@ const TAB_GUIDES: Record<string, TabGuide> = {
       '🕵️ **Activity Log:** Complete audit trail recording who created, updated, scanned, approved, disposed, or changed key records (including Admin changes to Warehouse Amount/Scan, A/B tests, and suspended report recoveries).',
     overviewAr:
       '🕵️ **سجل النشاطات (Activity Log):** سجل تدقيق كامل يوثّق من قام بإنشاء أو تعديل أو اعتماد أو مسح أو إرسال العمليات المهمة بالتاريخ والوقت واسم المستخدم.',
+  },
+  'system-logs': {
+    title: 'System Logs & Diagnostics',
+    titleAr: 'سجلات النظام والأخطاء',
+    icon: '📜',
+    quickQuestions: [
+      'How do I download logs by hours, day, month, or year?',
+      'What errors and system events are tracked here?',
+    ],
+    quickQuestionsAr: [
+      'ازاي أحمّل سجلات النظام حسب الساعات أو اليوم أو الشهر أو السنة؟',
+      'إيه الأخطاء وأحداث النظام اللي بتتسجل هنا؟',
+    ],
+    overviewEn:
+      '📜 **System Logs:** Tracks backend Python exceptions, frontend JS errors, HTTP 4xx/5xx failures, API write latencies, and integration logs. Filter by **Hours**, **Day**, **Month**, **Year**, Level, or Source, inspect stack traces on click, and click **⬇️ Download Logs** (.LOG / .CSV / .JSON) to export all matching entries.',
+    overviewAr:
+      '📜 **سجلات النظام والأخطاء (System Logs):** تتابع أخطاء الخادم والواجهة وطلبات HTTP وسرعة الاستجابة. فلتر حسب **الساعات** أو **اليوم** أو **الشهر** أو **السنة** والمستوى والمصدر، واضغط على أي سجل لعرض التفاصيل، أو اضغط **⬇️ تحميل السجلات** بصيغة LOG / CSV / JSON.',
   },
   whatsapp: {
     title: 'WhatsApp Gateway & Messaging',

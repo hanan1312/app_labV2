@@ -21,6 +21,7 @@ import TransactionHistoryTab from './islands/TransactionHistoryTab/TransactionHi
 import FinancialOverviewTab from './islands/FinancialOverviewTab/FinancialOverviewTab';
 import PaymentsTab from './islands/PaymentsTab/PaymentsTab';
 import DayCloseTab from './islands/DayCloseTab/DayCloseTab';
+import SystemLogsTab from './islands/SystemLogsTab/SystemLogsTab';
 import AppAssistantChat from './islands/AppAssistant/AppAssistantChat';
 
 // Each migrated tab in index_lab.html gets one mount point, keyed here by its container id.
@@ -49,6 +50,7 @@ const islands: Record<string, ComponentType> = {
   'financial-overview-react-root': FinancialOverviewTab,
   'payments-react-root': PaymentsTab,
   'day-close-react-root': DayCloseTab,
+  'system-logs-react-root': SystemLogsTab,
   'app-assistant-react-root': AppAssistantChat,
 };
 

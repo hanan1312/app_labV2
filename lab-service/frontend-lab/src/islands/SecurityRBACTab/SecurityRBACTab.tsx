@@ -155,7 +155,10 @@ export default function SecurityRBACTab() {
   const [handlingReqId, setHandlingReqId] = useState<number | null>(null);
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
-  const reload = () => setRefreshTick((n) => n + 1);
+  const reload = () => {
+    setRefreshTick((n) => n + 1);
+    window.dispatchEvent(new CustomEvent('lab:users-updated'));
+  };
 
   useEffect(() => {
     const onRefresh = () => setRefreshTick((n) => n + 1);
@@ -222,6 +225,10 @@ export default function SecurityRBACTab() {
     const allOptions = [
       ...readTabPermissionOptions(),
       { key: 'approve_results', label: t('alerts.approve_results_permission', 'Approve Pending Results (Check)') },
+      {
+        key: 'confirm_warehouse_bills',
+        label: t('alerts.confirm_warehouse_bills_permission', 'Confirm Warehouse Bills (Approve Requested Bills)'),
+      },
       {
         key: 'cameras',
         label: t('alerts.cameras_permission', 'Live Cameras Monitor (Split Window & Topbar Button)'),

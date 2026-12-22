@@ -256,3 +256,35 @@ def user_can_manage_cameras():
         )
     except Exception:
         return False
+
+
+def user_can_view_system_logs():
+    """True if current user is Master or has `system-logs` permission."""
+    uid = session.get('user_id')
+    if not uid:
+        return False
+    if is_session_master():
+        return True
+    try:
+        return (
+            UserPermission.query.filter_by(user_id=int(uid), permission='system-logs').first()
+            is not None
+        )
+    except Exception:
+        return False
+
+
+def user_can_confirm_warehouse_bills():
+    """True if current user is Master, Admin, or has `confirm_warehouse_bills` permission."""
+    uid = session.get('user_id')
+    if not uid:
+        return False
+    if is_session_master() or (session.get('role') or '').lower() == 'admin':
+        return True
+    try:
+        return (
+            UserPermission.query.filter_by(user_id=int(uid), permission='confirm_warehouse_bills').first()
+            is not None
+        )
+    except Exception:
+        return False

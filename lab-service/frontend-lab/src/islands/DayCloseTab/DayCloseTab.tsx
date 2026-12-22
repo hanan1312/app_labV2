@@ -4,8 +4,10 @@ import { useTranslations } from '../../lib/i18n';
 import LogReferralModal from './LogReferralModal';
 import EditReferralModal from './EditReferralModal';
 import DetailModal from './DetailModal';
+import ShiftCloseSection from './ShiftCloseSection';
 import { onNavTabClick } from '../../lib/onNavTabClick';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 
 export interface ReferralRow {
   id: number;
@@ -92,6 +94,7 @@ interface DetailState {
 
 export default function DayCloseTab() {
   const { t } = useTranslations();
+  const { isAdmin } = useCurrentUser();
   const [date, setDate] = useState(todayStr());
   const [summary, setSummary] = useState<DayCloseSummary>(EMPTY);
   const [loading, setLoading] = useState(false);
@@ -269,6 +272,8 @@ export default function DayCloseTab() {
         <div className="glass-panel" style={{ padding: 30, textAlign: 'center', color: 'var(--muted)' }}>{t('generic.loading', 'Loading...')}</div>
       ) : (
         <>
+          {isAdmin && (
+            <>
           <div style={{ display: 'flex', gap: 15, marginBottom: 20, flexWrap: 'wrap' }}>
             <div
               className="card clickable-card"
@@ -445,6 +450,10 @@ export default function DayCloseTab() {
               )}
             </div>
           </div>
+            </>
+          )}
+
+          <ShiftCloseSection date={date} onDateChange={setDate} onRefreshDayClose={load} />
 
           <div className="glass-panel" style={{ padding: 18, ...sectionStyle }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>

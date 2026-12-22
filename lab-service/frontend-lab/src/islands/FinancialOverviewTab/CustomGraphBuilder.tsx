@@ -591,6 +591,7 @@ export function DynamicCustomChart({
 export function CustomGraphModal({
   initial,
   isEditing,
+  saveLabel,
   source,
   tokens,
   onSave,
@@ -599,6 +600,7 @@ export function CustomGraphModal({
 }: {
   initial: CustomChartConfig;
   isEditing: boolean;
+  saveLabel?: string;
   source: AnalyticsDatasetSource;
   tokens: ThemeTokens;
   onSave: (cfg: CustomChartConfig) => void;
@@ -885,7 +887,7 @@ export function CustomGraphModal({
               Cancel
             </button>
             <button type="button" className="btn" onClick={() => onSave(draft)}>
-              💾 {isEditing ? 'Save Changes' : 'Add Graph to Dashboard'}
+              {saveLabel || (isEditing ? '💾 Save Changes' : '✨ Preview in Frame')}
             </button>
           </div>
         </div>

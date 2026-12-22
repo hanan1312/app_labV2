@@ -48,7 +48,8 @@
     { "id": "settings",            "category": "admin",     "label": "Settings",            "icon": "⚙️", "enabled": true, "order": 0, "i18nKey": "sidebar.settings" },
     { "id": "whatsapp",            "category": "admin",     "label": "WhatsApp",            "icon": "💬", "enabled": true, "order": 1, "i18nKey": "sidebar.whatsapp" },
     { "id": "security",            "category": "admin",     "label": "Security",           "icon": "🔒", "enabled": true, "order": 2, "i18nKey": "sidebar.security" },
-    { "id": "activity-log",        "category": "admin",     "label": "Activity Log",        "icon": "🕵️", "enabled": true, "order": 3, "i18nKey": "sidebar.activity_log" }
+    { "id": "activity-log",        "category": "admin",     "label": "Activity Log",        "icon": "🕵️", "enabled": true, "order": 3, "i18nKey": "sidebar.activity_log" },
+    { "id": "system-logs",         "category": "admin",     "label": "System Logs",         "icon": "📜", "enabled": true, "order": 4, "i18nKey": "sidebar.system_logs" }
   ],
 
   "entities": {

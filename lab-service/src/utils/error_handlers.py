@@ -2,9 +2,11 @@ import os
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from flask import has_app_context, jsonify
-from werkzeug.exceptions import HTTPException
 import logging
+import traceback
+from flask import has_app_context, jsonify, request
+from werkzeug.exceptions import HTTPException
+from src.utils.system_logger import record_system_log
 
 
 def _get_smtp_config():
@@ -81,6 +83,14 @@ def register_error_handlers(app):
         }).data
         response.content_type = "application/json"
         log.warning(f"{e.name}: {e.description}")
+        record_system_log(
+            message=f"{e.code} {e.name}: {e.description}",
+            level='ERROR' if (e.code or 0) >= 500 else 'WARNING',
+            source='http',
+            category=f'http_{e.code or "err"}',
+            details=f"Path: {getattr(request, 'full_path', '')}",
+            status_code=e.code,
+        )
         return response
 
     @app.errorhandler(Exception)
@@ -88,6 +98,14 @@ def register_error_handlers(app):
         """Handle any other unhandled exceptions."""
         # Log the full exception for debugging
         log.exception("An unhandled exception occurred")
+        record_system_log(
+            message=f"Unhandled {type(e).__name__}: {str(e)}",
+            level='CRITICAL',
+            source='backend',
+            category='unhandled_exception',
+            details=traceback.format_exc(),
+            status_code=500,
+        )
         
         # Return a generic 500 error to the client
         return jsonify({

@@ -224,6 +224,19 @@ const BUILTIN_CHART_SEEDS: Record<BuiltInChartId, Omit<CustomChartConfig, 'id'>>
   },
 };
 
+const GRAPHS_PAGE_SIZE = 5;
+
+const BUILTIN_CHART_ORDER: BuiltInChartId[] = [
+  'cashflow',
+  'payment_methods',
+  'monthly_12m',
+  'expense_categories',
+  'test_relation',
+  'weekday_relation',
+  'flow',
+  'insights',
+];
+
 function makeBlankChartConfig(): CustomChartConfig {
   return {
     id: `custom_${Date.now()}`,
@@ -272,8 +285,11 @@ export default function FinancialOverviewTab() {
   const [builtInOverrides, setBuiltInOverrides] = useState<Record<string, CustomChartConfig>>({});
   const [hiddenBuiltInIds, setHiddenBuiltInIds] = useState<string[]>([]);
   const [dashboardPinnedIds, setDashboardPinnedIds] = useState<string[]>([]);
+  const [stagedNewGraph, setStagedNewGraph] = useState<CustomChartConfig | null>(null);
+  const [visibleGraphCount, setVisibleGraphCount] = useState<number>(GRAPHS_PAGE_SIZE);
   const [builderTarget, setBuilderTarget] = useState<
     | { kind: 'new'; initial: CustomChartConfig }
+    | { kind: 'staged'; initial: CustomChartConfig }
     | { kind: 'custom'; initial: CustomChartConfig }
     | { kind: 'builtin'; builtInId: BuiltInChartId; initial: CustomChartConfig }
     | null
@@ -415,9 +431,14 @@ export default function FinancialOverviewTab() {
 
   function handleSaveFromBuilder(cfg: CustomChartConfig) {
     if (!builderTarget) return;
-    if (builderTarget.kind === 'new') {
-      persistChartLayout([...customCharts, cfg], builtInOverrides, hiddenBuiltInIds);
-      window.showAlert('Custom graph added to dashboard!', 'success');
+    if (builderTarget.kind === 'new' || builderTarget.kind === 'staged') {
+      // Display the newly configured graph inside the dashed staging frame first;
+      // user clicks "Confirm & Add to Graphs" to finalize it into the dashboard graphs.
+      setStagedNewGraph(cfg);
+      window.showAlert(
+        t('financials.graph_staged_preview', 'Graph ready in preview frame — review it and click Confirm to add to your graphs!'),
+        'info'
+      );
     } else if (builderTarget.kind === 'custom') {
       const nextCustom = customCharts.map((c) => (c.id === cfg.id ? cfg : c));
       persistChartLayout(nextCustom, builtInOverrides, hiddenBuiltInIds);
@@ -428,6 +449,20 @@ export default function FinancialOverviewTab() {
       window.showAlert('Graph customization saved!', 'success');
     }
     setBuilderTarget(null);
+  }
+
+  function handleConfirmStagedGraph() {
+    if (!stagedNewGraph) return;
+    const finalized: CustomChartConfig = {
+      ...stagedNewGraph,
+      id: stagedNewGraph.id || `custom_${Date.now()}`,
+    };
+    persistChartLayout([finalized, ...customCharts], builtInOverrides, hiddenBuiltInIds);
+    setStagedNewGraph(null);
+    window.showAlert(
+      t('financials.graph_confirmed_added', 'Graph confirmed and added to your Financial graphs!'),
+      'success'
+    );
   }
 
   function handleRestoreDefaults() {
@@ -568,11 +603,12 @@ export default function FinancialOverviewTab() {
     );
   }
 
-  function renderOverriddenCard(id: BuiltInChartId, height = 290) {
+  function renderOverriddenCard(id: BuiltInChartId, height = 290, isFullSpan = false) {
     const cfg = builtInOverrides[id];
     if (!cfg) return null;
+    const full = cfg.span === 'full' || isFullSpan;
     return (
-      <div className="fin-chart-card">
+      <div key={`builtin-${id}`} className={`fin-chart-card${full ? ' fin-span-full' : ''}`}>
         <div className="fin-chart-head">
           <div>
             <h3 className="fin-chart-title">✨ {resolveChartTitle(cfg)}</h3>
@@ -588,6 +624,506 @@ export default function FinancialOverviewTab() {
       </div>
     );
   }
+
+  function renderCustomGraphCard(cfg: CustomChartConfig) {
+    return (
+      <div
+        key={`custom-${cfg.id}`}
+        className={`fin-chart-card${cfg.span === 'full' ? ' fin-span-full' : ''}`}
+      >
+        <div className="fin-chart-head">
+          <div>
+            <h3 className="fin-chart-title">✨ {resolveChartTitle(cfg)}</h3>
+            <p className="fin-chart-subtitle">Custom Graph · {rangeName}</p>
+          </div>
+          <div className="fin-card-actions">
+            <button
+              type="button"
+              className={`fin-icon-action${dashboardPinnedIds.includes(cfg.id) ? ' pinned' : ''}`}
+              title={
+                dashboardPinnedIds.includes(cfg.id)
+                  ? 'Shown on Main Dashboard (click to remove)'
+                  : 'Show this graph on Main Dashboard'
+              }
+              onClick={() => handleTogglePinToDashboard(cfg.id)}
+            >
+              📌
+            </button>
+            <button
+              type="button"
+              className="fin-icon-action"
+              title="Edit custom graph relation, type, or axes"
+              onClick={() => setBuilderTarget({ kind: 'custom', initial: { ...cfg } })}
+            >
+              ✏️
+            </button>
+            <button
+              type="button"
+              className="fin-icon-action danger"
+              title="Delete custom graph"
+              onClick={() => handleDeleteCustomChart(cfg.id)}
+            >
+              🗑️
+            </button>
+          </div>
+        </div>
+        <div style={{ position: 'relative', height: 300, width: '100%' }}>
+          <DynamicCustomChart config={cfg} source={data!} tokens={tokens} />
+        </div>
+      </div>
+    );
+  }
+
+  function renderBuiltInGraphCard(id: BuiltInChartId) {
+    const defaultSpanFull = BUILTIN_CHART_SEEDS[id].span === 'full';
+    if (builtInOverrides[id]) {
+      return renderOverriddenCard(id, 295, builtInOverrides[id].span === 'full');
+    }
+
+    switch (id) {
+      case 'cashflow':
+        return (
+          <div key="builtin-cashflow" className={`fin-chart-card${defaultSpanFull ? ' fin-span-full' : ''}`}>
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">
+                  💹{' '}
+                  {timelineMode === 'profit'
+                    ? t('financials.cashflow_profit_title', 'Cash Flow & Net Profit Timeline')
+                    : t('financials.billing_collection_title', 'Billed vs. Collected vs. Outstanding')}
+                </h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.cashflow_subtitle', 'Comparing inflows, outflows, and net profitability across')} {rangeName}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="fin-mini-tabs">
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${timelineMode === 'profit' ? ' active' : ''}`}
+                    onClick={() => setTimelineMode('profit')}
+                  >
+                    {t('financials.mode_profit', 'Revenue vs Profit')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${timelineMode === 'collections' ? ' active' : ''}`}
+                    onClick={() => setTimelineMode('collections')}
+                  >
+                    {t('financials.mode_collections', 'Billed vs Collected')}
+                  </button>
+                </div>
+                {renderBuiltInCardActions('cashflow')}
+              </div>
+            </div>
+            <div style={{ position: 'relative', height: 300, width: '100%' }}>
+              <CashFlowComboChart data={data!.timeline} mode={timelineMode} tokens={tokens} />
+            </div>
+          </div>
+        );
+
+      case 'payment_methods':
+        return (
+          <div key="builtin-payment_methods" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">💳 {t('financials.payment_methods', 'Payment Methods Mix')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.payment_methods_sub', 'Share of collected cash by channel')}
+                </p>
+              </div>
+              {renderBuiltInCardActions('payment_methods')}
+            </div>
+            {data!.payment_methods.length === 0 ? (
+              <p style={{ color: 'var(--muted)', textAlign: 'center', margin: 'auto' }}>No transactions in this range.</p>
+            ) : (
+              <>
+                <div style={{ position: 'relative', height: 195, width: '100%' }}>
+                  <SimpleDoughnutChart
+                    labels={data!.payment_methods.map((p) => p.method)}
+                    values={data!.payment_methods.map((p) => p.collected)}
+                    tokens={tokens}
+                  />
+                </div>
+                <div className="fin-breakdown-list">
+                  {data!.payment_methods.map((pm, idx) => (
+                    <div key={pm.method} className="fin-breakdown-row">
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text)', fontWeight: 600 }}>
+                        <span className="fin-dot" style={{ background: PALETTE[idx % PALETTE.length] }} />
+                        {pm.method} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({pm.count})</span>
+                      </span>
+                      <span style={{ fontWeight: 700, color: 'var(--text)' }}>
+                        {formatMoney(pm.collected)} EGP{' '}
+                        <span style={{ color: 'var(--muted)', fontWeight: 500 }}>
+                          ({((pm.collected / pmTotal) * 100).toFixed(0)}%)
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        );
+
+      case 'monthly_12m':
+        return (
+          <div key="builtin-monthly_12m" className={`fin-chart-card${defaultSpanFull ? ' fin-span-full' : ''}`}>
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">📅 {t('financials.monthly_12m_title', '12-Month Revenue, Expenses & Profit Margin')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.monthly_12m_sub', 'Year-round seasonality comparing collected inflows against operating expenses & margin %')}
+                </p>
+              </div>
+              {renderBuiltInCardActions('monthly_12m')}
+            </div>
+            <div style={{ position: 'relative', height: 290, width: '100%' }}>
+              <MonthlyPerformanceComboChart data={data!.monthly_12m} tokens={tokens} />
+            </div>
+          </div>
+        );
+
+      case 'expense_categories':
+        return (
+          <div key="builtin-expense_categories" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">🧾 {t('financials.expense_breakdown', 'Expense Breakdown')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.expense_breakdown_sub', 'Where money goes across categories')}
+                </p>
+              </div>
+              {renderBuiltInCardActions('expense_categories')}
+            </div>
+            {data!.expense_categories.length === 0 ? (
+              <p style={{ color: 'var(--muted)', textAlign: 'center', margin: 'auto' }}>
+                {t('financials.no_expenses', 'No expenses recorded in this period.')}
+              </p>
+            ) : (
+              <>
+                <div style={{ position: 'relative', height: 185, width: '100%' }}>
+                  <SimpleDoughnutChart
+                    labels={data!.expense_categories.map((e) => e.category)}
+                    values={data!.expense_categories.map((e) => e.amount)}
+                    colors={['#ef6b6b', '#f4b860', '#a78bfa', '#f472b6', '#38bdf8', '#fb923c']}
+                    tokens={tokens}
+                  />
+                </div>
+                <div className="fin-breakdown-list">
+                  {data!.expense_categories.map((ec, idx) => {
+                    const expColors = ['#ef6b6b', '#f4b860', '#a78bfa', '#f472b6', '#38bdf8', '#fb923c'];
+                    return (
+                      <div key={ec.category} className="fin-breakdown-row">
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, textTransform: 'capitalize', color: 'var(--text)', fontWeight: 600 }}>
+                          <span className="fin-dot" style={{ background: expColors[idx % expColors.length] }} />
+                          {ec.category.replace(/_/g, ' ')} ({ec.count})
+                        </span>
+                        <span style={{ fontWeight: 700, color: 'var(--danger)' }}>
+                          {formatMoney(ec.amount)} EGP ({((ec.amount / expTotal) * 100).toFixed(0)}%)
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
+        );
+
+      case 'test_relation':
+        return (
+          <div key="builtin-test_relation" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">🧪 {t('financials.test_relation_title', 'Test Revenue vs. Order Demand Relation')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.test_relation_sub', 'Bars = Revenue (EGP) · Line = Times Ordered — spot high-margin vs high-volume tests')}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="fin-mini-tabs">
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${testSortMode === 'revenue' ? ' active' : ''}`}
+                    onClick={() => setTestSortMode('revenue')}
+                  >
+                    {t('financials.by_revenue', 'Top Revenue')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${testSortMode === 'count' ? ' active' : ''}`}
+                    onClick={() => setTestSortMode('count')}
+                  >
+                    {t('financials.by_demand', 'Top Demand')}
+                  </button>
+                </div>
+                {renderBuiltInCardActions('test_relation')}
+              </div>
+            </div>
+            {activeTests.length === 0 ? (
+              <p style={{ color: 'var(--muted)', textAlign: 'center', padding: 40 }}>No test orders in this period.</p>
+            ) : (
+              <div style={{ position: 'relative', height: 290, width: '100%' }}>
+                <TestRevenueVsDemandChart data={activeTests} tokens={tokens} />
+              </div>
+            )}
+          </div>
+        );
+
+      case 'weekday_relation':
+        return (
+          <div key="builtin-weekday_relation" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">📆 {t('financials.weekday_relation_title', 'Weekday Performance Relation')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.weekday_relation_sub', 'Revenue vs. Order Volume by day of week — identify peak clinic days')}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                {peakDay && peakDay.revenue > 0 && (
+                  <span className="pill info">
+                    🏆 {t('financials.peak_day', 'Peak')}: {peakDay.day}
+                  </span>
+                )}
+                {renderBuiltInCardActions('weekday_relation')}
+              </div>
+            </div>
+            <div style={{ position: 'relative', height: 290, width: '100%' }}>
+              <WeekdayPerformanceChart data={data!.weekdays} tokens={tokens} />
+            </div>
+          </div>
+        );
+
+      case 'flow':
+        return (
+          <div key="builtin-flow" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">🔀 {t('financials.flow_title', 'Revenue-to-Profit Flow Breakdown')}</h3>
+                <p className="fin-chart-subtitle">
+                  {t('financials.flow_sub', 'How Gross Billed translates through Discounts, Collections, and Expenses into Net Profit')}
+                </p>
+              </div>
+              {renderBuiltInCardActions('flow')}
+            </div>
+            <div style={{ position: 'relative', height: 295, width: '100%' }}>
+              <FinancialFlowBarChart items={flowItems} tokens={tokens} />
+            </div>
+          </div>
+        );
+
+      case 'insights':
+        return (
+          <div key="builtin-insights" className="fin-chart-card">
+            <div className="fin-chart-head">
+              <div>
+                <h3 className="fin-chart-title">
+                  {insightsTab === 'demographics'
+                    ? `👥 ${t('financials.demographics', 'Patient Demographics & Revenue')}`
+                    : insightsTab === 'physicians'
+                    ? `🩺 ${t('financials.top_physicians', 'Top Referring Physicians')}`
+                    : `🚩 ${t('financials.top_unpaid', 'Largest Unpaid Balances')}`}
+                </h3>
+                <p className="fin-chart-subtitle">
+                  {insightsTab === 'demographics'
+                    ? t('financials.gender_rev_sub', 'Patient count & revenue contribution by gender')
+                    : insightsTab === 'physicians'
+                    ? t('financials.physicians_sub', 'Revenue and visit volume attributed to referring doctors')
+                    : t('financials.unpaid_sub', 'Highest remaining fees pending collection')}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <div className="fin-mini-tabs">
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${insightsTab === 'demographics' ? ' active' : ''}`}
+                    onClick={() => setInsightsTab('demographics')}
+                  >
+                    {t('financials.tab_gender', 'Gender')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${insightsTab === 'physicians' ? ' active' : ''}`}
+                    onClick={() => setInsightsTab('physicians')}
+                  >
+                    {t('financials.tab_doctors', 'Doctors')}
+                  </button>
+                  <button
+                    type="button"
+                    className={`fin-mini-tab${insightsTab === 'unpaid' ? ' active' : ''}`}
+                    onClick={() => setInsightsTab('unpaid')}
+                  >
+                    {t('financials.tab_unpaid', 'Unpaid')} ({data!.top_unpaid.length})
+                  </button>
+                </div>
+                {renderBuiltInCardActions('insights')}
+              </div>
+            </div>
+
+            {insightsTab === 'demographics' && (
+              <>
+                <div style={{ position: 'relative', height: 195, width: '100%' }}>
+                  <SimpleDoughnutChart
+                    labels={['Male', 'Female']}
+                    values={[data!.gender.male.count, data!.gender.female.count]}
+                    colors={['#38bdf8', '#f472b6']}
+                    unit="patients"
+                    tokens={tokens}
+                  />
+                </div>
+                <div className="fin-breakdown-list">
+                  <div className="fin-breakdown-row">
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                      <span className="fin-dot" style={{ background: '#38bdf8' }} />
+                      Male ({data!.gender.male.count} patients · {data!.gender.male.orders} orders)
+                    </span>
+                    <strong style={{ color: 'var(--teal)' }}>{formatMoney(data!.gender.male.revenue)} EGP</strong>
+                  </div>
+                  <div className="fin-breakdown-row">
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                      <span className="fin-dot" style={{ background: '#f472b6' }} />
+                      Female ({data!.gender.female.count} patients · {data!.gender.female.orders} orders)
+                    </span>
+                    <strong style={{ color: 'var(--teal)' }}>{formatMoney(data!.gender.female.revenue)} EGP</strong>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {insightsTab === 'physicians' &&
+              (data!.physicians.length === 0 ? (
+                <p style={{ color: 'var(--muted)', textAlign: 'center', padding: 40 }}>No physician referral data in this range.</p>
+              ) : (
+                <>
+                  <div style={{ position: 'relative', height: 190, width: '100%' }}>
+                    <FinancialFlowBarChart
+                      items={data!.physicians.map((ph, idx) => ({
+                        label: `${ph.physician} (${ph.visits})`,
+                        value: ph.revenue,
+                        color: PALETTE[idx % PALETTE.length],
+                      }))}
+                      tokens={tokens}
+                    />
+                  </div>
+                  <div className="fin-breakdown-list" style={{ maxHeight: 115, marginTop: 8 }}>
+                    {data!.physicians.map((ph, idx) => (
+                      <div
+                        key={ph.physician}
+                        className="fin-breakdown-row clickable-card"
+                        title="Click to inspect physician & view their filtered visits or transactions"
+                        onClick={() =>
+                          setDetail({
+                            title: ph.physician,
+                            subtitle: `Referring Physician · ${rangeName}`,
+                            badge: { label: `${formatMoney(ph.revenue)} EGP`, tone: 'ok' },
+                            description: 'Click below to open Visits or Transactions filtered specifically to this physician.',
+                            fields: [
+                              { label: 'Referred Visits', value: String(ph.visits) },
+                              { label: 'Total Revenue', value: `${formatMoney(ph.revenue)} EGP` },
+                              { label: 'Avg Ticket Value', value: `${formatMoney(ph.visits > 0 ? ph.revenue / ph.visits : 0)} EGP` },
+                            ],
+                            actions: [
+                              {
+                                label: `🏠 Visits by ${ph.physician}`,
+                                primary: true,
+                                onClick: () => {
+                                  setDetail(null);
+                                  window.showTab('dashboard');
+                                  setTimeout(() => {
+                                    window.dispatchEvent(new CustomEvent('lab:filter-dashboard-visits', { detail: { physician: ph.physician } }));
+                                  }, 40);
+                                },
+                              },
+                              {
+                                label: `🧾 Transactions by ${ph.physician}`,
+                                onClick: () => {
+                                  setDetail(null);
+                                  window.showTab('transaction-history');
+                                  setTimeout(() => {
+                                    window.dispatchEvent(new CustomEvent('lab:filter-transactions', { detail: { physician: ph.physician } }));
+                                  }, 40);
+                                },
+                              },
+                            ],
+                          })
+                        }
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                          <span className="fin-dot" style={{ background: PALETTE[idx % PALETTE.length] }} />
+                          {ph.physician} ({ph.visits} visits)
+                        </span>
+                        <strong style={{ color: 'var(--teal)' }}>{formatMoney(ph.revenue)} EGP</strong>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ))}
+
+            {insightsTab === 'unpaid' &&
+              (data!.top_unpaid.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: 44, color: 'var(--ok)', fontWeight: 600 }}>
+                  ✅ {t('financials.no_unpaid', 'Zero unpaid balances in this period!')}
+                </div>
+              ) : (
+                <div className="fin-breakdown-list" style={{ maxHeight: 280 }}>
+                  {data!.top_unpaid.map((u) => (
+                    <div
+                      key={u.id}
+                      className="fin-breakdown-row clickable-card"
+                      onClick={() =>
+                        setDetail({
+                          title: u.patient_name,
+                          subtitle: `Transaction #${u.transaction_id} · ${u.date}`,
+                          badge: { label: `${formatMoney(u.remaining_fees)} EGP Due`, tone: 'warn' },
+                          description: 'Patient has an open remaining balance from a partial payment.',
+                          fields: [
+                            { label: 'Total Due', value: `${formatMoney(u.final_payment)} EGP` },
+                            { label: 'Amount Paid', value: `${formatMoney(u.amount_paid)} EGP` },
+                            { label: 'Remaining Fees', value: `${formatMoney(u.remaining_fees)} EGP` },
+                            { label: 'Date', value: u.date },
+                          ],
+                          actions: [
+                            {
+                              label: '🧾 Complete Payment in Transaction History',
+                              primary: true,
+                              onClick: () => window.showTab('transaction-history'),
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      <div>
+                        <div style={{ fontWeight: 700, color: 'var(--text)' }}>{u.patient_name}</div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                          {u.date} · Paid {formatMoney(u.amount_paid)} / {formatMoney(u.final_payment)} EGP
+                        </div>
+                      </div>
+                      <span className="pill warn">🚩 {formatMoney(u.remaining_fees)} EGP</span>
+                    </div>
+                  ))}
+                </div>
+              ))}
+          </div>
+        );
+    }
+  }
+
+  // Unified ordered list of all configured graphs (custom first, then visible built-in graphs)
+  // Sliced to `visibleGraphCount` (5 per batch) so unloaded charts never mount Chart.js canvases in memory.
+  type ConfiguredGraphEntry =
+    | { kind: 'custom'; cfg: CustomChartConfig }
+    | { kind: 'builtin'; id: BuiltInChartId };
+
+  const allConfiguredGraphs: ConfiguredGraphEntry[] = [
+    ...customCharts.map((cfg): ConfiguredGraphEntry => ({ kind: 'custom', cfg })),
+    ...BUILTIN_CHART_ORDER.filter((id) => isBuiltInVisible(id)).map(
+      (id): ConfiguredGraphEntry => ({ kind: 'builtin', id })
+    ),
+  ];
+  const visibleConfiguredGraphs = allConfiguredGraphs.slice(0, visibleGraphCount);
+  const remainingGraphsCount = Math.max(0, allConfiguredGraphs.length - visibleConfiguredGraphs.length);
 
   return (
     <>
@@ -621,13 +1157,6 @@ export default function FinancialOverviewTab() {
               </button>
             ))}
           </div>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setBuilderTarget({ kind: 'new', initial: makeBlankChartConfig() })}
-          >
-            ✨ {t('financials.add_custom_graph', '+ Custom Graph')}
-          </button>
           {hasBuiltInModifications && (
             <button
               type="button"
@@ -721,7 +1250,112 @@ export default function FinancialOverviewTab() {
         />
       ) : (
         <>
-      {/* ==================== CLASSIC HEADLINE STRIP (TODAY / MONTH / YEAR) ==================== */}
+      {/* ==================== CATEGORY 1: ADD & CONFIGURE NEW GRAPH ==================== */}
+      <div className="fin-section-heading">
+        <div>
+          <h2 className="fin-section-heading-title">
+            ✨ {t('financials.section_add_graph', 'Add & Configure New Graph')}
+          </h2>
+          <p className="fin-section-heading-sub">
+            {t(
+              'financials.section_add_graph_sub',
+              'Build a custom graph by choosing any financial relation, chart type, and axis labels — preview it here before confirming.'
+            )}
+          </p>
+        </div>
+      </div>
+      <div className={`fin-new-graph-frame${stagedNewGraph ? ' has-preview' : ''}`}>
+        {!stagedNewGraph ? (
+          <button
+            type="button"
+            className="fin-new-graph-trigger"
+            onClick={() => setBuilderTarget({ kind: 'new', initial: makeBlankChartConfig() })}
+          >
+            <span className="fin-new-graph-plus">＋</span>
+            <span className="fin-new-graph-label">
+              {customCharts.length === 0
+                ? t('financials.add_first_graph', '+ Add Your First Graph')
+                : t('financials.configure_new_graph', '+ Configure New Graph')}
+            </span>
+            <span className="fin-new-graph-hint">
+              {customCharts.length === 0
+                ? t(
+                    'financials.add_first_graph_hint',
+                    'Choose any financial relation, chart type, and custom axis labels — preview it right inside this frame, then confirm to add it.'
+                  )
+                : t(
+                    'financials.configure_new_graph_hint',
+                    'Build a new custom graph and preview it right here before confirming it into your graphs.'
+                  )}
+            </span>
+          </button>
+        ) : (
+          <div className="fin-staged-graph-wrap">
+            <div className="fin-chart-head" style={{ marginBottom: 14 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <h3 className="fin-chart-title" style={{ margin: 0 }}>
+                    ✨ {resolveChartTitle(stagedNewGraph)}
+                  </h3>
+                  <span className="pill warn" style={{ fontSize: 11, fontWeight: 700 }}>
+                    {t('financials.preview_confirm_badge', 'Preview · Click Confirm to Add')}
+                  </span>
+                </div>
+                <p className="fin-chart-subtitle" style={{ marginTop: 4 }}>
+                  {t(
+                    'financials.staged_preview_desc',
+                    'Review your configured graph below. Click Confirm to add it to your Financial graphs, or Edit to adjust relations & axes.'
+                  )}
+                </p>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => setBuilderTarget({ kind: 'staged', initial: { ...stagedNewGraph } })}
+                >
+                  ✏️ {t('actions.edit', 'Edit')}
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  style={{ color: 'var(--danger)', borderColor: 'rgba(239, 68, 68, 0.35)' }}
+                  onClick={() => setStagedNewGraph(null)}
+                >
+                  🗑️ {t('actions.discard', 'Discard')}
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700, padding: '9px 18px' }}
+                  onClick={handleConfirmStagedGraph}
+                >
+                  ✅ {t('financials.confirm_add_graph', 'Confirm & Add to Graphs')}
+                </button>
+              </div>
+            </div>
+            <div style={{ position: 'relative', height: 290, width: '100%' }}>
+              <DynamicCustomChart config={stagedNewGraph} source={data} tokens={tokens} />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* ==================== CATEGORY 2: FINANCIAL SUMMARY & KPI CARDS ==================== */}
+      <div className="fin-section-heading">
+        <div>
+          <h2 className="fin-section-heading-title">
+            💳 {t('financials.section_cards', 'Financial Summary & KPI Cards')}
+          </h2>
+          <p className="fin-section-heading-sub">
+            {t(
+              'financials.section_cards_sub',
+              'Headline daily, monthly, and yearly revenue alongside key performance metrics for the selected period'
+            )}{' '}
+            (<strong>{rangeName}</strong>).
+          </p>
+        </div>
+      </div>
       <div className="fin-headline-strip">
         <div
           className="fin-headline-pill clickable-card"
@@ -1044,556 +1678,102 @@ export default function FinancialOverviewTab() {
         </div>
       </div>
 
-      {/* ==================== CUSTOM USER GRAPHS ==================== */}
-      {customCharts.length > 0 && (
-        <div className="fin-custom-grid">
-          {customCharts.map((cfg) => (
-            <div
-              key={cfg.id}
-              className={`fin-chart-card${cfg.span === 'full' ? ' fin-span-full' : ''}`}
+      {/* ==================== CATEGORY 3: CONFIGURED GRAPHS (5 AT A TIME + LOAD MORE) ==================== */}
+      <div className="fin-section-heading">
+        <div>
+          <h2 className="fin-section-heading-title">
+            📈 {t('financials.section_configured_graphs', 'Configured Graphs')}
+            <span className="pill info" style={{ fontSize: 11, fontWeight: 700 }}>
+              {visibleConfiguredGraphs.length} / {allConfiguredGraphs.length}
+            </span>
+          </h2>
+          <p className="fin-section-heading-sub">
+            {t(
+              'financials.section_configured_graphs_sub',
+              'Displays 5 graphs per batch to keep memory usage low. Click Load More below to render additional graphs.'
+            )}
+          </p>
+        </div>
+      </div>
+
+      {allConfiguredGraphs.length === 0 ? (
+        <div
+          className="glass-panel"
+          style={{ padding: 32, textAlign: 'center', color: 'var(--muted)', marginBottom: 24 }}
+        >
+          <p style={{ margin: '0 0 12px', fontSize: 14 }}>
+            No configured graphs are currently displayed.
+          </p>
+          <div style={{ display: 'flex', justifyContent: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn"
+              style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+              onClick={() => setBuilderTarget({ kind: 'new', initial: makeBlankChartConfig() })}
             >
-              <div className="fin-chart-head">
-                <div>
-                  <h3 className="fin-chart-title">✨ {resolveChartTitle(cfg)}</h3>
-                  <p className="fin-chart-subtitle">
-                    Custom Graph · {rangeName}
-                  </p>
-                </div>
-                <div className="fin-card-actions">
-                  <button
-                    type="button"
-                    className={`fin-icon-action${dashboardPinnedIds.includes(cfg.id) ? ' pinned' : ''}`}
-                    title={
-                      dashboardPinnedIds.includes(cfg.id)
-                        ? 'Shown on Main Dashboard (click to remove)'
-                        : 'Show this graph on Main Dashboard'
-                    }
-                    onClick={() => handleTogglePinToDashboard(cfg.id)}
-                  >
-                    📌
-                  </button>
-                  <button
-                    type="button"
-                    className="fin-icon-action"
-                    title="Edit custom graph relation, type, or axes"
-                    onClick={() => setBuilderTarget({ kind: 'custom', initial: { ...cfg } })}
-                  >
-                    ✏️
-                  </button>
-                  <button
-                    type="button"
-                    className="fin-icon-action danger"
-                    title="Delete custom graph"
-                    onClick={() => handleDeleteCustomChart(cfg.id)}
-                  >
-                    🗑️
-                  </button>
-                </div>
+              ＋ Add Your First Graph
+            </button>
+            {hasBuiltInModifications && (
+              <button type="button" className="btn ghost" onClick={handleRestoreDefaults}>
+                ↺ Restore Default Graphs
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="fin-custom-grid">
+            {visibleConfiguredGraphs.map((entry) =>
+              entry.kind === 'custom'
+                ? renderCustomGraphCard(entry.cfg)
+                : renderBuiltInGraphCard(entry.id)
+            )}
+          </div>
+
+          {allConfiguredGraphs.length > GRAPHS_PAGE_SIZE && (
+            <div className="fin-load-more-bar">
+              <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                Showing <strong style={{ color: 'var(--text)' }}>{visibleConfiguredGraphs.length}</strong> of{' '}
+                <strong style={{ color: 'var(--teal)' }}>{allConfiguredGraphs.length}</strong> configured graphs
+                {remainingGraphsCount > 0
+                  ? ` · ${remainingGraphsCount} more not mounted yet (saving memory)`
+                  : ' · All graphs loaded'}
               </div>
-              <div style={{ position: 'relative', height: 300, width: '100%' }}>
-                <DynamicCustomChart config={cfg} source={data} tokens={tokens} />
+              <div className="fin-load-more-actions">
+                {remainingGraphsCount > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700, padding: '9px 20px' }}
+                      onClick={() => setVisibleGraphCount((c) => c + GRAPHS_PAGE_SIZE)}
+                    >
+                      ⬇️ {t('financials.load_more_graphs', 'Load More Graphs')} (+{Math.min(GRAPHS_PAGE_SIZE, remainingGraphsCount)})
+                    </button>
+                    {remainingGraphsCount > GRAPHS_PAGE_SIZE && (
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        onClick={() => setVisibleGraphCount(allConfiguredGraphs.length)}
+                      >
+                        Show All ({allConfiguredGraphs.length})
+                      </button>
+                    )}
+                  </>
+                )}
+                {visibleGraphCount > GRAPHS_PAGE_SIZE && (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    onClick={() => setVisibleGraphCount(GRAPHS_PAGE_SIZE)}
+                  >
+                    ⬆️ {t('financials.show_less_graphs', 'Show Less (Back to 5)')}
+                  </button>
+                )}
               </div>
             </div>
-          ))}
-        </div>
-      )}
-
-      {/* ==================== ROW 1: CASH FLOW COMBO + PAYMENT METHODS ==================== */}
-      {(isBuiltInVisible('cashflow') || isBuiltInVisible('payment_methods')) && (
-        <div
-          className={
-            isBuiltInVisible('cashflow') && isBuiltInVisible('payment_methods')
-              ? 'fin-row-2-1'
-              : 'fin-custom-grid'
-          }
-          style={
-            !(isBuiltInVisible('cashflow') && isBuiltInVisible('payment_methods'))
-              ? { gridTemplateColumns: '1fr' }
-              : undefined
-          }
-        >
-          {isBuiltInVisible('cashflow') &&
-            (builtInOverrides.cashflow ? (
-              renderOverriddenCard('cashflow', 300)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">
-                      💹 {timelineMode === 'profit'
-                        ? t('financials.cashflow_profit_title', 'Cash Flow & Net Profit Timeline')
-                        : t('financials.billing_collection_title', 'Billed vs. Collected vs. Outstanding')}
-                    </h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.cashflow_subtitle', 'Comparing inflows, outflows, and net profitability across')} {rangeName}
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <div className="fin-mini-tabs">
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${timelineMode === 'profit' ? ' active' : ''}`}
-                        onClick={() => setTimelineMode('profit')}
-                      >
-                        {t('financials.mode_profit', 'Revenue vs Profit')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${timelineMode === 'collections' ? ' active' : ''}`}
-                        onClick={() => setTimelineMode('collections')}
-                      >
-                        {t('financials.mode_collections', 'Billed vs Collected')}
-                      </button>
-                    </div>
-                    {renderBuiltInCardActions('cashflow')}
-                  </div>
-                </div>
-                <div style={{ position: 'relative', height: 300, width: '100%' }}>
-                  <CashFlowComboChart data={data.timeline} mode={timelineMode} tokens={tokens} />
-                </div>
-              </div>
-            ))}
-
-          {isBuiltInVisible('payment_methods') &&
-            (builtInOverrides.payment_methods ? (
-              renderOverriddenCard('payment_methods', 300)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">💳 {t('financials.payment_methods', 'Payment Methods Mix')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.payment_methods_sub', 'Share of collected cash by channel')}
-                    </p>
-                  </div>
-                  {renderBuiltInCardActions('payment_methods')}
-                </div>
-                {data.payment_methods.length === 0 ? (
-                  <p style={{ color: 'var(--muted)', textAlign: 'center', margin: 'auto' }}>No transactions in this range.</p>
-                ) : (
-                  <>
-                    <div style={{ position: 'relative', height: 195, width: '100%' }}>
-                      <SimpleDoughnutChart
-                        labels={data.payment_methods.map((p) => p.method)}
-                        values={data.payment_methods.map((p) => p.collected)}
-                        tokens={tokens}
-                      />
-                    </div>
-                    <div className="fin-breakdown-list">
-                      {data.payment_methods.map((pm, idx) => (
-                        <div key={pm.method} className="fin-breakdown-row">
-                          <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: 'var(--text)', fontWeight: 600 }}>
-                            <span className="fin-dot" style={{ background: PALETTE[idx % PALETTE.length] }} />
-                            {pm.method} <span style={{ color: 'var(--muted)', fontWeight: 400 }}>({pm.count})</span>
-                          </span>
-                          <span style={{ fontWeight: 700, color: 'var(--text)' }}>
-                            {formatMoney(pm.collected)} EGP{' '}
-                            <span style={{ color: 'var(--muted)', fontWeight: 500 }}>
-                              ({((pm.collected / pmTotal) * 100).toFixed(0)}%)
-                            </span>
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-        </div>
-      )}
-
-      {/* ==================== ROW 2: 12-MONTH P&L PERFORMANCE + EXPENSE CATEGORIES ==================== */}
-      {(isBuiltInVisible('monthly_12m') || isBuiltInVisible('expense_categories')) && (
-        <div
-          className={
-            isBuiltInVisible('monthly_12m') && isBuiltInVisible('expense_categories')
-              ? 'fin-row-2-1'
-              : 'fin-custom-grid'
-          }
-          style={
-            !(isBuiltInVisible('monthly_12m') && isBuiltInVisible('expense_categories'))
-              ? { gridTemplateColumns: '1fr' }
-              : undefined
-          }
-        >
-          {isBuiltInVisible('monthly_12m') &&
-            (builtInOverrides.monthly_12m ? (
-              renderOverriddenCard('monthly_12m', 290)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">📅 {t('financials.monthly_12m_title', '12-Month Revenue, Expenses & Profit Margin')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.monthly_12m_sub', 'Year-round seasonality comparing collected inflows against operating expenses & margin %')}
-                    </p>
-                  </div>
-                  {renderBuiltInCardActions('monthly_12m')}
-                </div>
-                <div style={{ position: 'relative', height: 290, width: '100%' }}>
-                  <MonthlyPerformanceComboChart data={data.monthly_12m} tokens={tokens} />
-                </div>
-              </div>
-            ))}
-
-          {isBuiltInVisible('expense_categories') &&
-            (builtInOverrides.expense_categories ? (
-              renderOverriddenCard('expense_categories', 290)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">🧾 {t('financials.expense_breakdown', 'Expense Breakdown')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.expense_breakdown_sub', 'Where money goes across categories')}
-                    </p>
-                  </div>
-                  {renderBuiltInCardActions('expense_categories')}
-                </div>
-                {data.expense_categories.length === 0 ? (
-                  <p style={{ color: 'var(--muted)', textAlign: 'center', margin: 'auto' }}>
-                    {t('financials.no_expenses', 'No expenses recorded in this period.')}
-                  </p>
-                ) : (
-                  <>
-                    <div style={{ position: 'relative', height: 185, width: '100%' }}>
-                      <SimpleDoughnutChart
-                        labels={data.expense_categories.map((e) => e.category)}
-                        values={data.expense_categories.map((e) => e.amount)}
-                        colors={['#ef6b6b', '#f4b860', '#a78bfa', '#f472b6', '#38bdf8', '#fb923c']}
-                        tokens={tokens}
-                      />
-                    </div>
-                    <div className="fin-breakdown-list">
-                      {data.expense_categories.map((ec, idx) => {
-                        const expColors = ['#ef6b6b', '#f4b860', '#a78bfa', '#f472b6', '#38bdf8', '#fb923c'];
-                        return (
-                          <div key={ec.category} className="fin-breakdown-row">
-                            <span style={{ display: 'flex', alignItems: 'center', gap: 8, textTransform: 'capitalize', color: 'var(--text)', fontWeight: 600 }}>
-                              <span className="fin-dot" style={{ background: expColors[idx % expColors.length] }} />
-                              {ec.category.replace(/_/g, ' ')} ({ec.count})
-                            </span>
-                            <span style={{ fontWeight: 700, color: 'var(--danger)' }}>
-                              {formatMoney(ec.amount)} EGP ({((ec.amount / expTotal) * 100).toFixed(0)}%)
-                            </span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
-              </div>
-            ))}
-        </div>
-      )}
-
-      {/* ==================== ROW 3: TEST REVENUE VS DEMAND RELATION + WEEKDAY RELATION ==================== */}
-      {(isBuiltInVisible('test_relation') || isBuiltInVisible('weekday_relation')) && (
-        <div
-          className="fin-row-1-1"
-          style={
-            !(isBuiltInVisible('test_relation') && isBuiltInVisible('weekday_relation'))
-              ? { gridTemplateColumns: '1fr' }
-              : undefined
-          }
-        >
-          {isBuiltInVisible('test_relation') &&
-            (builtInOverrides.test_relation ? (
-              renderOverriddenCard('test_relation', 290)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">🧪 {t('financials.test_relation_title', 'Test Revenue vs. Order Demand Relation')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.test_relation_sub', 'Bars = Revenue (EGP) · Line = Times Ordered — spot high-margin vs high-volume tests')}
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <div className="fin-mini-tabs">
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${testSortMode === 'revenue' ? ' active' : ''}`}
-                        onClick={() => setTestSortMode('revenue')}
-                      >
-                        {t('financials.by_revenue', 'Top Revenue')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${testSortMode === 'count' ? ' active' : ''}`}
-                        onClick={() => setTestSortMode('count')}
-                      >
-                        {t('financials.by_demand', 'Top Demand')}
-                      </button>
-                    </div>
-                    {renderBuiltInCardActions('test_relation')}
-                  </div>
-                </div>
-                {activeTests.length === 0 ? (
-                  <p style={{ color: 'var(--muted)', textAlign: 'center', padding: 40 }}>No test orders in this period.</p>
-                ) : (
-                  <div style={{ position: 'relative', height: 290, width: '100%' }}>
-                    <TestRevenueVsDemandChart data={activeTests} tokens={tokens} />
-                  </div>
-                )}
-              </div>
-            ))}
-
-          {isBuiltInVisible('weekday_relation') &&
-            (builtInOverrides.weekday_relation ? (
-              renderOverriddenCard('weekday_relation', 290)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">📆 {t('financials.weekday_relation_title', 'Weekday Performance Relation')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.weekday_relation_sub', 'Revenue vs. Order Volume by day of week — identify peak clinic days')}
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {peakDay && peakDay.revenue > 0 && (
-                      <span className="pill info">
-                        🏆 {t('financials.peak_day', 'Peak')}: {peakDay.day}
-                      </span>
-                    )}
-                    {renderBuiltInCardActions('weekday_relation')}
-                  </div>
-                </div>
-                <div style={{ position: 'relative', height: 290, width: '100%' }}>
-                  <WeekdayPerformanceChart data={data.weekdays} tokens={tokens} />
-                </div>
-              </div>
-            ))}
-        </div>
-      )}
-
-      {/* ==================== ROW 4: P&L FLOW WATERFALL + DEMOGRAPHICS / PHYSICIANS / UNPAID ==================== */}
-      {(isBuiltInVisible('flow') || isBuiltInVisible('insights')) && (
-        <div
-          className="fin-row-1-1"
-          style={
-            !(isBuiltInVisible('flow') && isBuiltInVisible('insights'))
-              ? { gridTemplateColumns: '1fr' }
-              : undefined
-          }
-        >
-          {isBuiltInVisible('flow') &&
-            (builtInOverrides.flow ? (
-              renderOverriddenCard('flow', 295)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">🔀 {t('financials.flow_title', 'Revenue-to-Profit Flow Breakdown')}</h3>
-                    <p className="fin-chart-subtitle">
-                      {t('financials.flow_sub', 'How Gross Billed translates through Discounts, Collections, and Expenses into Net Profit')}
-                    </p>
-                  </div>
-                  {renderBuiltInCardActions('flow')}
-                </div>
-                <div style={{ position: 'relative', height: 295, width: '100%' }}>
-                  <FinancialFlowBarChart items={flowItems} tokens={tokens} />
-                </div>
-              </div>
-            ))}
-
-          {isBuiltInVisible('insights') &&
-            (builtInOverrides.insights ? (
-              renderOverriddenCard('insights', 295)
-            ) : (
-              <div className="fin-chart-card">
-                <div className="fin-chart-head">
-                  <div>
-                    <h3 className="fin-chart-title">
-                      {insightsTab === 'demographics'
-                        ? `👥 ${t('financials.demographics', 'Patient Demographics & Revenue')}`
-                        : insightsTab === 'physicians'
-                        ? `🩺 ${t('financials.top_physicians', 'Top Referring Physicians')}`
-                        : `🚩 ${t('financials.top_unpaid', 'Largest Unpaid Balances')}`}
-                    </h3>
-                    <p className="fin-chart-subtitle">
-                      {insightsTab === 'demographics'
-                        ? t('financials.gender_rev_sub', 'Patient count & revenue contribution by gender')
-                        : insightsTab === 'physicians'
-                        ? t('financials.physicians_sub', 'Revenue and visit volume attributed to referring doctors')
-                        : t('financials.unpaid_sub', 'Highest remaining fees pending collection')}
-                    </p>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <div className="fin-mini-tabs">
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${insightsTab === 'demographics' ? ' active' : ''}`}
-                        onClick={() => setInsightsTab('demographics')}
-                      >
-                        {t('financials.tab_gender', 'Gender')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${insightsTab === 'physicians' ? ' active' : ''}`}
-                        onClick={() => setInsightsTab('physicians')}
-                      >
-                        {t('financials.tab_doctors', 'Doctors')}
-                      </button>
-                      <button
-                        type="button"
-                        className={`fin-mini-tab${insightsTab === 'unpaid' ? ' active' : ''}`}
-                        onClick={() => setInsightsTab('unpaid')}
-                      >
-                        {t('financials.tab_unpaid', 'Unpaid')} ({data.top_unpaid.length})
-                      </button>
-                    </div>
-                    {renderBuiltInCardActions('insights')}
-                  </div>
-                </div>
-
-                {insightsTab === 'demographics' && (
-                  <>
-                    <div style={{ position: 'relative', height: 195, width: '100%' }}>
-                      <SimpleDoughnutChart
-                        labels={['Male', 'Female']}
-                        values={[data.gender.male.count, data.gender.female.count]}
-                        colors={['#38bdf8', '#f472b6']}
-                        unit="patients"
-                        tokens={tokens}
-                      />
-                    </div>
-                    <div className="fin-breakdown-list">
-                      <div className="fin-breakdown-row">
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                          <span className="fin-dot" style={{ background: '#38bdf8' }} />
-                          Male ({data.gender.male.count} patients · {data.gender.male.orders} orders)
-                        </span>
-                        <strong style={{ color: 'var(--teal)' }}>{formatMoney(data.gender.male.revenue)} EGP</strong>
-                      </div>
-                      <div className="fin-breakdown-row">
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                          <span className="fin-dot" style={{ background: '#f472b6' }} />
-                          Female ({data.gender.female.count} patients · {data.gender.female.orders} orders)
-                        </span>
-                        <strong style={{ color: 'var(--teal)' }}>{formatMoney(data.gender.female.revenue)} EGP</strong>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                {insightsTab === 'physicians' &&
-                  (data.physicians.length === 0 ? (
-                    <p style={{ color: 'var(--muted)', textAlign: 'center', padding: 40 }}>No physician referral data in this range.</p>
-                  ) : (
-                    <>
-                      <div style={{ position: 'relative', height: 190, width: '100%' }}>
-                        <FinancialFlowBarChart
-                          items={data.physicians.map((ph, idx) => ({
-                            label: `${ph.physician} (${ph.visits})`,
-                            value: ph.revenue,
-                            color: PALETTE[idx % PALETTE.length],
-                          }))}
-                          tokens={tokens}
-                        />
-                      </div>
-                      <div className="fin-breakdown-list" style={{ maxHeight: 115, marginTop: 8 }}>
-                        {data.physicians.map((ph, idx) => (
-                          <div
-                            key={ph.physician}
-                            className="fin-breakdown-row clickable-card"
-                            title="Click to inspect physician & view their filtered visits or transactions"
-                            onClick={() =>
-                              setDetail({
-                                title: ph.physician,
-                                subtitle: `Referring Physician · ${rangeName}`,
-                                badge: { label: `${formatMoney(ph.revenue)} EGP`, tone: 'ok' },
-                                description: 'Click below to open Visits or Transactions filtered specifically to this physician.',
-                                fields: [
-                                  { label: 'Referred Visits', value: String(ph.visits) },
-                                  { label: 'Total Revenue', value: `${formatMoney(ph.revenue)} EGP` },
-                                  { label: 'Avg Ticket Value', value: `${formatMoney(ph.visits > 0 ? ph.revenue / ph.visits : 0)} EGP` },
-                                ],
-                                actions: [
-                                  {
-                                    label: `🏠 Visits by ${ph.physician}`,
-                                    primary: true,
-                                    onClick: () => {
-                                      setDetail(null);
-                                      window.showTab('dashboard');
-                                      setTimeout(() => {
-                                        window.dispatchEvent(new CustomEvent('lab:filter-dashboard-visits', { detail: { physician: ph.physician } }));
-                                      }, 40);
-                                    },
-                                  },
-                                  {
-                                    label: `🧾 Transactions by ${ph.physician}`,
-                                    onClick: () => {
-                                      setDetail(null);
-                                      window.showTab('transaction-history');
-                                      setTimeout(() => {
-                                        window.dispatchEvent(new CustomEvent('lab:filter-transactions', { detail: { physician: ph.physician } }));
-                                      }, 40);
-                                    },
-                                  },
-                                ],
-                              })
-                            }
-                          >
-                            <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                              <span className="fin-dot" style={{ background: PALETTE[idx % PALETTE.length] }} />
-                              {ph.physician} ({ph.visits} visits)
-                            </span>
-                            <strong style={{ color: 'var(--teal)' }}>{formatMoney(ph.revenue)} EGP</strong>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  ))}
-
-                {insightsTab === 'unpaid' &&
-                  (data.top_unpaid.length === 0 ? (
-                    <div style={{ textAlign: 'center', padding: 44, color: 'var(--ok)', fontWeight: 600 }}>
-                      ✅ {t('financials.no_unpaid', 'Zero unpaid balances in this period!')}
-                    </div>
-                  ) : (
-                    <div className="fin-breakdown-list" style={{ maxHeight: 280 }}>
-                      {data.top_unpaid.map((u) => (
-                        <div
-                          key={u.id}
-                          className="fin-breakdown-row clickable-card"
-                          onClick={() =>
-                            setDetail({
-                              title: u.patient_name,
-                              subtitle: `Transaction #${u.transaction_id} · ${u.date}`,
-                              badge: { label: `${formatMoney(u.remaining_fees)} EGP Due`, tone: 'warn' },
-                              description: 'Patient has an open remaining balance from a partial payment.',
-                              fields: [
-                                { label: 'Total Due', value: `${formatMoney(u.final_payment)} EGP` },
-                                { label: 'Amount Paid', value: `${formatMoney(u.amount_paid)} EGP` },
-                                { label: 'Remaining Fees', value: `${formatMoney(u.remaining_fees)} EGP` },
-                                { label: 'Date', value: u.date },
-                              ],
-                              actions: [
-                                {
-                                  label: '🧾 Complete Payment in Transaction History',
-                                  primary: true,
-                                  onClick: () => window.showTab('transaction-history'),
-                                },
-                              ],
-                            })
-                          }
-                        >
-                          <div>
-                            <div style={{ fontWeight: 700, color: 'var(--text)' }}>{u.patient_name}</div>
-                            <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                              {u.date} · Paid {formatMoney(u.amount_paid)} / {formatMoney(u.final_payment)} EGP
-                            </div>
-                          </div>
-                          <span className="pill warn">🚩 {formatMoney(u.remaining_fees)} EGP</span>
-                        </div>
-                      ))}
-                    </div>
-                  ))}
-              </div>
-            ))}
-        </div>
+          )}
+        </>
       )}
         </>
       )}
@@ -1601,7 +1781,12 @@ export default function FinancialOverviewTab() {
       {builderTarget && (
         <CustomGraphModal
           initial={builderTarget.initial}
-          isEditing={builderTarget.kind !== 'new'}
+          isEditing={builderTarget.kind === 'custom' || builderTarget.kind === 'builtin'}
+          saveLabel={
+            builderTarget.kind === 'new' || builderTarget.kind === 'staged'
+              ? '✨ Preview Inside Frame'
+              : '💾 Save Changes'
+          }
           source={data}
           tokens={tokens}
           onSave={handleSaveFromBuilder}

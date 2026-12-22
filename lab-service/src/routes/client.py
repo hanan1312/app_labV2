@@ -197,7 +197,8 @@ def update_client(client_id):
             client.technician_notes = data['technician_notes']
         if 'status' in data:
             client.status = data['status']
-        
+
+        client.updated_at = datetime.utcnow()
         db.session.commit()
         return jsonify(client.to_dict()), 200
     except Exception as e:

@@ -7,18 +7,13 @@ export interface CurrentUser {
   role: string;
   roleSlug: string;
   isMaster: boolean;
+  isSimulated?: boolean;
   permissions: string[];
 }
 
-// No React island has needed to know the logged-in user's role/permissions client-side
-// until now — script_lab.js's own `currentUser` (script_lab.js:12) is a `let`, not a real
-// `function` declaration, so unlike the globals in globals.d.ts it is NOT reachable as
-// window.currentUser from this separate bundle (see that file's header comment for why that
-// distinction matters). This hook fetches its own copy from the same endpoint
-// (GET /api/auth/current_user) script_lab.js's main() already calls, instead of adding a
-// vanilla-side bridge for something that's cheap to just re-fetch.
 export function useCurrentUser() {
-  const [user, setUser] = useState<CurrentUser | null>(null);
+  const [realUser, setRealUser] = useState<CurrentUser | null>(null);
+  const [simTick, setSimTick] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -43,10 +38,10 @@ export function useCurrentUser() {
             : (data.role || '').toLowerCase() === 'admin'
             ? 'admin'
             : 'user';
-        setUser({
+        setRealUser({
           id: data.id,
           username: data.username,
-          role: data.role,
+          role: isMaster ? 'master' : data.role,
           roleSlug,
           isMaster,
           permissions: typeof data.permissions === 'string'
@@ -55,7 +50,7 @@ export function useCurrentUser() {
         });
       })
       .catch(() => {
-        if (!cancelled) setUser(null);
+        if (!cancelled) setRealUser(null);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -65,11 +60,29 @@ export function useCurrentUser() {
     };
   }, []);
 
-  // Matches require_permission()'s own bypass check (src/main.py:399) — role 'admin' always
-  // passes every permission gate (master accounts are also returned with role: 'admin', see
-  // GET /api/auth/current_user's master-account branch in src/routes/user.py).
-  const isAdmin = user?.role === 'admin' || Boolean(user?.isMaster);
+  useEffect(() => {
+    const onViewAs = () => setSimTick((n) => n + 1);
+    window.addEventListener('lab:view-as-changed', onViewAs);
+    return () => window.removeEventListener('lab:view-as-changed', onViewAs);
+  }, []);
+
+  // Honor Master's "View As" created-user / role permission simulation across all React islands
+  void simTick;
+  const sim = realUser?.isMaster ? window._viewAsSimulation : null;
+  const user: CurrentUser | null = sim
+    ? {
+        id: sim.id,
+        username: sim.username,
+        role: sim.role,
+        roleSlug: (sim.role || 'user').toLowerCase(),
+        isMaster: false,
+        isSimulated: true,
+        permissions: Array.isArray(sim.permissions) ? sim.permissions : [],
+      }
+    : realUser;
+
   const isMaster = Boolean(user?.isMaster);
+  const isAdmin = user?.role === 'admin' || isMaster;
 
   return { user, loading, isAdmin, isMaster };
 }

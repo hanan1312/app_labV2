@@ -22,7 +22,8 @@ const CATEGORY_COLORS = ['var(--danger)', 'var(--teal)', 'var(--warn)', 'var(--o
 
 export default function WarehouseTab() {
   const { t } = useTranslations();
-  const { user, isAdmin } = useCurrentUser();
+  const { user, isAdmin, isMaster } = useCurrentUser();
+  const canConfirmBills = isAdmin || isMaster || Boolean(user?.permissions?.includes('confirm_warehouse_bills'));
   const { skin } = useSkinConfig();
   const itemSingular = entityLabel(skin, 'warehouseItem', t, 'Item');
 
@@ -273,19 +274,32 @@ export default function WarehouseTab() {
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             className="btn"
+            style={{
+              background: 'linear-gradient(135deg, var(--teal), #0284c7)',
+              color: '#04121d',
+              fontWeight: 800,
+              padding: '10px 18px',
+              fontSize: 13.5,
+              boxShadow: '0 8px 22px -10px var(--accent-glow)',
+              letterSpacing: '0.01em',
+            }}
+            onClick={() => setBulkBillOpen(true)}
+            title="Create a new purchase bill for warehouse stock"
+          >
+            🧾 New Bill
+          </button>
+          <button
+            className="btn"
             style={{ background: 'linear-gradient(135deg, #f59e0b, #d97706)', color: '#04121d', fontWeight: 'bold' }}
             onClick={() => setScanConsumeOpen(true)}
           >
             🔫 Scan Box / Bottle
           </button>
           <button className="btn ghost" style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={loadBillsHistory}>
-            🧾 Bills History
+            📜 Bills History
           </button>
           <button className="btn ghost" style={{ borderColor: 'var(--gold)', color: 'var(--gold)' }} onClick={() => setWorkOrdersHistoryOpen(true)}>
             📋 Work Orders
-          </button>
-          <button className="btn ghost" style={{ borderColor: 'var(--danger)', color: 'var(--danger)' }} onClick={() => setBulkBillOpen(true)}>
-            🧾 New Bill
           </button>
           {selected.size > 0 && (
             <button className="btn ghost" style={{ borderColor: 'var(--teal)', color: 'var(--teal)' }} onClick={() => setWorkOrderModalOpen(true)}>
@@ -548,7 +562,7 @@ export default function WarehouseTab() {
       {billsHistoryOpen && (
         <BillsHistoryModal
           bills={bills}
-          isAdmin={isAdmin}
+          canConfirmBills={canConfirmBills}
           onClose={() => setBillsHistoryOpen(false)}
           onUpdateBillStatus={updateBillStatus}
           onUpdateGroupStatus={updateGroupStatus}
@@ -561,7 +575,7 @@ export default function WarehouseTab() {
         <BulkBillDetailModal
           bulkBillId={bulkBillDetailId}
           bills={bulkBillDetailBills}
-          isAdmin={isAdmin}
+          canConfirmBills={canConfirmBills}
           onClose={() => setBulkBillDetailId(null)}
           onStatusChanged={loadBillsHistory}
           onReceive={handleReceive}
