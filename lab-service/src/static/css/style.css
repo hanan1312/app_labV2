@@ -529,19 +529,42 @@ input[type="radio"] {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 6px 12px;
+    padding: 6px 13px;
     border-radius: 999px;
+    font-family: inherit;
     font-size: 12px;
     font-weight: 700;
     white-space: nowrap;
+    cursor: pointer;
     background: rgba(245, 158, 11, 0.16);
-    border: 1px solid rgba(245, 158, 11, 0.48);
+    border: 1px solid rgba(245, 158, 11, 0.52);
     color: var(--warn, #f59e0b);
+    transition: transform 0.15s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+.offline-status-pill:hover {
+    transform: translateY(-1px);
+    background: rgba(245, 158, 11, 0.26);
+    box-shadow: 0 6px 18px -8px rgba(245, 158, 11, 0.55);
 }
 .offline-status-pill.is-syncing {
     background: rgba(14, 165, 233, 0.16);
-    border-color: rgba(56, 189, 248, 0.5);
+    border-color: rgba(56, 189, 248, 0.55);
     color: var(--teal);
+    animation: syncPillPulse 1.6s ease-in-out infinite;
+}
+@keyframes syncPillPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.35); }
+    50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
+}
+.pending-sync-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-2);
+    border: 1px solid var(--border);
 }
 .user { display: flex; align-items: center; gap: 10px; }
 .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; font-family: 'Space Grotesk'; font-weight: 700; color: #04121d; }
@@ -721,6 +744,22 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--t
         transform: translateY(-4px) scale(1.15);
         opacity: 1;
     }
+}
+/* Unmistakable row-level resending motion when internet returns and suspended records are flushing */
+.suspended-resending-row {
+    background: linear-gradient(
+        90deg,
+        rgba(56, 189, 248, 0.08) 0%,
+        rgba(45, 212, 191, 0.24) 48%,
+        rgba(56, 189, 248, 0.08) 100%
+    ) !important;
+    background-size: 220% 100% !important;
+    animation: suspendedRowSweep 1.4s linear infinite !important;
+    box-shadow: inset 4px 0 0 #38bdf8 !important;
+}
+@keyframes suspendedRowSweep {
+    0% { background-position: 200% 0; }
+    100% { background-position: -200% 0; }
 }
 
 /* =========================================

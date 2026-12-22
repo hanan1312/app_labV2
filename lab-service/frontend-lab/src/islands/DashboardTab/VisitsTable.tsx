@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import { useEffect, useState, type CSSProperties } from 'react';
 import { useSkinConfig, statusInfo, type SkinConfig } from '../../lib/skinConfig';
 
 export interface VisitRow {
@@ -12,6 +12,7 @@ export interface VisitRow {
   status: string;
   phone?: string;
   physician_name?: string;
+  offline_queued?: boolean;
 }
 
 type TFunc = (path: string, fallback: string, vars?: Record<string, string | number>) => string;
@@ -203,6 +204,40 @@ export default function VisitsTable({
   t: TFunc;
 }) {
   const { skin } = useSkinConfig();
+  const [retryingAllSuspended, setRetryingAllSuspended] = useState(
+    () => Boolean((window as unknown as { _suspendedResendingActive?: boolean })._suspendedResendingActive)
+  );
+  const [retryingIds, setRetryingIds] = useState<Set<number>>(new Set());
+
+  useEffect(() => {
+    const onAllStart = () => setRetryingAllSuspended(true);
+    const onAllDone = () => setRetryingAllSuspended(false);
+    const onOneStart = (e: Event) => {
+      const vid = (e as CustomEvent<{ visitId?: number }>).detail?.visitId;
+      if (vid != null) setRetryingIds((prev) => new Set(prev).add(vid));
+    };
+    const onOneDone = (e: Event) => {
+      const vid = (e as CustomEvent<{ visitId?: number }>).detail?.visitId;
+      if (vid != null) {
+        setRetryingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(vid);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('lab:suspended-retrying-start', onAllStart);
+    window.addEventListener('lab:suspended-retrying-done', onAllDone);
+    window.addEventListener('lab:visit-retrying-start', onOneStart);
+    window.addEventListener('lab:visit-retrying-done', onOneDone);
+    return () => {
+      window.removeEventListener('lab:suspended-retrying-start', onAllStart);
+      window.removeEventListener('lab:suspended-retrying-done', onAllDone);
+      window.removeEventListener('lab:visit-retrying-start', onOneStart);
+      window.removeEventListener('lab:visit-retrying-done', onOneDone);
+    };
+  }, []);
+
   const selectableIds = rows.filter((r) => r.id != null).map((r) => r.id as number);
   const allChecked = selectableIds.length > 0 && selectableIds.every((id) => selected.has(id));
 
@@ -265,9 +300,13 @@ export default function VisitsTable({
               rows.map((row, index) => {
                 const badge = statusBadge(row, skin, t);
                 const isClickable = clickable && row.id != null && row.status !== 'registered';
+                const isSuspended = row.status === 'suspended_delivery';
+                const isActivelyRetrying =
+                  (row.id != null && retryingIds.has(row.id)) || (retryingAllSuspended && isSuspended);
                 return (
                   <tr
                     key={row.id ?? `unbooked-${row.patient_id}`}
+                    className={isActivelyRetrying ? 'suspended-resending-row' : undefined}
                     onClick={
                       isClickable
                         ? (e) => {
@@ -279,7 +318,12 @@ export default function VisitsTable({
                           }
                         : undefined
                     }
-                    style={isClickable ? { cursor: 'pointer' } : undefined}
+                    style={{
+                      ...(isClickable ? { cursor: 'pointer' } : {}),
+                      ...(isSuspended && !isActivelyRetrying
+                        ? { background: 'rgba(245, 158, 11, 0.08)', boxShadow: 'inset 4px 0 0 #f59e0b' }
+                        : {}),
+                    }}
                     title={isClickable ? t('alerts.title_view_results', 'View results') : undefined}
                   >
                     <td className="no-row-click">
@@ -291,36 +335,54 @@ export default function VisitsTable({
                     <td style={{ color: 'var(--muted)' }}>{window.formatCairoDateTime(row.date, false)}</td>
                     <td>
                       <strong>{row.visit_id}</strong>
+                      {row.offline_queued && (
+                        <span
+                          className="pill warn"
+                          style={{ marginLeft: 6, fontSize: 10, padding: '1px 6px' }}
+                          title="Saved locally offline — will sync automatically when internet returns"
+                        >
+                          ⏳ Pending Sync
+                        </span>
+                      )}
                     </td>
                     <td>{row.patient_name}</td>
                     <td style={{ color: 'var(--muted)' }}>{row.phone || 'N/A'}</td>
                     <td style={{ color: 'var(--muted)' }}>{row.physician_name && row.physician_name !== 'Self' ? row.physician_name : '-'}</td>
                     <td>{row.tests.join(', ')}</td>
                     <td style={{ textAlign: 'center' }}>
-                      <span style={{ position: 'relative', display: 'inline-block' }}>
-                        <span className={`pill ${badge.pillClass}`}>{badge.text}</span>
-                        {badge.countBadge && (
-                          <span
-                            style={{
-                              position: 'absolute',
-                              top: -8,
-                              right: -10,
-                              background: 'var(--danger)',
-                              color: 'white',
-                              borderRadius: '50%',
-                              padding: '1px 5px',
-                              fontSize: 9,
-                              fontWeight: 'bold',
-                              minWidth: 14,
-                              textAlign: 'center',
-                              lineHeight: 1.4,
-                              boxShadow: '0 1px 3px rgba(0,0,0,0.4)',
-                            }}
-                          >
-                            {badge.countBadge}
-                          </span>
-                        )}
-                      </span>
+                      {isActivelyRetrying ? (
+                        <span className="sending-dots" title="Internet restored — resending suspended report via WhatsApp...">
+                          <span className="dot" />
+                          <span className="dot" />
+                          <span className="dot" />
+                          <span style={{ marginLeft: 4 }}>Resending...</span>
+                        </span>
+                      ) : (
+                        <span style={{ position: 'relative', display: 'inline-block' }}>
+                          <span className={`pill ${badge.pillClass}`}>{badge.text}</span>
+                          {badge.countBadge && (
+                            <span
+                              style={{
+                                position: 'absolute',
+                                top: -8,
+                                right: -10,
+                                background: 'var(--danger)',
+                                color: 'white',
+                                borderRadius: '50%',
+                                padding: '1px 5px',
+                                fontSize: 9,
+                                fontWeight: 'bold',
+                                minWidth: 14,
+                                textAlign: 'center',
+                                lineHeight: 1.4,
+                                boxShadow: '0 1px 3px rgba(0,0,0,0.4)',
+                              }}
+                            >
+                              {badge.countBadge}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     </td>
                     <td className="no-row-click" style={{ textAlign: 'right' }}>
                       <RowActions row={row} t={t} onCollectSample={onCollectSample} />

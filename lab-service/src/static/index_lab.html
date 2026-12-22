@@ -97,7 +97,7 @@
                     </div>
                 </div>
                 <div class="top-actions">
-                    <span id="topbar-offline-pill" class="offline-status-pill" style="display: none;" title="Offline mode active — working locally from cache">🟡 Offline · Working Locally</span>
+                    <button type="button" id="topbar-offline-pill" class="offline-status-pill" onclick="openPendingSyncModal()" style="display: none;" title="Click to inspect pending offline processes & suspended reports">🟡 Offline · Working Locally ▾</button>
                     <select id="workspace-selector" class="btn ghost" onchange="changeWorkspace()" style="padding: 6px 12px; height: 38px;">
                         <option value="clinic">Clinic Workspace</option>
                         <option value="lab">Lab Workspace</option>
@@ -172,6 +172,32 @@
                         </div>
                         
                         <button class="btn ghost" style="margin-top: 15px; width: 100%;" onclick="checkWhatsAppStatus()">🔄 Refresh Status</button>
+                    </div>
+                </div>
+                <div id="pending-sync-modal" class="modal" style="display: none;">
+                    <div class="modal-content glass-panel" style="max-width: 660px; max-height: 85vh; display: flex; flex-direction: column;">
+                        <span class="close" onclick="closePendingSyncModal()">&times;</span>
+                        <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-right: 28px; margin-bottom: 14px;">
+                            <div>
+                                <h2 style="margin: 0; color: var(--text); font-size: 18px;">🔄 Pending Sync &amp; Offline Queue</h2>
+                                <p style="margin: 3px 0 0; color: var(--muted); font-size: 12.5px;">Track every process waiting to sync to the server and suspended WhatsApp reports.</p>
+                            </div>
+                            <span id="pending-sync-status-badge" class="pill warn">🟡 Offline</span>
+                        </div>
+                        <div style="overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 16px; padding-right: 4px;">
+                            <div>
+                                <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--teal); margin-bottom: 8px;">📋 Processes Pending Sync</div>
+                                <div id="pending-sync-outbox-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+                            </div>
+                            <div>
+                                <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--warn); margin-bottom: 8px;">🚩 Suspended WhatsApp Reports (Waiting for Internet)</div>
+                                <div id="pending-sync-suspended-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+                            </div>
+                        </div>
+                        <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border);">
+                            <button type="button" class="btn ghost" onclick="closePendingSyncModal()">Close</button>
+                            <button type="button" id="pending-sync-now-btn" class="btn" onclick="triggerManualOfflineSync()" style="background: var(--teal); color: #04121d; font-weight: 700;">🔄 Sync &amp; Resend Now</button>
+                        </div>
                     </div>
                 </div>
                 <div id="hr-management" class="tab-content">

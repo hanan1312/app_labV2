@@ -153,7 +153,9 @@ async function updateOfflineStatusIndicator(forceOffline = null, syncing = false
         pill.style.display = 'inline-flex';
         pill.classList.remove('is-offline');
         pill.classList.add('is-syncing');
-        pill.textContent = t('offline_syncing_badge', '🔄 Syncing offline changes...');
+        pill.textContent = t('offline_syncing_badge', '🔄 Syncing offline changes... ▾');
+        pill.title = t('offline_pill_click_hint', 'Click to inspect pending offline processes & suspended reports');
+        if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
         return;
     }
     if (isOff) {
@@ -161,23 +163,255 @@ async function updateOfflineStatusIndicator(forceOffline = null, syncing = false
         pill.classList.add('is-offline');
         pill.classList.remove('is-syncing');
         const extra = [];
-        if (queued > 0) extra.push(`${queued} queued`);
-        if (suspendedLocal > 0) extra.push(`${suspendedLocal} WA suspended`);
+        if (queued > 0) extra.push(`${queued} pending sync`);
+        if (suspendedLocal > 0) extra.push(`${suspendedLocal} suspended`);
         pill.textContent = extra.length
-            ? `🟡 Offline · ${extra.join(' · ')}`
-            : t('offline_working_locally', '🟡 Offline · Working Locally');
-        pill.title = t('offline_pill_hint', 'Internet disconnected — working from local cache. All edits auto-sync & suspended WhatsApp reports auto-send when internet returns.');
-    } else if (queued > 0) {
+            ? `🟡 Offline · ${extra.join(' · ')} ▾`
+            : `${t('offline_working_locally', '🟡 Offline · Working Locally')} ▾`;
+        pill.title = t('offline_pill_click_hint', 'Click to inspect pending offline processes & suspended reports');
+    } else if (queued > 0 || suspendedLocal > 0) {
         pill.style.display = 'inline-flex';
         pill.classList.remove('is-offline');
         pill.classList.add('is-syncing');
-        pill.textContent = `🔄 ${queued} pending sync`;
+        const parts = [];
+        if (queued > 0) parts.push(`${queued} pending sync`);
+        if (suspendedLocal > 0) parts.push(`${suspendedLocal} WA suspended`);
+        pill.textContent = `🔄 ${parts.join(' · ')} ▾`;
+        pill.title = t('offline_pill_click_hint', 'Click to inspect pending offline processes & suspended reports');
     } else {
         pill.style.display = 'none';
         pill.classList.remove('is-offline', 'is-syncing');
     }
+    if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
 }
 window.updateOfflineStatusIndicator = updateOfflineStatusIndicator;
+
+async function getOfflineQueueEntries() {
+    try {
+        const db = await openOfflineDB();
+        return await new Promise((resolve) => {
+            const tx = db.transaction('sync-outbox', 'readonly');
+            const store = tx.objectStore('sync-outbox');
+            const rItems = store.getAll();
+            const rKeys = store.getAllKeys();
+            let items = null;
+            let keys = null;
+            rItems.onsuccess = () => {
+                items = rItems.result || [];
+                if (keys !== null) resolve(items.map((item, idx) => Object.assign({ _key: keys[idx] }, item)));
+            };
+            rKeys.onsuccess = () => {
+                keys = rKeys.result || [];
+                if (items !== null) resolve(items.map((item, idx) => Object.assign({ _key: keys[idx] }, item)));
+            };
+            tx.onerror = () => resolve([]);
+        });
+    } catch {
+        return [];
+    }
+}
+window.getOfflineQueueEntries = getOfflineQueueEntries;
+
+async function removeOfflineQueueEntry(key) {
+    try {
+        const db = await openOfflineDB();
+        await new Promise((resolve) => {
+            const tx = db.transaction('sync-outbox', 'readwrite');
+            tx.objectStore('sync-outbox').delete(key);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => resolve();
+        });
+        await updateOfflineStatusIndicator();
+        await renderPendingSyncModalBody();
+    } catch {}
+}
+window.removeOfflineQueueEntry = removeOfflineQueueEntry;
+
+function describeOfflineQueueEntry(entry) {
+    const url = String(entry.url || '');
+    const base = url.split('?')[0];
+    const method = String(entry.method || 'POST').toUpperCase();
+    const b = entry.body && typeof entry.body === 'object' ? entry.body : {};
+
+    if (method === 'POST' && base === '/api/transactions') {
+        const tests = Array.isArray(b.tests) ? b.tests.join(', ') : '';
+        return {
+            icon: '🧪',
+            title: 'New Test Order & Payment',
+            detail: `${b.patient_name || 'Patient'}${tests ? ` · Tests: ${tests}` : ''}${b.final_payment != null ? ` · Total: ${Number(b.final_payment).toFixed(2)} EGP` : ''}`,
+        };
+    }
+    if (method === 'POST' && base === '/api/clients') {
+        const fullName = `${b.first_name || ''} ${b.last_name || ''}`.trim() || b.name || 'New Patient';
+        return {
+            icon: '👤',
+            title: 'Register New Patient',
+            detail: `${fullName}${b.phone ? ` · ${b.phone}` : ''}`,
+        };
+    }
+    if (method === 'PUT' && /^\/api\/clients\//.test(base)) {
+        const fullName = `${b.first_name || ''} ${b.last_name || ''}`.trim() || b.name || base;
+        return { icon: '✏️', title: 'Update Patient Record', detail: fullName };
+    }
+    if (method === 'PUT' && /^\/api\/visits\/.+\/collect$/.test(base)) {
+        const vid = decodeURIComponent(base.replace(/^\/api\/visits\//, '').replace(/\/collect$/, ''));
+        return { icon: '🧫', title: 'Collect Sample', detail: `Visit #${vid}` };
+    }
+    if (method === 'POST' && base === '/api/visits/approve') {
+        const cnt = Array.isArray(b.visit_ids) ? b.visit_ids.length : 1;
+        return { icon: '✅', title: 'Approve Lab Results', detail: `${cnt} visit(s) approved — WhatsApp delivery suspended until online` };
+    }
+    if (method === 'DELETE' && /^\/api\/visits\//.test(base)) {
+        return { icon: '🗑️', title: 'Delete Visit / Order', detail: `Visit ID ${base.split('/').pop()}` };
+    }
+    if ((method === 'POST' || method === 'PUT') && /^\/api\/transactions\/.+\/payment$/.test(base)) {
+        const amt = b.amount ?? b.amount_paid ?? b.payment_amount ?? '';
+        return { icon: '💳', title: 'Complete Partial Payment', detail: `Transaction #${base.split('/')[3]}${amt !== '' ? ` · ${amt} EGP` : ''}` };
+    }
+    if (method === 'POST' && base === '/api/physicians') {
+        return { icon: '🩺', title: 'Add Physician', detail: `${b.name || 'Physician'}${b.specialty ? ` (${b.specialty})` : ''}` };
+    }
+    if (method === 'POST' && base === '/api/lab-tests') {
+        return { icon: '🧬', title: 'Add Lab Test', detail: `${b.name || 'Test'}${b.price != null ? ` · ${b.price} EGP` : ''}` };
+    }
+    if (method === 'POST' && (base === '/api/warehouse' || base === '/api/warehouse/items')) {
+        return { icon: '📦', title: 'Add Warehouse Item', detail: b.name || 'Warehouse item' };
+    }
+    if (method === 'POST' && base === '/api/hr/employees') {
+        return { icon: '👥', title: 'Add Employee', detail: b.name || 'Employee' };
+    }
+    if (base.startsWith('/api/lab/settings') || base.startsWith('/api/biometric') || base.startsWith('/api/cameras')) {
+        return { icon: '⚙️', title: 'Save System Settings', detail: `${method} ${base}` };
+    }
+    return {
+        icon: '📝',
+        title: `${method} ${base.replace(/^\/api\//, '')}`,
+        detail: b.name || b.patient_name || b.transaction_id || 'Queued change',
+    };
+}
+
+function _escapeSyncHtml(s) {
+    return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+}
+
+async function renderPendingSyncModalBody() {
+    const modal = document.getElementById('pending-sync-modal');
+    if (!modal || modal.style.display === 'none') return;
+
+    const statusBadge = document.getElementById('pending-sync-status-badge');
+    const outboxList = document.getElementById('pending-sync-outbox-list');
+    const suspendedList = document.getElementById('pending-sync-suspended-list');
+    const syncNowBtn = document.getElementById('pending-sync-now-btn');
+
+    const isOff = _offlineModeActive || !navigator.onLine;
+    if (statusBadge) {
+        if (_syncInProgress || window._suspendedResendingActive) {
+            statusBadge.className = 'pill info';
+            statusBadge.innerHTML = `<span class="sending-dots" style="padding:2px 8px; border:none; background:transparent;"><span class="dot"></span><span class="dot"></span><span class="dot"></span> Syncing & Resending...</span>`;
+        } else if (isOff) {
+            statusBadge.className = 'pill warn';
+            statusBadge.textContent = '🟡 Offline — Working Locally from Cache';
+        } else {
+            statusBadge.className = 'pill ok';
+            statusBadge.textContent = '🟢 Online';
+        }
+    }
+
+    const entries = await getOfflineQueueEntries();
+    if (outboxList) {
+        if (entries.length === 0) {
+            outboxList.innerHTML = `<div style="padding:14px; text-align:center; color:var(--muted); font-size:13px; border:1px dashed var(--border); border-radius:10px;">✓ All lab actions are synced with the server.</div>`;
+        } else {
+            outboxList.innerHTML = entries.map((entry, idx) => {
+                const desc = describeOfflineQueueEntry(entry);
+                const ts = entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '';
+                return `
+                    <div class="pending-sync-item">
+                        <div style="display:flex; align-items:flex-start; gap:10px; min-width:0;">
+                            <span style="font-size:18px; line-height:1.2;">${desc.icon}</span>
+                            <div style="min-width:0;">
+                                <div style="font-weight:700; font-size:13px; color:var(--text);">
+                                    #${idx + 1} · ${_escapeSyncHtml(desc.title)}
+                                </div>
+                                <div style="font-size:12px; color:var(--muted); margin-top:2px; word-break:break-word;">
+                                    ${_escapeSyncHtml(desc.detail)}
+                                </div>
+                                <div style="font-size:11px; color:var(--muted); opacity:0.8; margin-top:3px; font-family:monospace;">
+                                    ${_escapeSyncHtml(entry.method)} ${_escapeSyncHtml(entry.url)} ${ts ? `· ${ts}` : ''}
+                                </div>
+                            </div>
+                        </div>
+                        <button type="button" class="btn ghost" style="padding:4px 8px; font-size:11px; color:var(--danger); flex-shrink:0;" onclick="removeOfflineQueueEntry(${Number(entry._key)})" title="Discard queued item">🗑️</button>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    let localSuspended = [];
+    try {
+        const parsed = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+        if (Array.isArray(parsed)) localSuspended = parsed;
+    } catch {}
+    if (suspendedList) {
+        if (localSuspended.length === 0) {
+            suspendedList.innerHTML = `<div style="padding:12px; text-align:center; color:var(--muted); font-size:12.5px; border:1px dashed var(--border); border-radius:10px;">✓ No locally queued suspended WhatsApp reports.</div>`;
+        } else {
+            suspendedList.innerHTML = localSuspended.map((item) => {
+                const p = item.payload || {};
+                const resending = Boolean(window._suspendedResendingActive);
+                return `
+                    <div class="pending-sync-item ${resending ? 'suspended-resending-row' : ''}">
+                        <div style="min-width:0;">
+                            <div style="font-weight:700; font-size:13px; color:var(--text);">
+                                🚩 ${_escapeSyncHtml(p.patient_name || `Visit #${p.visit_id || '—'}`)}
+                            </div>
+                            <div style="font-size:12px; color:var(--muted); margin-top:2px;">
+                                Phone: ${_escapeSyncHtml(p.phone || 'N/A')} · Queued: ${item.queuedAt ? new Date(item.queuedAt).toLocaleTimeString([], { hour12: false }) : ''}
+                            </div>
+                        </div>
+                        ${resending
+                            ? `<span class="sending-dots"><span class="dot"></span><span class="dot"></span><span class="dot"></span> Resending...</span>`
+                            : `<span class="pill warn" style="font-size:11px; flex-shrink:0;">⏳ Waiting for Internet</span>`}
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    if (syncNowBtn) {
+        syncNowBtn.disabled = _syncInProgress || (entries.length === 0 && localSuspended.length === 0);
+    }
+}
+window.renderPendingSyncModalBody = renderPendingSyncModalBody;
+
+async function openPendingSyncModal() {
+    const modal = document.getElementById('pending-sync-modal');
+    if (!modal) return;
+    modal.style.display = 'block';
+    await renderPendingSyncModalBody();
+}
+window.openPendingSyncModal = openPendingSyncModal;
+
+function closePendingSyncModal() {
+    const modal = document.getElementById('pending-sync-modal');
+    if (modal) modal.style.display = 'none';
+}
+window.closePendingSyncModal = closePendingSyncModal;
+
+async function triggerManualOfflineSync() {
+    if (!navigator.onLine && !isLocalHostOrLan()) {
+        showAlert(t('still_offline_sync', 'Still offline — queued processes will sync automatically the moment internet returns.'), 'warn');
+        return;
+    }
+    await runReconnectSyncPipeline(true);
+    await renderPendingSyncModalBody();
+}
+window.triggerManualOfflineSync = triggerManualOfflineSync;
 
 function markOfflineState(isOffline) {
     const prev = _offlineModeActive;
@@ -582,9 +816,30 @@ async function changeWorkspace() {
 }
 
 
+async function runReconnectSyncPipeline(force = false) {
+    window._suspendedResendingActive = true;
+    window.dispatchEvent(new CustomEvent('lab:suspended-retrying-start'));
+    if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
+
+    try {
+        await syncOfflineData(force);
+    } catch {}
+    try {
+        if (typeof flushSuspendedReportsOnOnline === 'function') {
+            await flushSuspendedReportsOnOnline();
+        }
+    } catch {} finally {
+        window._suspendedResendingActive = false;
+        window.dispatchEvent(new CustomEvent('lab:suspended-retrying-done'));
+        updateOfflineStatusIndicator(false, false);
+        if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
+    }
+}
+window.runReconnectSyncPipeline = runReconnectSyncPipeline;
+
 window.addEventListener('online', () => {
     markOfflineState(false);
-    syncOfflineData();
+    runReconnectSyncPipeline(false);
 });
 
 function _replaceTempIdsInValue(val, idMap) {
@@ -781,35 +1036,304 @@ function _buildOfflineGetFallback(ep) {
     return { offline: true, items: [], data: [] };
 }
 
+const OFFLINE_COLLECTED_LIKE = new Set([
+    'collected',
+    'partially_delivered',
+    'awaiting_approval',
+    'suspended_delivery',
+    'finished_send_failed',
+    'results_delivered_by_link',
+]);
+
+async function _queryCachedCollectionIfApplicable(ep) {
+    if (!ep.includes('?')) return null;
+    const [base, qs] = ep.split('?');
+    const params = new URLSearchParams(qs);
+
+    if (base === '/api/visits') {
+        const cached = await offlineCacheGet('/api/visits');
+        if (!cached || !Array.isArray(cached.data)) return null;
+        let rows = cached.data.slice();
+
+        const status = (params.get('status') || '').trim();
+        const search = (params.get('search') || '').trim().toLowerCase();
+        const dateFrom = (params.get('date_from') || '').trim();
+        const dateTo = (params.get('date_to') || '').trim();
+        const physician = (params.get('physician') || '').trim().toLowerCase();
+        const test = (params.get('test') || '').trim().toLowerCase();
+
+        if (status) {
+            if (status === 'collected') {
+                rows = rows.filter((v) => OFFLINE_COLLECTED_LIKE.has(v.status));
+            } else if (status === 'results') {
+                rows = rows.filter((v) => OFFLINE_COLLECTED_LIKE.has(v.status));
+            } else {
+                rows = rows.filter((v) => v.status === status);
+            }
+        }
+        if (search) {
+            rows = rows.filter((v) => {
+                const hay = [
+                    v.patient_name,
+                    v.visit_id,
+                    v.phone,
+                    v.physician_name,
+                    Array.isArray(v.tests) ? v.tests.join(' ') : '',
+                    String(v.patient_id || ''),
+                ].join(' ').toLowerCase();
+                return hay.includes(search);
+            });
+        }
+        if (dateFrom || dateTo) {
+            rows = rows.filter((v) => {
+                const raw = String(v.date || '');
+                const d = raw.includes('T') ? raw.split('T')[0] : raw.split(' ')[0];
+                if (!d) return false;
+                if (dateFrom && d < dateFrom) return false;
+                if (dateTo && d > dateTo) return false;
+                return true;
+            });
+        }
+        if (physician) {
+            rows = rows.filter((v) => String(v.physician_name || '').toLowerCase() === physician);
+        }
+        if (test) {
+            rows = rows.filter((v) => Array.isArray(v.tests) && v.tests.some((tName) => String(tName).toLowerCase() === test));
+        }
+
+        if (params.has('page')) {
+            const page = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+            const perPage = Math.max(1, parseInt(params.get('per_page') || '100', 10) || 100);
+            const total = rows.length;
+            const totalPages = Math.max(1, Math.ceil(total / perPage));
+            const start = (page - 1) * perPage;
+            return {
+                items: rows.slice(start, start + perPage),
+                page,
+                per_page: perPage,
+                total,
+                total_pages: totalPages,
+                pages: totalPages,
+                offline: true,
+            };
+        }
+        return rows;
+    }
+
+    if (base === '/api/transactions') {
+        const cached = await offlineCacheGet('/api/transactions');
+        if (!cached || !Array.isArray(cached.data)) return null;
+        let rows = cached.data.slice();
+
+        const search = (params.get('search') || '').trim().toLowerCase();
+        const dateFrom = (params.get('date_from') || '').trim();
+        const dateTo = (params.get('date_to') || '').trim();
+        const paymentStatus = (params.get('payment_status') || '').trim().toLowerCase();
+
+        if (search) {
+            rows = rows.filter((tr) => {
+                const hay = [
+                    tr.patient_name,
+                    tr.transaction_id,
+                    tr.patient_phone,
+                    Array.isArray(tr.tests) ? tr.tests.join(' ') : '',
+                ].join(' ').toLowerCase();
+                return hay.includes(search);
+            });
+        }
+        if (dateFrom || dateTo) {
+            rows = rows.filter((tr) => {
+                const raw = String(tr.date || '');
+                const d = raw.includes('T') ? raw.split('T')[0] : raw.split(' ')[0];
+                if (!d) return false;
+                if (dateFrom && d < dateFrom) return false;
+                if (dateTo && d > dateTo) return false;
+                return true;
+            });
+        }
+        if (paymentStatus === 'unpaid' || paymentStatus === 'partial') {
+            rows = rows.filter((tr) => Number(tr.remaining_fees || 0) > 0);
+        } else if (paymentStatus === 'paid') {
+            rows = rows.filter((tr) => Number(tr.remaining_fees || 0) <= 0);
+        }
+
+        if (params.has('page')) {
+            const page = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+            const perPage = Math.max(1, parseInt(params.get('per_page') || '50', 10) || 50);
+            const total = rows.length;
+            const totalPages = Math.max(1, Math.ceil(total / perPage));
+            const start = (page - 1) * perPage;
+            return {
+                items: rows.slice(start, start + perPage),
+                page,
+                per_page: perPage,
+                total,
+                total_pages: totalPages,
+                pages: totalPages,
+                offline: true,
+            };
+        }
+        return rows;
+    }
+
+    return null;
+}
+
 async function _applyOptimisticCacheUpdate(ep, method, payload, tempId) {
-    if (!payload || typeof payload !== 'object') return;
     const base = ep.split('?')[0];
+    const body = payload && typeof payload === 'object' ? payload : {};
     try {
         if (method === 'POST') {
+            // 1. New Test Order + Payment -> immediately create Visit (pending) + Transaction + update Client
+            if (base === '/api/transactions') {
+                const nowStr = body.date || new Date().toISOString().replace('T', ' ').slice(0, 19);
+                const testsArr = Array.isArray(body.tests) ? body.tests : [];
+                const visitRow = {
+                    id: tempId,
+                    visit_id: body.transaction_id || `OFFLINE-${Math.abs(tempId)}`,
+                    patient_id: body.patient_id,
+                    patient_name: body.patient_name || 'Patient',
+                    date: nowStr,
+                    tests: testsArr,
+                    completed_tests: [],
+                    status: 'pending',
+                    phone: body.patient_phone || '',
+                    physician_name: body.physician_name || 'Self',
+                    offline_queued: true,
+                };
+                const cachedVisits = await offlineCacheGet('/api/visits');
+                const curVisits = cachedVisits && Array.isArray(cachedVisits.data) ? cachedVisits.data : [];
+                await offlineCachePut('/api/visits', [visitRow, ...curVisits], 200);
+
+                const transRow = {
+                    id: tempId,
+                    transaction_id: visitRow.visit_id,
+                    patient_id: body.patient_id,
+                    patient_name: body.patient_name || 'Patient',
+                    patient_phone: body.patient_phone || '',
+                    date: nowStr,
+                    tests: testsArr,
+                    total_price: Number(body.total_price || 0),
+                    discount_percentage: Number(body.discount_percentage || 0),
+                    fraction_discount: Number(body.fraction_discount || 0),
+                    payment_method: body.payment_method || 'Cash',
+                    final_payment: Number(body.final_payment || 0),
+                    amount_paid: Number(body.amount_paid != null ? body.amount_paid : (body.final_payment || 0)),
+                    remaining_fees: Number(body.remaining_fees || 0),
+                    offline_queued: true,
+                };
+                const cachedTrans = await offlineCacheGet('/api/transactions');
+                const curTrans = cachedTrans && Array.isArray(cachedTrans.data) ? cachedTrans.data : [];
+                await offlineCachePut('/api/transactions', [transRow, ...curTrans], 200);
+
+                // Also update client record status in /api/clients cache
+                const cachedClients = await offlineCacheGet('/api/clients');
+                if (cachedClients && Array.isArray(cachedClients.data)) {
+                    const updatedClients = cachedClients.data.map((c) =>
+                        Number(c.id) === Number(body.patient_id)
+                            ? Object.assign({}, c, { test_type: testsArr.join(', '), sample_status: 'pending' })
+                            : c
+                    );
+                    await offlineCachePut('/api/clients', updatedClients, 200);
+                }
+                return;
+            }
+
+            // 2. Approve Results offline -> move visits to suspended_delivery & queue suspended WhatsApp indicator
+            if (base === '/api/visits/approve') {
+                const targetIds = new Set(Array.isArray(body.visit_ids) ? body.visit_ids.map(Number) : []);
+                const cachedVisits = await offlineCacheGet('/api/visits');
+                if (cachedVisits && Array.isArray(cachedVisits.data)) {
+                    const updated = cachedVisits.data.map((v) => {
+                        const match = targetIds.size > 0 ? targetIds.has(Number(v.id)) : v.status === 'awaiting_approval';
+                        if (!match) return v;
+                        return Object.assign({}, v, {
+                            approval_status: 'approved',
+                            status: 'suspended_delivery',
+                            offline_queued: true,
+                        });
+                    });
+                    await offlineCachePut('/api/visits', updated, 200);
+                }
+                return;
+            }
+
+            // 3. Partial payment completion
+            const payMatch = base.match(/^\/api\/transactions\/(-?\d+)\/payment$/);
+            if (payMatch) {
+                const tid = Number(payMatch[1]);
+                const payAmt = Number(body.amount ?? body.amount_paid ?? body.payment_amount ?? 0);
+                const cachedTrans = await offlineCacheGet('/api/transactions');
+                if (cachedTrans && Array.isArray(cachedTrans.data)) {
+                    const updated = cachedTrans.data.map((tr) => {
+                        if (Number(tr.id) !== tid) return tr;
+                        const nextPaid = Number(tr.amount_paid || 0) + payAmt;
+                        const nextRem = Math.max(0, Number(tr.final_payment || 0) - nextPaid);
+                        return Object.assign({}, tr, { amount_paid: nextPaid, remaining_fees: nextRem });
+                    });
+                    await offlineCachePut('/api/transactions', updated, 200);
+                }
+                return;
+            }
+
+            // 4. Physicians (both names array & full directory array)
             if (base === '/api/physicians') {
-                // /api/physicians returns string names; /api/physicians/directory returns objects
-                if (payload.name) {
+                if (body.name) {
                     const cachedNames = await offlineCacheGet('/api/physicians');
                     const curNames = cachedNames && Array.isArray(cachedNames.data) ? cachedNames.data : [];
-                    if (!curNames.includes(payload.name)) {
-                        await offlineCachePut('/api/physicians', [payload.name, ...curNames], 200);
+                    if (!curNames.includes(body.name)) {
+                        await offlineCachePut('/api/physicians', [body.name, ...curNames], 200);
                     }
                     const cachedDir = await offlineCacheGet('/api/physicians/directory');
                     const curDir = cachedDir && Array.isArray(cachedDir.data) ? cachedDir.data : [];
-                    const optimisticObj = Object.assign({ id: tempId, offline_queued: true, is_active: true }, payload);
+                    const optimisticObj = Object.assign({ id: tempId, offline_queued: true, is_active: true }, body);
                     await offlineCachePut('/api/physicians/directory', [optimisticObj, ...curDir], 200);
                 }
                 return;
             }
-            const listEndpoints = ['/api/clients', '/api/lab-tests', '/api/warehouse/items', '/api/hr/employees', '/api/cameras'];
+
+            // 5. Clients, Tests, Warehouse, HR, Cameras
+            const listEndpoints = ['/api/clients', '/api/lab-tests', '/api/warehouse', '/api/warehouse/items', '/api/hr/employees', '/api/cameras'];
             if (listEndpoints.includes(base)) {
-                const cached = await offlineCacheGet(base);
+                const cacheKey = base === '/api/warehouse' ? '/api/warehouse/items' : base;
+                const cached = await offlineCacheGet(cacheKey);
                 const cur = cached && Array.isArray(cached.data) ? cached.data : [];
-                const optimisticRow = Object.assign({ id: tempId, offline_queued: true }, payload);
-                await offlineCachePut(base, [optimisticRow, ...cur], 200);
+                const optimisticRow = Object.assign(
+                    { id: tempId, offline_queued: true, created_at: new Date().toISOString() },
+                    body
+                );
+                await offlineCachePut(cacheKey, [optimisticRow, ...cur], 200);
+            }
+        } else if (method === 'PUT') {
+            // Collect Sample -> immediately mark visit as collected in Dashboard, Pending Samples & Test Results!
+            const collectMatch = base.match(/^\/api\/visits\/(.+)\/collect$/);
+            if (collectMatch) {
+                const targetVisit = decodeURIComponent(collectMatch[1]);
+                const cachedVisits = await offlineCacheGet('/api/visits');
+                if (cachedVisits && Array.isArray(cachedVisits.data)) {
+                    const updated = cachedVisits.data.map((v) =>
+                        String(v.visit_id) === targetVisit || String(v.id) === targetVisit
+                            ? Object.assign({}, v, { status: 'collected', offline_queued: true })
+                            : v
+                    );
+                    await offlineCachePut('/api/visits', updated, 200);
+                }
+                return;
+            }
+            const clientMatch = base.match(/^\/api\/clients\/(-?\d+)$/);
+            if (clientMatch) {
+                const cid = Number(clientMatch[1]);
+                const cachedClients = await offlineCacheGet('/api/clients');
+                if (cachedClients && Array.isArray(cachedClients.data)) {
+                    const updated = cachedClients.data.map((c) =>
+                        Number(c.id) === cid ? Object.assign({}, c, body) : c
+                    );
+                    await offlineCachePut('/api/clients', updated, 200);
+                }
+                return;
             }
         } else if (method === 'DELETE') {
-            const match = base.match(/^(\/api\/(?:clients|physicians|lab-tests|warehouse\/items|hr\/employees|cameras))\/(-?\d+)$/);
+            const match = base.match(/^(\/api\/(?:clients|visits|transactions|physicians|lab-tests|warehouse\/items|hr\/employees|cameras))\/(-?\d+)$/);
             if (match) {
                 const colPath = match[1] === '/api/physicians' ? '/api/physicians/directory' : match[1];
                 const delId = Number(match[2]);
@@ -840,8 +1364,28 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
 
     markOfflineState(true);
 
-    // 1. GET requests -> serve from IndexedDB api-cache or clean shape-aware 200 fallback (NEVER 503 system error!)
+    // 1. GET requests -> live-filtered canonical collection OR IndexedDB api-cache OR shape-aware 200 fallback
     if (method === 'GET' || method === 'HEAD') {
+        const dynamicData = await _queryCachedCollectionIfApplicable(ep);
+        if (dynamicData !== null) {
+            return new Response(JSON.stringify(dynamicData), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json', 'X-Offline-Cache': 'live-query' },
+            });
+        }
+        if (base === '/api/transactions/summary') {
+            const cachedTr = await offlineCacheGet('/api/transactions');
+            if (cachedTr && Array.isArray(cachedTr.data)) {
+                const list = cachedTr.data;
+                const total_revenue = list.reduce((s, r) => s + Number(r.final_payment || 0), 0);
+                const total_collected = list.reduce((s, r) => s + Number(r.amount_paid != null ? r.amount_paid : (r.final_payment || 0)), 0);
+                const total_remaining = list.reduce((s, r) => s + Number(r.remaining_fees || 0), 0);
+                return new Response(
+                    JSON.stringify({ total_revenue, total_collected, total_remaining, count: list.length, offline: true }),
+                    { status: 200, headers: { 'Content-Type': 'application/json', 'X-Offline-Cache': 'live-query' } }
+                );
+            }
+        }
         const cached = await offlineCacheGet(ep);
         const bodyData = cached ? cached.data : _buildOfflineGetFallback(ep);
         return new Response(JSON.stringify(bodyData), {
@@ -866,6 +1410,19 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
                 if (!existing.some(item => item.endpoint === ep && item.payload?.visit_id === payload?.visit_id)) {
                     existing.push({ endpoint: ep, payload, queuedAt: new Date().toISOString() });
                     localStorage.setItem(key, JSON.stringify(existing));
+                }
+                // Also visibly flag that visit as suspended_delivery in cached /api/visits
+                if (payload && payload.visit_id != null) {
+                    const cv = await offlineCacheGet('/api/visits');
+                    if (cv && Array.isArray(cv.data)) {
+                        const nextV = cv.data.map((v) =>
+                            Number(v.id) === Number(payload.visit_id) || String(v.visit_id) === String(payload.visit_id)
+                                ? Object.assign({}, v, { status: 'suspended_delivery' })
+                                : v
+                        );
+                        await offlineCachePut('/api/visits', nextV, 200);
+                        _broadcastAllIslandRefreshes();
+                    }
                 }
                 updateOfflineStatusIndicator(true, false);
             } catch {}
@@ -894,14 +1451,14 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
             { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
     }
-    if (base === '/api/auth/admin-notifications/mark-read') {
+    if (base === '/api/auth/admin-notifications/mark-read' || base === '/api/auth/presence' || base === '/api/activity/view') {
         return new Response(JSON.stringify({ success: true, offline: true }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
         });
     }
 
-    // 4. All normal Lab data writes (POST / PUT / DELETE) -> queue in IndexedDB outbox + optimistic cache update!
+    // 4. All normal Lab data writes (POST / PUT / DELETE) -> queue in IndexedDB outbox + live optimistic cache update + refresh React islands!
     let payload = null;
     if (options.body && typeof options.body === 'string') {
         try { payload = JSON.parse(options.body); } catch {}
@@ -909,6 +1466,8 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
     const tempId = -Date.now();
     await saveToOfflineQueue(ep, method, payload, { tempId });
     await _applyOptimisticCacheUpdate(ep, method, payload, tempId);
+    // Notify all visible React tabs immediately so the new order / sample / patient / approval shows on screen right away!
+    setTimeout(_broadcastAllIslandRefreshes, 30);
 
     const responseObj = Object.assign(
         {
@@ -1062,7 +1621,8 @@ async function main() {
                 ['/api/warehouse/items', 'warehouse'],
                 ['/api/hr/employees', 'hr-management'],
                 ['/api/visits/paged?page=1&per_page=20', 'test-results'],
-                ['/api/transactions/paged?page=1&per_page=20', 'transaction-history'],
+                ['/api/transactions', 'transaction-history'],
+                ['/api/transactions/summary', 'transaction-history'],
             ];
             prewarmList.forEach(([ep, reqPerm]) => {
                 if (!reqPerm || isM || perms.has(reqPerm)) {
@@ -3500,13 +4060,19 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
 
 async function flushSuspendedReportsOnOnline() {
     if (!currentUser) return;
-    // Immediately switch suspended rows in the UI to the animated three moving drops!
+    const startedAt = Date.now();
+    window._suspendedResendingActive = true;
+    // Immediately switch suspended rows across Dashboard & Test Results to visible resending motion!
     window.dispatchEvent(new CustomEvent('lab:suspended-retrying-start'));
+    if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
+
     const key = 'lab_offline_suspended_reports';
     let sentLocal = 0;
+    let hadAnyToProcess = false;
     try {
         const queued = JSON.parse(localStorage.getItem(key) || '[]');
         if (Array.isArray(queued) && queued.length > 0) {
+            hadAnyToProcess = true;
             const remaining = [];
             for (const entry of queued) {
                 try {
@@ -3529,19 +4095,29 @@ async function flushSuspendedReportsOnOnline() {
         const flushRes = await apiFetch('/api/whatsapp/suspended/flush', { method: 'POST' });
         if (flushRes.ok) {
             const body = await flushRes.json().catch(() => ({}));
-            if ((body.sent || 0) > 0 || (body.failed || 0) > 0 || sentLocal > 0) {
+            if ((body.sent || 0) > 0 || (body.failed || 0) > 0 || (body.remaining || 0) > 0 || sentLocal > 0) {
+                hadAnyToProcess = true;
+                // Keep the resending animation visible briefly so the user can visually track the transition
+                const elapsed = Date.now() - startedAt;
+                if (elapsed < 1200) {
+                    await new Promise((r) => setTimeout(r, 1200 - elapsed));
+                }
                 await loadInitialData();
+                _broadcastAllIslandRefreshes();
                 if (typeof pollUserNotifications === 'function') pollUserNotifications();
             }
         }
     } catch (_) {
     } finally {
+        if (hadAnyToProcess && Date.now() - startedAt < 1000) {
+            await new Promise((r) => setTimeout(r, 1000 - (Date.now() - startedAt)));
+        }
+        window._suspendedResendingActive = false;
         window.dispatchEvent(new CustomEvent('lab:suspended-retrying-done'));
+        updateOfflineStatusIndicator();
+        if (typeof renderPendingSyncModalBody === 'function') renderPendingSyncModalBody();
     }
 }
-window.addEventListener('online', () => {
-    setTimeout(flushSuspendedReportsOnOnline, 800);
-});
 // Also periodically retry any browser-cached offline reports once connectivity returns
 setInterval(() => {
     if (!currentUser || !navigator.onLine) return;
@@ -4294,8 +4870,8 @@ async function processTransaction() {
 
         // Now when this runs, it will redraw the tables using our updated arrays!
         await loadInitialData();
+        _broadcastAllIslandRefreshes();
         fetchPhysicians(); // pick up a newly-typed physician name for future autocomplete
-        window.dispatchEvent(new CustomEvent('lab:refresh-physicians'));
 
     } catch (error) {
         console.error("Transaction Error:", error);
@@ -5363,14 +5939,10 @@ async function processPatientExcelImport(event) {
             showAlert(t('importing_patients', 'Importing {count} patients...', {count: toImport.length}), 'info');
             let successCount = 0;
 
-            // 4. Send to Database (With Error Logging!)
+            // 4. Send to Database (With Offline Queue Support & Error Logging!)
             for (let payload of toImport) {
-                const response = await fetch('/api/clients', {
+                const response = await apiFetch('/api/clients', {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'X-App-Mode': typeof currentWorkspace !== 'undefined' ? currentWorkspace : 'lab'
-                    },
                     body: JSON.stringify(payload)
                 });
                 

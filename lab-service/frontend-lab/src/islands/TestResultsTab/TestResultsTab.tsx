@@ -635,6 +635,7 @@ export default function TestResultsTab() {
                   return (
                   <tr
                     key={v.id}
+                    className={isActivelyRetrying ? 'suspended-resending-row' : undefined}
                     onClick={(e) => {
                       if (!(e.target as HTMLElement).closest('.no-row-click')) window.openVisitResultsModal(v.id);
                     }}
@@ -700,6 +701,7 @@ export default function TestResultsTab() {
                           <span className="dot" />
                           <span className="dot" />
                           <span className="dot" />
+                          <span style={{ marginLeft: 4 }}>Resending...</span>
                         </span>
                       ) : v.status === 'awaiting_approval' ? (
                         <span className="pill warn">{t('alerts.status_awaiting_approval', 'Waiting for Approval')}</span>
