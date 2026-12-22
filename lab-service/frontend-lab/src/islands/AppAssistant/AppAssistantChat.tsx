@@ -905,25 +905,24 @@ function makeWelcomeMessage(lang: 'en' | 'ar'): ChatMessage {
 
 export default function AppAssistantChat() {
   const { lang: appLang } = useTranslations();
+  const isAppAr =
+    String(appLang || '').toUpperCase() === 'AR' ||
+    (typeof document !== 'undefined' && (document.body?.dir === 'rtl' || document.documentElement?.dir === 'rtl'));
   const [open, setOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<string>(() => getActiveTabFromDOM());
-  const [chatLang, setChatLang] = useState<'en' | 'ar'>(() =>
-    appLang === 'ar' || document.documentElement.dir === 'rtl' ? 'ar' : 'en'
-  );
-  const [userOverrodeLang, setUserOverrodeLang] = useState(false);
+  const [chatLang, setChatLang] = useState<'en' | 'ar'>(() => (isAppAr ? 'ar' : 'en'));
   const [input, setInput] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    makeWelcomeMessage(appLang === 'ar' || document.documentElement.dir === 'rtl' ? 'ar' : 'en'),
+    makeWelcomeMessage(isAppAr ? 'ar' : 'en'),
   ]);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  // Stay in sync when the user switches the global app language (EN <-> AR) unless manually overridden in chat
+  // Stay in sync whenever the user switches the global app language (EN <-> AR)
   useEffect(() => {
-    if (userOverrodeLang) return;
-    const nextLang: 'en' | 'ar' = appLang === 'ar' ? 'ar' : 'en';
+    const nextLang: 'en' | 'ar' = String(appLang || '').toUpperCase() === 'AR' ? 'ar' : 'en';
     setChatLang(nextLang);
     setMessages((prev) => (prev.length === 1 && prev[0].id === 1 ? [makeWelcomeMessage(nextLang)] : prev));
-  }, [appLang, userOverrodeLang]);
+  }, [appLang]);
 
   useEffect(() => {
     const syncTab = () => {
@@ -968,12 +967,12 @@ export default function AppAssistantChat() {
 
   const guide = TAB_GUIDES[activeTab] || TAB_GUIDES.dashboard;
   const isAr = chatLang === 'ar';
+  const dockLeft = isAppAr;
   const currentQuickQuestions = isAr ? guide.quickQuestionsAr : guide.quickQuestions;
   const currentTabTitle = isAr ? guide.titleAr : guide.title;
 
   function toggleChatLang() {
     const nextLang: 'en' | 'ar' = isAr ? 'en' : 'ar';
-    setUserOverrodeLang(true);
     setChatLang(nextLang);
     setMessages((prev) =>
       prev.length === 1 && prev[0].id === 1
@@ -1019,8 +1018,8 @@ export default function AppAssistantChat() {
           title={isAr ? `اسأل المساعد عن ${guide.titleAr}` : `Ask Assistant about ${guide.title}`}
           style={{
             position: 'fixed',
-            right: isAr ? undefined : 22,
-            left: isAr ? 22 : undefined,
+            right: dockLeft ? 'auto' : 22,
+            left: dockLeft ? 22 : 'auto',
             bottom: 22,
             zIndex: 950,
             padding: '10px 16px',
@@ -1048,8 +1047,8 @@ export default function AppAssistantChat() {
           className="glass-panel"
           style={{
             position: 'fixed',
-            right: isAr ? undefined : 22,
-            left: isAr ? 22 : undefined,
+            right: dockLeft ? 'auto' : 22,
+            left: dockLeft ? 22 : 'auto',
             bottom: 22,
             width: 405,
             maxWidth: 'calc(100vw - 32px)',
