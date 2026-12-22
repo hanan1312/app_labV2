@@ -2,6 +2,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Chang
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { useCurrentUser } from '../../lib/useCurrentUser';
+import ClockInOutSettingsPanel from './ClockInOutSettingsPanel';
+import CamerasSettingsPanel from './CamerasSettingsPanel';
 
 interface LabSettings {
   theme: string;
@@ -57,6 +59,8 @@ type SettingsSubTab =
   | 'identity'
   | 'report-branding'
   | 'results'
+  | 'clock-in-out'
+  | 'cameras'
   | 'email'
   | 'backup'
   | 'master-ip';
@@ -267,6 +271,8 @@ const SUBTAB_FIELDS: Record<SettingsSubTab, Array<keyof LabSettings>> = {
     'signature_title',
   ],
   results: ['require_results_approval'],
+  'clock-in-out': [],
+  cameras: [],
   email: ['smtp_provider', 'smtp_host', 'smtp_port', 'smtp_user', 'smtp_from', 'smtp_ssl'],
   backup: ['gdrive_backup_enabled', 'gdrive_backup_frequency', 'gdrive_client_id', 'gdrive_folder_id'],
   'master-ip': ['master_ip_lock_enabled', 'master_ip_lock_mode', 'master_bound_ip', 'master_allowed_ips'],
@@ -282,6 +288,8 @@ const VALID_SETTINGS_SUBTABS = new Set<SettingsSubTab>([
   'identity',
   'report-branding',
   'results',
+  'clock-in-out',
+  'cameras',
   'email',
   'backup',
   'master-ip',
@@ -311,6 +319,10 @@ export default function SettingsTab() {
   const [testingGdrive, setTestingGdrive] = useState(false);
   const [backingUpGdrive, setBackingUpGdrive] = useState(false);
   const [customThemeEnabled, setCustomThemeEnabled] = useState(false);
+  const [clockInOutDirty, setClockInOutDirty] = useState(false);
+  const [clockInOutResetTick, setClockInOutResetTick] = useState(0);
+  const [camerasDirty, setCamerasDirty] = useState(false);
+  const [camerasResetTick, setCamerasResetTick] = useState(0);
 
   const isMaster = settings.is_master || hookIsMaster;
   const canEdit = !user || isMaster || user.role === 'admin' || user.permissions.includes('settings');
@@ -326,6 +338,8 @@ export default function SettingsTab() {
     setGdriveClientSecret('');
     setGdriveRefreshToken('');
     setCoverFilename('');
+    setClockInOutResetTick((n) => n + 1);
+    setCamerasResetTick((n) => n + 1);
     setCustomThemeEnabled(Boolean(snap.theme && (CUSTOM_THEME_IDS.has(snap.theme) || snap.theme === 'light')));
     if (typeof window.applyThemeToDOM === 'function' && snap.theme) {
       window.applyThemeToDOM(snap.theme);
@@ -438,9 +452,11 @@ export default function SettingsTab() {
       email: isSubTabDirty('email'),
       backup: isSubTabDirty('backup'),
       'master-ip': isSubTabDirty('master-ip'),
+      'clock-in-out': clockInOutDirty,
+      cameras: camerasDirty,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings, savedSnapshot, smtpPassword, gdriveClientSecret, gdriveRefreshToken]);
+  }, [settings, savedSnapshot, smtpPassword, gdriveClientSecret, gdriveRefreshToken, clockInOutDirty, camerasDirty]);
 
   function previewTheme(themeId: string) {
     if (typeof window.applyThemeToDOM === 'function') {
@@ -673,6 +689,8 @@ export default function SettingsTab() {
     { id: 'identity', icon: '🏥', label: t('settings.subtab_identity', 'Lab Identity') },
     { id: 'report-branding', icon: '📄', label: t('settings.subtab_report_branding', 'Report Branding') },
     { id: 'results', icon: '✅', label: t('settings.subtab_results', 'Results Workflow') },
+    { id: 'clock-in-out', icon: '👆', label: t('settings.subtab_clock_in_out', 'Clock In / Out') },
+    { id: 'cameras', icon: '📹', label: t('settings.subtab_cameras', 'Cameras') },
     { id: 'email', icon: '📧', label: t('settings.subtab_email', 'Email (SMTP)') },
     { id: 'backup', icon: '☁️', label: t('settings.subtab_backup', 'Database Backup') },
     ...(isMaster
@@ -1577,6 +1595,24 @@ export default function SettingsTab() {
 
             {renderSubTabSaveBar('master-ip', t('settings.save_master_ip', 'Save Master IP Lock'))}
           </div>
+        )}
+
+        {/* ==================== CLOCK IN / OUT CONFIGURATION ==================== */}
+        {activeSubTab === 'clock-in-out' && (
+          <ClockInOutSettingsPanel
+            canEdit={canEdit}
+            resetSignal={clockInOutResetTick}
+            onDirtyChange={setClockInOutDirty}
+          />
+        )}
+
+        {/* ==================== WI-FI CAMERAS CONFIGURATION ==================== */}
+        {activeSubTab === 'cameras' && (
+          <CamerasSettingsPanel
+            canEdit={canEdit}
+            resetSignal={camerasResetTick}
+            onDirtyChange={setCamerasDirty}
+          />
         )}
       </div>
     </>

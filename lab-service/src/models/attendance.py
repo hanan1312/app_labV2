@@ -104,3 +104,41 @@ class Holiday(db.Model):
             'name': self.name,
             'created_by': self.created_by,
         }
+
+
+class FingerprintPunchLog(db.Model):
+    """Audit & live activity feed for biometric fingerprint device scans.
+    Every scan records whether it triggered clock_in (1st/3rd/...), clock_out (2nd/4th/...),
+    ignored_debounce (accidental double-tap), or unmapped_user (unknown device ID)."""
+    __tablename__ = 'fingerprint_punch_logs'
+
+    id = db.Column(db.Integer, primary_key=True)
+    employee_id = db.Column(db.Integer, db.ForeignKey('employees.id', ondelete='SET NULL'), nullable=True, index=True)
+    employee_name = db.Column(db.String(120), default='')
+    device_user_id = db.Column(db.String(60), nullable=False, index=True)
+    device_name = db.Column(db.String(120), default='')
+    device_sn = db.Column(db.String(100), default='')
+    action = db.Column(db.String(30), nullable=False)  # clock_in | clock_out | ignored_debounce | unmapped_user
+    punch_time = db.Column(db.DateTime, nullable=False)
+    source = db.Column(db.String(30), default='webhook')  # webhook | adms | tcp_poll | simulator
+    session_id = db.Column(db.Integer, nullable=True)
+    duration_minutes = db.Column(db.Integer, nullable=True)
+    note = db.Column(db.String(300), default='')
+    raw_payload = db.Column(db.Text, default='')
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'employee_id': self.employee_id,
+            'employee_name': self.employee_name or '',
+            'device_user_id': self.device_user_id,
+            'device_name': self.device_name or '',
+            'device_sn': self.device_sn or '',
+            'action': self.action,
+            'punch_time': self.punch_time.strftime('%Y-%m-%d %H:%M:%S') if self.punch_time else '',
+            'source': self.source or 'webhook',
+            'session_id': self.session_id,
+            'duration_minutes': self.duration_minutes,
+            'note': self.note or '',
+        }

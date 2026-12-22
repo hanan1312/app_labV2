@@ -515,6 +515,34 @@ input[type="radio"] {
     border-color: var(--ok);
     box-shadow: 0 6px 20px -8px rgba(16, 185, 129, 0.55);
 }
+.cam-btn {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.18), rgba(56, 189, 248, 0.12));
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: var(--teal);
+}
+.cam-btn:hover {
+    background: linear-gradient(135deg, rgba(14, 165, 233, 0.28), rgba(56, 189, 248, 0.22));
+    border-color: var(--teal);
+    box-shadow: 0 6px 20px -8px rgba(14, 165, 233, 0.55);
+}
+.offline-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    font-size: 12px;
+    font-weight: 700;
+    white-space: nowrap;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(245, 158, 11, 0.48);
+    color: var(--warn, #f59e0b);
+}
+.offline-status-pill.is-syncing {
+    background: rgba(14, 165, 233, 0.16);
+    border-color: rgba(56, 189, 248, 0.5);
+    color: var(--teal);
+}
 .user { display: flex; align-items: center; gap: 10px; }
 .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; font-family: 'Space Grotesk'; font-weight: 700; color: #04121d; }
 .user-name { font-size: 13px; font-weight: 600; color: var(--text); }

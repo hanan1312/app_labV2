@@ -1,29 +1,60 @@
-const CACHE_NAME = 'helix-lab-v1';
+const CACHE_NAME = 'helix-lab-v2';
 const ASSETS_TO_CACHE = [
-    '/',
     '/index_lab.html',
     '/css/style.css',
     '/js/version.js',
     '/js/script_lab.js',
     '/react/lab-islands.js',
-    '/login'
+    '/translations.json',
+    '/static/translations.json',
+    '/skins.json',
+    '/static/skins.json',
+    '/login',
 ];
 
-// Install Event: Cache everything
-self.addEventListener('install', event => {
+self.addEventListener('install', (event) => {
+    self.skipWaiting();
     event.waitUntil(
-        caches.open(CACHE_NAME).then(cache => {
-            return cache.addAll(ASSETS_TO_CACHE);
-        })
+        caches.open(CACHE_NAME).then((cache) =>
+            Promise.allSettled(ASSETS_TO_CACHE.map((url) => cache.add(url)))
+        )
     );
 });
 
-// Fetch Event: Serve from network, fallback to cache if offline
-self.addEventListener('fetch', event => {
-    // Only cache GET requests (UI assets)
-    if (event.request.method === 'GET') {
-        event.respondWith(
-            fetch(event.request).catch(() => caches.match(event.request))
-        );
-    }
+self.addEventListener('activate', (event) => {
+    event.waitUntil(
+        caches.keys().then((keys) =>
+            Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+        ).then(() => self.clients.claim())
+    );
+});
+
+// Network-first for UI shell & static assets; never intercept /api/* (handled by IndexedDB api-cache)
+self.addEventListener('fetch', (event) => {
+    const req = event.request;
+    if (req.method !== 'GET') return;
+
+    const url = new URL(req.url);
+    if (url.origin !== self.location.origin) return;
+    if (url.pathname.startsWith('/api/')) return;
+
+    event.respondWith(
+        fetch(req)
+            .then((networkResp) => {
+                if (networkResp && networkResp.ok && networkResp.type === 'basic') {
+                    const copy = networkResp.clone();
+                    caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {});
+                }
+                return networkResp;
+            })
+            .catch(async () => {
+                const cached = await caches.match(req);
+                if (cached) return cached;
+                if (req.mode === 'navigate') {
+                    const shell = await caches.match('/index_lab.html');
+                    if (shell) return shell;
+                }
+                return new Response('', { status: 503, statusText: 'Offline' });
+            })
+    );
 });

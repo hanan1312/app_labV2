@@ -21,9 +21,15 @@ declare global {
     // only where React code calls a vanilla global directly (e.g. apiFetch.ts's offline path)
     // and isn't in a position to use the hook.
     t: (key: string, fallback: string, vars?: Record<string, string | number>) => string;
-    // script_lab.js:73-94 — queues a failed write into the IndexedDB `sync-outbox` store that
-    // window.addEventListener('online', syncOfflineData) already replays on reconnect.
-    saveToOfflineQueue: (url: string, method: string, payload: unknown) => Promise<void>;
+    // script_lab.js — queues a failed write into the IndexedDB `sync-outbox` store and
+    // caches GET responses in `api-cache` so the whole app works smoothly offline.
+    saveToOfflineQueue: (url: string, method: string, payload: unknown, meta?: { tempId?: number }) => Promise<void>;
+    offlineCachePut?: (endpoint: string, data: unknown, status?: number) => Promise<void>;
+    offlineCacheGet?: (endpoint: string) => Promise<{ data: unknown; status: number; cachedAt: number } | null>;
+    handleOfflineApiRequest?: (endpoint: string, options?: RequestInit) => Promise<Response>;
+    isLocalHostOrLan?: () => boolean;
+    markOfflineState?: (isOffline: boolean) => void;
+    updateOfflineStatusIndicator?: (forceOffline?: boolean | null, syncing?: boolean) => Promise<void>;
     // script_lab.js:4416-4433 — still runs on its own DOMContentLoaded listener and stays the
     // one thing populating the vanilla-scope `availableTests` array that the not-yet-migrated
     // Book Test modal and Excel import/export engine read directly (Test Panels and the

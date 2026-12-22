@@ -2,9 +2,9 @@
 
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/static/sw.js')
-            .then(reg => console.log('Service Worker registered!', reg))
-            .catch(err => console.error('Service Worker failed!', err));
+        navigator.serviceWorker.register('/sw.js', { scope: '/' })
+            .then(reg => console.log('Service Worker registered!', reg.scope))
+            .catch(err => console.warn('Service Worker registration skipped:', err));
     });
 }
 
@@ -24,16 +24,187 @@ let currentWorkspace = localStorage.getItem('app_workspace') || 'lab';
 let translations = {};
 let currentLang = localStorage.getItem('app_lang') || 'EN'; // Default to English
 
-// Open local database
-const dbPromise = indexedDB.open('HelixOfflineDB', 1);
+// Open local IndexedDB (v2: sync-outbox for offline writes + api-cache for full offline reads)
+const OFFLINE_DB_NAME = 'HelixOfflineDB';
+const OFFLINE_DB_VERSION = 2;
 
-dbPromise.onupgradeneeded = function(event) {
-    const db = event.target.result;
-    // Create an "outbox" to store API requests we couldn't send
-    if (!db.objectStoreNames.contains('sync-outbox')) {
-        db.createObjectStore('sync-outbox', { autoIncrement: true });
+function openOfflineDB() {
+    return new Promise((resolve, reject) => {
+        if (typeof indexedDB === 'undefined') {
+            reject(new Error('IndexedDB unavailable'));
+            return;
+        }
+        const req = indexedDB.open(OFFLINE_DB_NAME, OFFLINE_DB_VERSION);
+        req.onupgradeneeded = function(event) {
+            const db = event.target.result;
+            if (!db.objectStoreNames.contains('sync-outbox')) {
+                db.createObjectStore('sync-outbox', { autoIncrement: true });
+            }
+            if (!db.objectStoreNames.contains('api-cache')) {
+                db.createObjectStore('api-cache', { keyPath: 'key' });
+            }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error || new Error('IndexedDB open error'));
+    });
+}
+// Warm up DB immediately
+openOfflineDB().catch(() => {});
+
+function isLocalHostOrLan() {
+    try {
+        const h = (window.location.hostname || '').toLowerCase();
+        if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+        if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    } catch {}
+    return false;
+}
+window.isLocalHostOrLan = isLocalHostOrLan;
+
+let _offlineBannerShown = false;
+let _offlineModeActive = false;
+
+function _getWorkspaceKey() {
+    return (typeof currentWorkspace !== 'undefined' && currentWorkspace)
+        ? currentWorkspace
+        : (localStorage.getItem('app_workspace') || 'lab');
+}
+
+function _normalizeEndpoint(endpoint) {
+    try {
+        if (typeof endpoint !== 'string') return String(endpoint || '');
+        if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
+            const u = new URL(endpoint);
+            return u.pathname + u.search;
+        }
+        return endpoint;
+    } catch {
+        return String(endpoint || '');
     }
-};
+}
+
+async function offlineCachePut(endpoint, data, status = 200) {
+    try {
+        const ep = _normalizeEndpoint(endpoint);
+        if (!ep.startsWith('/api/')) return;
+        if (ep.includes('/snapshot') || ep.includes('/stream') || ep.includes('/export') || ep.includes('/pdf')) return;
+        const db = await openOfflineDB();
+        const key = `${_getWorkspaceKey()}:${ep}`;
+        await new Promise((resolve, reject) => {
+            const tx = db.transaction('api-cache', 'readwrite');
+            tx.objectStore('api-cache').put({ key, endpoint: ep, data, status, cachedAt: Date.now() });
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+        });
+    } catch {}
+}
+window.offlineCachePut = offlineCachePut;
+
+async function offlineCacheGet(endpoint) {
+    try {
+        const ep = _normalizeEndpoint(endpoint);
+        const db = await openOfflineDB();
+        const ws = _getWorkspaceKey();
+        const exactKey = `${ws}:${ep}`;
+        const readOne = (k) => new Promise((resolve) => {
+            const tx = db.transaction('api-cache', 'readonly');
+            const req = tx.objectStore('api-cache').get(k);
+            req.onsuccess = () => resolve(req.result || null);
+            req.onerror = () => resolve(null);
+        });
+        let hit = await readOne(exactKey);
+        if (!hit && ep.includes('?')) {
+            hit = await readOne(`${ws}:${ep.split('?')[0]}`);
+        }
+        return hit;
+    } catch {
+        return null;
+    }
+}
+window.offlineCacheGet = offlineCacheGet;
+
+async function getOfflineQueueCount() {
+    try {
+        const db = await openOfflineDB();
+        return await new Promise((resolve) => {
+            const tx = db.transaction('sync-outbox', 'readonly');
+            const req = tx.objectStore('sync-outbox').count();
+            req.onsuccess = () => resolve(Number(req.result || 0));
+            req.onerror = () => resolve(0);
+        });
+    } catch {
+        return 0;
+    }
+}
+window.getOfflineQueueCount = getOfflineQueueCount;
+
+async function updateOfflineStatusIndicator(forceOffline = null, syncing = false) {
+    const pill = document.getElementById('topbar-offline-pill');
+    const isOff = forceOffline !== null ? Boolean(forceOffline) : (_offlineModeActive || !navigator.onLine);
+    const queued = await getOfflineQueueCount();
+    let suspendedLocal = 0;
+    try {
+        const arr = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+        if (Array.isArray(arr)) suspendedLocal = arr.length;
+    } catch {}
+
+    if (!pill) return;
+    if (syncing) {
+        pill.style.display = 'inline-flex';
+        pill.classList.remove('is-offline');
+        pill.classList.add('is-syncing');
+        pill.textContent = t('offline_syncing_badge', '🔄 Syncing offline changes...');
+        return;
+    }
+    if (isOff) {
+        pill.style.display = 'inline-flex';
+        pill.classList.add('is-offline');
+        pill.classList.remove('is-syncing');
+        const extra = [];
+        if (queued > 0) extra.push(`${queued} queued`);
+        if (suspendedLocal > 0) extra.push(`${suspendedLocal} WA suspended`);
+        pill.textContent = extra.length
+            ? `🟡 Offline · ${extra.join(' · ')}`
+            : t('offline_working_locally', '🟡 Offline · Working Locally');
+        pill.title = t('offline_pill_hint', 'Internet disconnected — working from local cache. All edits auto-sync & suspended WhatsApp reports auto-send when internet returns.');
+    } else if (queued > 0) {
+        pill.style.display = 'inline-flex';
+        pill.classList.remove('is-offline');
+        pill.classList.add('is-syncing');
+        pill.textContent = `🔄 ${queued} pending sync`;
+    } else {
+        pill.style.display = 'none';
+        pill.classList.remove('is-offline', 'is-syncing');
+    }
+}
+window.updateOfflineStatusIndicator = updateOfflineStatusIndicator;
+
+function markOfflineState(isOffline) {
+    const prev = _offlineModeActive;
+    _offlineModeActive = Boolean(isOffline);
+    if (isOffline && !prev && !_offlineBannerShown) {
+        _offlineBannerShown = true;
+        if (typeof showAlert === 'function') {
+            showAlert(
+                t('offline_mode_banner', 'Offline mode active — working locally from cache. Changes will auto-sync and WhatsApp reports will suspend until internet returns.'),
+                'info'
+            );
+        }
+    }
+    if (!isOffline) {
+        _offlineBannerShown = false;
+    }
+    updateOfflineStatusIndicator(_offlineModeActive, false);
+}
+window.markOfflineState = markOfflineState;
+
+window.addEventListener('offline', () => {
+    if (!isLocalHostOrLan()) {
+        markOfflineState(true);
+    } else {
+        updateOfflineStatusIndicator(false, false);
+    }
+});
 
 let systemPolicies = {
     forceLogoutTime: '',
@@ -187,28 +358,28 @@ async function saveSessionPolicies() {
     }
 }
 
-function saveToOfflineQueue(url, method, payload) {
-    return new Promise((resolve, reject) => {
-        const request = indexedDB.open('HelixOfflineDB', 1);
-        request.onsuccess = function(event) {
-            const db = event.target.result;
+function saveToOfflineQueue(url, method, payload, meta = {}) {
+    return openOfflineDB().then((db) => {
+        return new Promise((resolve, reject) => {
             const tx = db.transaction('sync-outbox', 'readwrite');
             const store = tx.objectStore('sync-outbox');
-            
             store.add({
-                url: url,
-                method: method,
+                url: _normalizeEndpoint(url),
+                method: (method || 'POST').toUpperCase(),
                 body: payload,
-                timestamp: new Date().getTime()
+                tempId: meta && meta.tempId ? meta.tempId : null,
+                workspace: _getWorkspaceKey(),
+                timestamp: Date.now(),
             });
-            
             tx.oncomplete = () => {
-                showAlert(t('offline_saved_locally', 'You are offline. Data saved locally and will sync later.'), 'warn');
+                updateOfflineStatusIndicator(true, false);
                 resolve();
             };
-        };
+            tx.onerror = () => reject(tx.error);
+        });
     });
 }
+window.saveToOfflineQueue = saveToOfflineQueue;
 
 document.addEventListener('DOMContentLoaded', () => {
     const sidebar = document.getElementById('sidebar');
@@ -411,130 +582,410 @@ async function changeWorkspace() {
 }
 
 
-window.addEventListener('online', syncOfflineData);
+window.addEventListener('online', () => {
+    markOfflineState(false);
+    syncOfflineData();
+});
 
-async function syncOfflineData() {
-    showAlert(t('internet_restored', 'Internet restored! Syncing data in background...'), 'info');
-    
-    // 1. THE DELAY FIX: Wait 2 seconds for the internet routing to actually wake up
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    
-    const request = indexedDB.open('HelixOfflineDB', 1);
-    request.onsuccess = function(event) {
-        const db = event.target.result;
-        const tx = db.transaction('sync-outbox', 'readwrite');
-        const store = tx.objectStore('sync-outbox');
-        
-        const getAll = store.getAll();
-        
-        getAll.onsuccess = function() {
-            const items = getAll.result;
-            const getKeys = store.getAllKeys();
-            
-            getKeys.onsuccess = async function() {
-                const keys = getKeys.result;
-                if (items.length === 0) return; 
-                
-                let successCount = 0;
-                
-                for (let i = 0; i < items.length; i++) {
-                    try {
-                        // 2. THE HEADER FIX: Added X-App-Mode so Flask accepts it
-                        const response = await fetch(items[i].url, {
-                            method: items[i].method,
-                            headers: { 
-                                'Content-Type': 'application/json',
-                                'X-App-Mode': typeof currentWorkspace !== 'undefined' ? currentWorkspace : 'lab'
-                            },
-                            body: JSON.stringify(items[i].body)
-                        });
-                        
-                        if (response.ok) {
-                            const deleteTx = db.transaction('sync-outbox', 'readwrite');
-                            deleteTx.objectStore('sync-outbox').delete(keys[i]);
-                            successCount++;
-                        } else {
-                            console.error("Server rejected synced item:", await response.text());
-                        }
-                        
-                    } catch (err) {
-                        console.error("Sync failed for an item", err);
-                    }
-                }
-                
-                if (successCount > 0) {
-                    showAlert(t('offline_sync_success', 'Successfully synced {count} offline actions!', {count: successCount}), 'success');
-                    if (typeof loadInitialData === 'function') await loadInitialData(); 
-                }
-            };
-        };
-    };
+function _replaceTempIdsInValue(val, idMap) {
+    if (!idMap || idMap.size === 0 || val === null || val === undefined) return val;
+    if (typeof val === 'number') {
+        return idMap.has(val) ? idMap.get(val) : val;
+    }
+    if (typeof val === 'string') {
+        let out = val;
+        for (const [tmp, real] of idMap.entries()) {
+            out = out.split(String(tmp)).join(String(real));
+        }
+        return out;
+    }
+    if (Array.isArray(val)) return val.map((item) => _replaceTempIdsInValue(item, idMap));
+    if (typeof val === 'object') {
+        const clone = {};
+        for (const k of Object.keys(val)) {
+            clone[k] = _replaceTempIdsInValue(val[k], idMap);
+        }
+        return clone;
+    }
+    return val;
 }
+
+function _broadcastAllIslandRefreshes() {
+    [
+        'lab:refresh-dashboard',
+        'lab:refresh-clients',
+        'lab:refresh-test-results',
+        'lab:refresh-reports',
+        'lab:refresh-transactions',
+        'lab:refresh-payments',
+        'lab:refresh-financial',
+        'lab:refresh-physicians',
+        'lab:refresh-test-list',
+        'lab:refresh-warehouse',
+        'lab:refresh-hr',
+        'lab:refresh-security',
+        'lab:refresh-whatsapp',
+    ].forEach((evt) => {
+        try { window.dispatchEvent(new CustomEvent(evt)); } catch {}
+    });
+}
+
+let _syncInProgress = false;
+async function syncOfflineData(force = false) {
+    if (_syncInProgress) return;
+    if (!force && !navigator.onLine && !isLocalHostOrLan()) return;
+    const pendingCount = await getOfflineQueueCount();
+    if (pendingCount === 0) {
+        updateOfflineStatusIndicator(false, false);
+        return;
+    }
+
+    _syncInProgress = true;
+    updateOfflineStatusIndicator(false, true);
+    if (!force) {
+        showAlert(t('internet_restored', 'Internet restored! Syncing data in background...'), 'info');
+        // Give routing a moment to stabilize after reconnect
+        await new Promise(resolve => setTimeout(resolve, 1200));
+    }
+
+    try {
+        const db = await openOfflineDB();
+        const { items, keys } = await new Promise((resolve, reject) => {
+            const tx = db.transaction('sync-outbox', 'readonly');
+            const store = tx.objectStore('sync-outbox');
+            const rItems = store.getAll();
+            const rKeys = store.getAllKeys();
+            let gotItems = null;
+            let gotKeys = null;
+            rItems.onsuccess = () => { gotItems = rItems.result || []; if (gotKeys !== null) resolve({ items: gotItems, keys: gotKeys }); };
+            rKeys.onsuccess = () => { gotKeys = rKeys.result || []; if (gotItems !== null) resolve({ items: gotItems, keys: gotKeys }); };
+            tx.onerror = () => reject(tx.error);
+        });
+
+        let successCount = 0;
+        const tempIdMap = new Map();
+
+        for (let i = 0; i < items.length; i++) {
+            const entry = items[i];
+            const key = keys[i];
+            try {
+                const resolvedUrl = _replaceTempIdsInValue(entry.url, tempIdMap);
+                const resolvedBody = entry.body !== null && entry.body !== undefined
+                    ? _replaceTempIdsInValue(entry.body, tempIdMap)
+                    : null;
+
+                const fetchOpts = {
+                    method: entry.method || 'POST',
+                    credentials: 'include',
+                    headers: {
+                        'X-App-Mode': entry.workspace || _getWorkspaceKey(),
+                    },
+                };
+                if (resolvedBody !== null && entry.method !== 'GET' && entry.method !== 'HEAD') {
+                    fetchOpts.headers['Content-Type'] = 'application/json';
+                    fetchOpts.body = JSON.stringify(resolvedBody);
+                }
+
+                const response = await fetch(resolvedUrl, fetchOpts);
+                if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 429)) {
+                    // Capture real server ID so dependent queued operations remap cleanly
+                    if (response.ok && entry.tempId) {
+                        try {
+                            const data = await response.clone().json();
+                            const realId = data?.id ?? data?.client?.id ?? data?.visit?.id ?? data?.physician?.id ?? data?.test?.id ?? data?.item?.id ?? data?.camera?.id;
+                            if (realId !== undefined && realId !== null) {
+                                tempIdMap.set(entry.tempId, realId);
+                            }
+                        } catch {}
+                    }
+                    await new Promise((resolve) => {
+                        const delTx = db.transaction('sync-outbox', 'readwrite');
+                        delTx.objectStore('sync-outbox').delete(key);
+                        delTx.oncomplete = () => resolve();
+                        delTx.onerror = () => resolve();
+                    });
+                    if (response.ok) successCount++;
+                }
+            } catch (err) {
+                console.warn('Sync paused on offline item (will retry):', err);
+                break;
+            }
+        }
+
+        if (successCount > 0) {
+            showAlert(t('offline_sync_success', 'Successfully synced {count} offline actions!', { count: successCount }), 'success');
+            if (typeof loadInitialData === 'function') await loadInitialData();
+            _broadcastAllIslandRefreshes();
+        }
+    } catch (err) {
+        console.warn('Offline sync failed:', err);
+    } finally {
+        _syncInProgress = false;
+        updateOfflineStatusIndicator(false, false);
+    }
+}
+
+// Periodically retry pending offline outbox items so recovery works even if the browser misses an 'online' event
+setInterval(async () => {
+    if (_syncInProgress || typeof currentUser === 'undefined' || !currentUser) return;
+    if (!navigator.onLine && !isLocalHostOrLan()) return;
+    const queued = await getOfflineQueueCount();
+    if (queued > 0) {
+        syncOfflineData(true);
+    }
+}, 15000);
+
+function _buildOfflineGetFallback(ep) {
+    const base = ep.split('?')[0];
+    if (base === '/api/notifications') {
+        return { items: [], active_live_keys: [], offline: true };
+    }
+    if (base === '/api/whatsapp/suspended') {
+        let localCount = 0;
+        try {
+            const arr = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+            if (Array.isArray(arr)) localCount = arr.length;
+        } catch {}
+        return { count: localCount, items: [], retrying_visit_ids: [], offline: true };
+    }
+    if (base === '/api/auth/current_user' && typeof currentUser !== 'undefined' && currentUser) {
+        return currentUser;
+    }
+    if (
+        base.endsWith('/paged') ||
+        base === '/api/activity-log' ||
+        base === '/api/visits/paged' ||
+        base === '/api/transactions/paged'
+    ) {
+        return { items: [], total: 0, page: 1, per_page: 20, pages: 1, offline: true };
+    }
+    if (
+        base === '/api/clients' ||
+        base === '/api/visits' ||
+        base === '/api/lab-tests' ||
+        base === '/api/test-panels' ||
+        base === '/api/test-results' ||
+        base === '/api/physicians' ||
+        base === '/api/transactions' ||
+        base === '/api/warehouse/items' ||
+        base === '/api/warehouse/bills' ||
+        base === '/api/warehouse/work-orders' ||
+        base === '/api/hr/employees' ||
+        base === '/api/cameras' ||
+        base === '/api/auth/users' ||
+        base === '/api/auth/roles' ||
+        base === '/api/auth/reset-requests'
+    ) {
+        return [];
+    }
+    return { offline: true, items: [], data: [] };
+}
+
+async function _applyOptimisticCacheUpdate(ep, method, payload, tempId) {
+    if (!payload || typeof payload !== 'object') return;
+    const base = ep.split('?')[0];
+    try {
+        if (method === 'POST') {
+            if (base === '/api/physicians') {
+                // /api/physicians returns string names; /api/physicians/directory returns objects
+                if (payload.name) {
+                    const cachedNames = await offlineCacheGet('/api/physicians');
+                    const curNames = cachedNames && Array.isArray(cachedNames.data) ? cachedNames.data : [];
+                    if (!curNames.includes(payload.name)) {
+                        await offlineCachePut('/api/physicians', [payload.name, ...curNames], 200);
+                    }
+                    const cachedDir = await offlineCacheGet('/api/physicians/directory');
+                    const curDir = cachedDir && Array.isArray(cachedDir.data) ? cachedDir.data : [];
+                    const optimisticObj = Object.assign({ id: tempId, offline_queued: true, is_active: true }, payload);
+                    await offlineCachePut('/api/physicians/directory', [optimisticObj, ...curDir], 200);
+                }
+                return;
+            }
+            const listEndpoints = ['/api/clients', '/api/lab-tests', '/api/warehouse/items', '/api/hr/employees', '/api/cameras'];
+            if (listEndpoints.includes(base)) {
+                const cached = await offlineCacheGet(base);
+                const cur = cached && Array.isArray(cached.data) ? cached.data : [];
+                const optimisticRow = Object.assign({ id: tempId, offline_queued: true }, payload);
+                await offlineCachePut(base, [optimisticRow, ...cur], 200);
+            }
+        } else if (method === 'DELETE') {
+            const match = base.match(/^(\/api\/(?:clients|physicians|lab-tests|warehouse\/items|hr\/employees|cameras))\/(-?\d+)$/);
+            if (match) {
+                const colPath = match[1] === '/api/physicians' ? '/api/physicians/directory' : match[1];
+                const delId = Number(match[2]);
+                const cached = await offlineCacheGet(colPath);
+                if (cached && Array.isArray(cached.data)) {
+                    await offlineCachePut(colPath, cached.data.filter((row) => Number(row.id) !== delId), 200);
+                }
+            }
+        }
+    } catch {}
+}
+
+function _isWhatsAppDeliveryEndpoint(ep) {
+    const base = ep.split('?')[0];
+    return (
+        base === '/api/whatsapp/send-whatsapp' ||
+        base === '/api/whatsapp/send-sms' ||
+        base.startsWith('/api/whatsapp/retry-visit/') ||
+        base === '/api/whatsapp/test-message' ||
+        base === '/api/whatsapp/test-connection'
+    );
+}
+
+async function handleOfflineApiRequest(endpoint, options = {}) {
+    const ep = _normalizeEndpoint(endpoint);
+    const base = ep.split('?')[0];
+    const method = (options.method || 'GET').toUpperCase();
+
+    markOfflineState(true);
+
+    // 1. GET requests -> serve from IndexedDB api-cache or clean shape-aware 200 fallback (NEVER 503 system error!)
+    if (method === 'GET' || method === 'HEAD') {
+        const cached = await offlineCacheGet(ep);
+        const bodyData = cached ? cached.data : _buildOfflineGetFallback(ep);
+        return new Response(JSON.stringify(bodyData), {
+            status: 200,
+            headers: {
+                'Content-Type': 'application/json',
+                'X-Offline-Cache': cached ? 'hit' : 'fallback',
+            },
+        });
+    }
+
+    // 2. External WhatsApp / SMS delivery requires internet -> suspend cleanly instead of faking success!
+    if (_isWhatsAppDeliveryEndpoint(ep)) {
+        let payload = null;
+        if (options.body && typeof options.body === 'string') {
+            try { payload = JSON.parse(options.body); } catch {}
+        }
+        if (base === '/api/whatsapp/send-whatsapp' || base === '/api/whatsapp/send-sms') {
+            try {
+                const key = 'lab_offline_suspended_reports';
+                const existing = JSON.parse(localStorage.getItem(key) || '[]');
+                if (!existing.some(item => item.endpoint === ep && item.payload?.visit_id === payload?.visit_id)) {
+                    existing.push({ endpoint: ep, payload, queuedAt: new Date().toISOString() });
+                    localStorage.setItem(key, JSON.stringify(existing));
+                }
+                updateOfflineStatusIndicator(true, false);
+            } catch {}
+        }
+        return new Response(
+            JSON.stringify({
+                ok: false,
+                success: false,
+                suspended: true,
+                offline: true,
+                error: 'Internet connection is offline — report delivery is suspended and will auto-send when connection returns.',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json', 'X-Offline-Suspended': '1' } }
+        );
+    }
+
+    // 3. Background no-op POSTs while offline
+    if (base === '/api/whatsapp/suspended/flush') {
+        let localCount = 0;
+        try {
+            const arr = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+            if (Array.isArray(arr)) localCount = arr.length;
+        } catch {}
+        return new Response(
+            JSON.stringify({ success: true, sent: 0, failed: 0, remaining: localCount, offline: true }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+    }
+    if (base === '/api/auth/admin-notifications/mark-read') {
+        return new Response(JSON.stringify({ success: true, offline: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    }
+
+    // 4. All normal Lab data writes (POST / PUT / DELETE) -> queue in IndexedDB outbox + optimistic cache update!
+    let payload = null;
+    if (options.body && typeof options.body === 'string') {
+        try { payload = JSON.parse(options.body); } catch {}
+    }
+    const tempId = -Date.now();
+    await saveToOfflineQueue(ep, method, payload, { tempId });
+    await _applyOptimisticCacheUpdate(ep, method, payload, tempId);
+
+    const responseObj = Object.assign(
+        {
+            success: true,
+            offline_queued: true,
+            id: tempId,
+            message: t('offline_saved_locally', 'Saved offline — will automatically sync when internet returns.'),
+        },
+        payload && typeof payload === 'object' ? payload : {}
+    );
+
+    // Extra shape compatibility for callers expecting nested keys
+    if (base === '/api/visits/approve') {
+        const ids = Array.isArray(payload?.visit_ids) ? payload.visit_ids : [];
+        responseObj.approved_count = ids.length || 1;
+        responseObj.results = [];
+    } else if (base === '/api/physicians') {
+        responseObj.physician = Object.assign({ id: tempId, offline_queued: true }, payload || {});
+    } else if (base === '/api/clients') {
+        responseObj.client = Object.assign({ id: tempId, offline_queued: true }, payload || {});
+    } else if (base === '/api/cameras') {
+        responseObj.camera = Object.assign({ id: tempId, offline_queued: true }, payload || {});
+    }
+
+    return new Response(JSON.stringify(responseObj), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', 'X-Offline-Queued': '1' },
+    });
+}
+window.handleOfflineApiRequest = handleOfflineApiRequest;
+
 async function apiFetch(endpoint, options = {}) {
-    // 1. Prepare Headers (Your existing logic)
     if (!options.headers) {
         options.headers = {};
     }
-    
-    // Inject dynamic workspace header
-    options.headers['X-App-Mode'] = typeof currentWorkspace !== 'undefined' ? currentWorkspace : 'clinic';
-    
-    // Ensure JSON content type if sending data
+    options.headers['X-App-Mode'] = _getWorkspaceKey();
     if (options.body && !options.headers['Content-Type'] && !(options.body instanceof FormData)) {
         options.headers['Content-Type'] = 'application/json';
     }
 
-    // 2. Execute Fetch with Offline Interception
+    const method = (options.method || 'GET').toUpperCase();
+
+    // Fast-path: if browser is offline and server is remote (not local LAN), handle locally immediately
+    // with ZERO ERR_INTERNET_DISCONNECTED console errors!
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && !isLocalHostOrLan()) {
+        return handleOfflineApiRequest(endpoint, options);
+    }
+
     try {
         const response = await fetch(endpoint, options);
+        if (_offlineModeActive) {
+            markOfflineState(false);
+        }
         if (response.status === 401 && endpoint !== '/api/auth/login') {
             console.warn("Session killed by server (Offline/Timeout). Redirecting to login.");
             window.location.replace('/login');
             return response;
-        }        
-        return response;
-    } catch (error) {
-        // 3. Detect Network Failure
-        if (!navigator.onLine || error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-            console.warn(`[Offline Mode] Network down. Intercepting request to ${endpoint}...`);
-
-            const method = options.method ? options.method.toUpperCase() : 'GET';
-
-            // 4. Handle Data Modifying Requests (POST, PUT, DELETE)
-            if (method !== 'GET') {
-                let payload = null;
-                
-                // We only parse JSON payloads for the queue, skip FormData (like PDF uploads) for now
-                if (options.body && typeof options.body === 'string') {
-                    payload = JSON.parse(options.body);
-                }
-
-                // Save to our IndexedDB outbox (Requires the Phase 2 code)
-                await saveToOfflineQueue(endpoint, method, payload);
-
-                // Return a fake "success" response so your UI doesn't crash or show an error
-                return { 
-                    ok: true, 
-                    status: 200,
-                    json: async () => ({ success: true, message: 'Saved offline. Will sync when connected.' }) 
-                };
-            } else {
-                // 5. Handle Data Fetching Requests (GET) gracefully
-                if (typeof showAlert === 'function') {
-                    showAlert(t('offline_cached_data', 'You are offline. Showing cached data.'), 'warn');
-                }
-                
-                // Return a safe "failed" response instead of crashing
-                // This allows 'if (response.ok)' checks in your app to quietly skip
-                return {
-                    ok: false,
-                    status: 503,
-                    json: async () => ({ error: "Offline mode", data: [] })
-                };
+        }
+        // Automatically cache successful GET JSON responses in IndexedDB for seamless offline work
+        if (method === 'GET' && response.ok) {
+            const ctype = response.headers.get('content-type') || '';
+            if (ctype.includes('application/json')) {
+                response.clone().json().then((json) => offlineCachePut(endpoint, json, response.status)).catch(() => {});
             }
         }
-        
-        // If it's a different kind of error (e.g., CORS), throw it normally
+        return response;
+    } catch (error) {
+        const msg = error && error.message ? String(error.message) : '';
+        const isNetworkError =
+            (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+            msg.includes('Failed to fetch') ||
+            msg.includes('NetworkError') ||
+            msg.includes('Load failed') ||
+            error?.name === 'TypeError';
+        if (isNetworkError) {
+            return handleOfflineApiRequest(endpoint, options);
+        }
         throw error;
     }
 }
@@ -592,6 +1043,33 @@ async function main() {
         await loadInitialData();
         updateUserInfo();
         warnAboutDisabledScreens();
+        // Pre-warm IndexedDB offline cache in the background while online (respecting user permissions
+        // so restricted roles never trigger 403 noise) so switching tabs offline works seamlessly.
+        setTimeout(() => {
+            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            const isM = isMasterUser();
+            const perms = new Set(
+                currentUser?.permissions
+                    ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+                    : []
+            );
+            const prewarmList = [
+                ['/api/lab-tests', null],
+                ['/api/test-panels', null],
+                ['/api/physicians', null],
+                ['/api/physicians/directory', 'physicians'],
+                ['/api/lab/settings', 'settings'],
+                ['/api/warehouse/items', 'warehouse'],
+                ['/api/hr/employees', 'hr-management'],
+                ['/api/visits/paged?page=1&per_page=20', 'test-results'],
+                ['/api/transactions/paged?page=1&per_page=20', 'transaction-history'],
+            ];
+            prewarmList.forEach(([ep, reqPerm]) => {
+                if (!reqPerm || isM || perms.has(reqPerm)) {
+                    apiFetch(ep).catch(() => {});
+                }
+            });
+        }, 800);
 
     } catch (error) {
         console.error('Initialization failed:', error);
@@ -1402,6 +1880,10 @@ window.handleNotificationClick = handleNotificationClick;
 
 async function pollUserNotifications() {
     if (!currentUser) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false && !isLocalHostOrLan()) {
+        updateOfflineStatusIndicator(true, false);
+        return;
+    }
     try {
         const response = await apiFetch('/api/notifications');
         if (!response.ok) return;
@@ -1612,7 +2094,17 @@ function userCanPairWhatsApp() {
     return perms.includes('whatsapp_pairing');
 }
 
+function userCanViewCameras() {
+    if (!currentUser) return false;
+    if (isMasterUser()) return true;
+    const perms = currentUser.permissions
+        ? currentUser.permissions.split(',').map(p => p.trim()).filter(Boolean)
+        : [];
+    return perms.includes('cameras');
+}
+
 let _lastMessagingMethod = 'whatsapp';
+let _camerasEnabled = true;
 
 function handleSidebarBrandClick() {
     if (!isMasterUser()) return;
@@ -1641,6 +2133,26 @@ function updateTopbarWhatsAppButton() {
     const canPair = userCanPairWhatsApp();
     const isWhatsApp = _lastMessagingMethod !== 'sms';
     waButton.style.display = (canPair && isWhatsApp) ? 'inline-flex' : 'none';
+}
+
+function updateTopbarCamerasButton() {
+    const camButton = document.getElementById('topbar-cameras-btn');
+    if (!camButton) return;
+    const canView = userCanViewCameras();
+    const allowed = canView && (_camerasEnabled || isMasterUser());
+    camButton.style.display = allowed ? 'inline-flex' : 'none';
+}
+
+function openCamerasMonitorWindow() {
+    if (!userCanViewCameras()) {
+        showAlert(
+            t('alerts.cameras_denied', 'Permission denied: Cameras access must be granted in Security → Manage Access.'),
+            'error'
+        );
+        return;
+    }
+    const slug = getCurrentRoleSlug();
+    window.open(`/${slug}/cameras`, '_blank', 'noopener');
 }
 
 function setupUIForRole() {
@@ -1700,6 +2212,7 @@ function setupUIForRole() {
     const checkApprovalsBtn = document.getElementById('check-approvals-btn');
     if (checkApprovalsBtn) checkApprovalsBtn.style.display = userCanApproveResults ? 'inline-block' : 'none';
     updateTopbarWhatsAppButton();
+    updateTopbarCamerasButton();
     updateSidebarBrandInteractivity();
 }
 // function setupUIForRole() {
@@ -2236,9 +2749,18 @@ async function approveVisitsAndNotify(body) {
         return false;
     }
 
+    if (data.offline_queued) {
+        showAlert(
+            '🚩 Approved locally (Offline) — approval & WhatsApp report delivery are suspended/queued and will auto-send when internet returns.',
+            'warn'
+        );
+        await loadInitialData();
+        return true;
+    }
+
     let sent = 0, skipped = 0, failed = 0, suspended = 0;
     const failureDetails = [];
-    for (const result of data.results) {
+    for (const result of (Array.isArray(data.results) ? data.results : [])) {
         if (result.msg_enabled === false) {
             skipped++;
             continue;
@@ -4303,6 +4825,8 @@ async function applyGlobalSettings() {
         // Drives the topbar WhatsApp connect button's visibility — see toggleMessagingOptions()'s
         // own comment for why it takes these as args instead of reading (now React-owned) DOM.
         toggleMessagingOptions(!!settings.msg_enabled, settings.msg_method);
+        _camerasEnabled = settings.cameras_enabled !== false;
+        updateTopbarCamerasButton();
 
         // Apply Cover Background (page-wide; theme-aware overlay + full-bleed cover)
         if (settings.cover_path) {

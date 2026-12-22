@@ -358,6 +358,7 @@ class Employee(db.Model):
     status = db.Column(db.String(20), default='Active') # Active, On Leave, Terminated
     join_date = db.Column(db.DateTime, nullable=True)
     username = db.Column(db.String(80), nullable=True)
+    fingerprint_device_id = db.Column(db.String(60), nullable=True, index=True)
     photo_path = db.Column(db.Text, nullable=True)  # data: URI or /static path — same convention as LabConfig.logo_path
 
     def to_dict(self):
@@ -371,6 +372,7 @@ class Employee(db.Model):
             'status': self.status,
             'join_date': self.join_date.strftime("%Y-%m-%d") if self.join_date else "",
             'username': self.username,
+            'fingerprint_device_id': self.fingerprint_device_id or '',
             'photo_path': self.photo_path,
         }
 

@@ -14,6 +14,7 @@ interface Employee {
   email?: string;
   salary: number | string;
   username?: string;
+  fingerprint_device_id?: string;
   photo_path?: string;
   join_date?: string;
   presence_status?: 'online' | 'idle' | 'offline';
@@ -106,6 +107,29 @@ export default function HREmployeesTab() {
 
   const [drillDown, setDrillDown] = useState<{ open: boolean; empId: number | null }>({ open: false, empId: null });
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
+  const [biometricMode, setBiometricMode] = useState<{
+    attendance_mode: string;
+    fp_allow_manual_override: boolean;
+    fp_device_name: string;
+  }>({ attendance_mode: 'manual', fp_allow_manual_override: true, fp_device_name: '' });
+
+  async function refetchBiometricMode() {
+    try {
+      const res = await apiFetch('/api/biometric/config');
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.config) {
+          setBiometricMode({
+            attendance_mode: json.config.attendance_mode || 'manual',
+            fp_allow_manual_override: json.config.fp_allow_manual_override !== false,
+            fp_device_name: json.config.fp_device_name || '',
+          });
+        }
+      }
+    } catch {
+      // non-fatal
+    }
+  }
 
   async function refetch() {
     try {
@@ -151,7 +175,14 @@ export default function HREmployeesTab() {
     setReportContainer(document.getElementById('hr-attendance-report-root'));
     refetch();
     refetchAttendanceConfig();
+    refetchBiometricMode();
     refetchReport(reportRange);
+    const onBioUpdated = () => {
+      refetchBiometricMode();
+      refetch();
+    };
+    window.addEventListener('lab:biometric-config-updated', onBioUpdated);
+    return () => window.removeEventListener('lab:biometric-config-updated', onBioUpdated);
     // Only ever want this to run once, on mount — reportRange changing later (preset picker,
     // manual edit) is applied explicitly via the 🔎 button/preset onChange, not automatically.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -458,7 +489,33 @@ export default function HREmployeesTab() {
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 15, marginBottom: 24 }}>
         <div>
-          <h1>{t('hr.title', 'HR & Staff Management')}</h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h1 style={{ margin: 0 }}>{t('hr.title', 'HR & Staff Management')}</h1>
+            <button
+              type="button"
+              className="btn ghost"
+              onClick={() => {
+                window.showTab('settings');
+                setTimeout(() => {
+                  window.dispatchEvent(new CustomEvent('lab:subtab-changed', { detail: { tabName: 'settings', subtab: 'clock-in-out' } }));
+                }, 60);
+              }}
+              title="Click to configure Manual vs. Fingerprint Biometric Clock In/Out"
+              style={{
+                padding: '4px 10px',
+                fontSize: 11.5,
+                borderColor: biometricMode.attendance_mode === 'manual' ? 'var(--border-strong)' : 'var(--teal)',
+                color: biometricMode.attendance_mode === 'manual' ? 'var(--muted)' : 'var(--teal)',
+                background: biometricMode.attendance_mode === 'manual' ? undefined : 'rgba(92,189,185,0.12)',
+              }}
+            >
+              {biometricMode.attendance_mode === 'fingerprint'
+                ? '👆 Fingerprint Device Mode ⚙'
+                : biometricMode.attendance_mode === 'hybrid'
+                  ? '⚡ Hybrid Biometric + Manual ⚙'
+                  : '🖱️ Manual Clock In/Out ⚙'}
+            </button>
+          </div>
           <p style={{ color: 'var(--muted)', marginTop: 5 }}>{t('hr.subtitle', 'Manage lab employees, roles, and payroll')}</p>
         </div>
 
@@ -583,6 +640,7 @@ export default function HREmployeesTab() {
                                 { label: 'Full Name', value: emp.name },
                                 { label: 'Role / Title', value: emp.role || '—' },
                                 { label: 'System Username', value: emp.username || 'Not linked to a system login' },
+                                { label: 'Fingerprint Device ID', value: emp.fingerprint_device_id ? `#${emp.fingerprint_device_id}` : 'Not mapped' },
                                 { label: 'Online Presence', value: presenceText },
                                 { label: 'Phone', value: emp.phone || 'N/A' },
                                 { label: 'Email', value: emp.email || 'No email' },
@@ -604,9 +662,18 @@ export default function HREmployeesTab() {
                             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                               <Avatar photoPath={emp.photo_path} name={emp.name} size={36} />
                               <div>
-                                <div style={{ display: 'flex', alignItems: 'center' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                   <span className={`presence-dot ${presenceClass}`} title={presenceText}></span>
                                   <strong>{emp.name}</strong>
+                                  {emp.fingerprint_device_id && (
+                                    <span
+                                      className="pill info"
+                                      style={{ fontSize: 10, padding: '1px 6px' }}
+                                      title={`Biometric Fingerprint Terminal ID #${emp.fingerprint_device_id}`}
+                                    >
+                                      👆 #{emp.fingerprint_device_id}
+                                    </span>
+                                  )}
                                 </div>
                                 <small style={{ color: 'var(--muted)', fontSize: 11 }}>{emp.email || 'No email'}</small>
                               </div>

@@ -37,7 +37,7 @@ from src.models.test_result import TestResult
 from src.models.test_parameter import TestParameterTemplate
 from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
 from src.models.audit import ActivityLog
-from src.models.attendance import AttendanceSession, AttendancePermission, EmployeeVacation, Holiday
+from src.models.attendance import AttendanceSession, AttendancePermission, EmployeeVacation, Holiday, FingerprintPunchLog
 from src.utils.attendance import compute_attendance_percentage, compute_daily_trend, get_weekly_days_off
 # Junction tables (docs/schema_migration_plan.md) — imported so create_all() sees them;
 # sync_*/add_* helpers keep them live from the write sites below (Phase 2)
@@ -49,6 +49,7 @@ from src.models.junctions import (
     DEFAULT_PERMISSIONS,
 )
 from src.models.test_panel import TestPanel, TestPanelItem
+from src.models.camera import LabCamera
 from src.routes.user import user_bp, admin_required
 from src.routes.patient import patient_bp
 from src.routes.clinic import clinic_bp
@@ -58,6 +59,8 @@ from src.routes.lab import lab_bp
 from src.routes.financial import financial_bp
 from src.routes.reports import reports_bp, build_report_context
 from src.routes.whatsapp import whatsapp_bp, start_suspended_delivery_worker
+from src.routes.biometric import biometric_bp
+from src.routes.cameras import cameras_bp
 from src.utils.error_handlers import register_error_handlers
 from src.utils.audit import (
     log_activity, derive_resource, derive_resource_id, EVENT_TYPE_BY_METHOD,
@@ -79,6 +82,7 @@ from src.utils.access_control import (
     is_session_master,
     normalize_ip,
     user_can_pair_whatsapp,
+    user_can_view_cameras,
     validate_ip_entries,
 )
 
@@ -108,6 +112,8 @@ app.register_blueprint(lab_bp, url_prefix='/api')
 app.register_blueprint(financial_bp, url_prefix='/api/financial')
 app.register_blueprint(reports_bp, url_prefix='/api')
 app.register_blueprint(whatsapp_bp, url_prefix='/api/whatsapp')
+app.register_blueprint(biometric_bp)
+app.register_blueprint(cameras_bp)
 
 db.init_app(app)
 
@@ -576,7 +582,7 @@ with app.app_context():
 
         # Seed built-in roles if not present
         builtin_roles = [
-            ('admin', '#e8c07a', 'dashboard,clients,add-client,physicians,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results', True),
+            ('admin', '#e8c07a', 'dashboard,clients,add-client,physicians,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results,cameras', True),
             ('user', '#5cbdb9', DEFAULT_PERMISSIONS, True),
         ]
         for r_name, r_color, r_perms, r_builtin in builtin_roles:
@@ -602,16 +608,38 @@ with app.app_context():
 
         db.Model.metadata.create_all(bind=engine, tables=[
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
-            SuspendedReportDelivery.__table__, Physician.__table__,
+            SuspendedReportDelivery.__table__, Physician.__table__, FingerprintPunchLog.__table__,
+            LabCamera.__table__,
         ])
 
-        # Clickable / permission-scoped notification metadata on admin_notifications
+        # Clickable / permission-scoped notification metadata on admin_notifications + biometric & camera migrations
         db.session.bind = engine
         for statement in [
             "ALTER TABLE admin_notifications ADD COLUMN target_tab VARCHAR(60) DEFAULT 'security'",
             "ALTER TABLE admin_notifications ADD COLUMN permission VARCHAR(60) DEFAULT 'security'",
             "ALTER TABLE admin_notifications ADD COLUMN action VARCHAR(60) DEFAULT ''",
             "ALTER TABLE physicians ADD COLUMN potential_tests TEXT DEFAULT ''",
+            "ALTER TABLE employees ADD COLUMN fingerprint_device_id VARCHAR(60)",
+            "ALTER TABLE lab_config ADD COLUMN attendance_mode VARCHAR(20) DEFAULT 'manual'",
+            "ALTER TABLE lab_config ADD COLUMN fp_device_brand VARCHAR(40) DEFAULT 'zkteco'",
+            "ALTER TABLE lab_config ADD COLUMN fp_connection_mode VARCHAR(30) DEFAULT 'push_webhook'",
+            "ALTER TABLE lab_config ADD COLUMN fp_device_name VARCHAR(120) DEFAULT 'Main Entrance Biometric Terminal'",
+            "ALTER TABLE lab_config ADD COLUMN fp_device_ip VARCHAR(100) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_device_port INTEGER DEFAULT 4370",
+            "ALTER TABLE lab_config ADD COLUMN fp_device_sn VARCHAR(100) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_comm_key VARCHAR(120) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_api_token VARCHAR(120) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_debounce_seconds INTEGER DEFAULT 60",
+            "ALTER TABLE lab_config ADD COLUMN fp_auto_sync_interval INTEGER DEFAULT 60",
+            "ALTER TABLE lab_config ADD COLUMN fp_allow_manual_override BOOLEAN DEFAULT 1",
+            "ALTER TABLE lab_config ADD COLUMN fp_last_sync_at VARCHAR(40) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_last_status VARCHAR(30) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN fp_last_message TEXT DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN cameras_enabled BOOLEAN DEFAULT 1",
+            "ALTER TABLE lab_config ADD COLUMN cameras_subnet VARCHAR(60) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN cameras_default_layout VARCHAR(20) DEFAULT 'auto'",
+            "ALTER TABLE lab_config ADD COLUMN cameras_refresh_ms INTEGER DEFAULT 1500",
+            "ALTER TABLE lab_config ADD COLUMN cameras_show_timestamps BOOLEAN DEFAULT 1",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -621,7 +649,7 @@ with app.app_context():
         # Start background worker that automatically delivers suspended WhatsApp reports once internet returns
         start_suspended_delivery_worker(app)
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
-    '/api/auth/reset-password','/api/auth/policy',}
+    '/api/auth/reset-password','/api/auth/policy','/api/biometric/punch',}
 
 
 def require_permission(permission_name):
@@ -5736,6 +5764,8 @@ def save_employee():
         emp.email = data.get('email')
         emp.join_date = parsed_date
         emp.username = data.get('username') # <-- Add this line!
+        if 'fingerprint_device_id' in data:
+            emp.fingerprint_device_id = (str(data.get('fingerprint_device_id') or '').strip()) or None
         if 'photo_path' in data:
             emp.photo_path = data.get('photo_path') or None
 
@@ -5751,6 +5781,7 @@ def save_employee():
             email=data.get('email'),
             join_date=parsed_date,
             username=data.get('username'), # <-- Add this line!
+            fingerprint_device_id=(str(data.get('fingerprint_device_id') or '').strip()) or None,
             photo_path=data.get('photo_path') or None,
         )
         db.session.add(emp)
@@ -5860,6 +5891,11 @@ def _vacation_overlaps(employee_id, start_date, end_date, exclude_id=None):
 @app.route('/api/hr/employees/<int:emp_id>/attendance/clock-in', methods=['POST'])
 @require_permission('hr-management')
 def attendance_clock_in(emp_id):
+    cfg = LabConfig.get_config()
+    if (cfg.attendance_mode or 'manual') == 'fingerprint' and not bool(cfg.fp_allow_manual_override) and not is_session_master():
+        return jsonify({
+            'error': 'Clock In/Out is locked to Fingerprint Biometric Device mode. Enable "Allow HR Manual Override" in Settings → Clock In/Out to punch manually.'
+        }), 403
     if not db.session.get(Employee, emp_id):
         return jsonify({'error': 'Employee not found'}), 404
     if AttendanceSession.query.filter_by(employee_id=emp_id, clock_out=None).first():
@@ -5872,6 +5908,11 @@ def attendance_clock_in(emp_id):
 @app.route('/api/hr/employees/<int:emp_id>/attendance/clock-out', methods=['POST'])
 @require_permission('hr-management')
 def attendance_clock_out(emp_id):
+    cfg = LabConfig.get_config()
+    if (cfg.attendance_mode or 'manual') == 'fingerprint' and not bool(cfg.fp_allow_manual_override) and not is_session_master():
+        return jsonify({
+            'error': 'Clock In/Out is locked to Fingerprint Biometric Device mode. Enable "Allow HR Manual Override" in Settings → Clock In/Out to punch manually.'
+        }), 403
     if not db.session.get(Employee, emp_id):
         return jsonify({'error': 'Employee not found'}), 404
     open_session = AttendanceSession.query.filter_by(employee_id=emp_id, clock_out=None) \
@@ -6251,6 +6292,47 @@ def _serve_pairing_for_role(role_slug):
     return send_from_directory(app.static_folder, 'whatsapp_pairing.html')
 
 
+def _serve_cameras_for_role(role_slug):
+    db.session.bind = app.lab_engine
+    if role_slug == 'master':
+        ip_ok, ip_err, _ = check_master_ip_allowed(LabConfig.get_config(), get_client_ip(), auto_bind=False)
+        if not ip_ok:
+            if is_session_master():
+                session.clear()
+            return _render_forbidden_page('Master Access Restricted', ip_err, '/login')
+
+    if 'user_id' not in session:
+        return redirect('/login')
+
+    actual_slug = get_role_url_slug()
+
+    if actual_slug == 'master':
+        ip_ok, ip_err, _ = check_master_ip_allowed(LabConfig.get_config(), get_client_ip(), auto_bind=False)
+        if not ip_ok:
+            session.clear()
+            return _render_forbidden_page('Master Access Restricted', ip_err, '/login')
+
+    if role_slug != actual_slug:
+        return redirect(f'/{actual_slug}/cameras')
+
+    if not user_can_view_cameras():
+        return _render_forbidden_page(
+            'Live Cameras Not Authorized',
+            'You do not have permission to view Live Cameras. Please ask the Master or an authorized Admin to grant you Cameras access in Security → Manage Access.',
+            f'/{actual_slug}/dashboard',
+        )
+
+    cfg = LabConfig.get_config()
+    if cfg.cameras_enabled is False and not is_session_master():
+        return _render_forbidden_page(
+            'Live Cameras Disabled',
+            'Camera monitoring is currently turned off in Settings → Cameras.',
+            f'/{actual_slug}/dashboard',
+        )
+
+    return send_from_directory(app.static_folder, 'cameras_monitor.html')
+
+
 def _serve_spa_for_role(role_slug, tab=None, subtab=None):
     role_slug = (role_slug or '').strip().lower()
     if role_slug == 'master':
@@ -6275,6 +6357,9 @@ def _serve_spa_for_role(role_slug, tab=None, subtab=None):
 
     if tab == 'whatsapp-pairing':
         return _serve_pairing_for_role(role_slug)
+
+    if tab == 'cameras':
+        return _serve_cameras_for_role(role_slug)
 
     if role_slug != actual_slug:
         suffix = f'/{tab}' if tab else ''

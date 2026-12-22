@@ -92,6 +92,16 @@ export default function TestResultsTab() {
   useEffect(() => {
     let cancelled = false;
     function fetchSuspendedCount() {
+      const isLan = typeof window.isLocalHostOrLan === 'function' ? window.isLocalHostOrLan() : false;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false && !isLan) {
+        try {
+          const localQueued = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+          if (!cancelled && Array.isArray(localQueued)) {
+            setSuspendedCount((prev) => Math.max(prev, localQueued.length));
+          }
+        } catch {}
+        return;
+      }
       apiFetch('/api/whatsapp/suspended')
         .then((res) => (res.ok ? res.json() : null))
         .then((json) => {

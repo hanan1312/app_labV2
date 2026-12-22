@@ -97,6 +97,7 @@
                     </div>
                 </div>
                 <div class="top-actions">
+                    <span id="topbar-offline-pill" class="offline-status-pill" style="display: none;" title="Offline mode active — working locally from cache">🟡 Offline · Working Locally</span>
                     <select id="workspace-selector" class="btn ghost" onchange="changeWorkspace()" style="padding: 6px 12px; height: 38px;">
                         <option value="clinic">Clinic Workspace</option>
                         <option value="lab">Lab Workspace</option>
@@ -109,6 +110,10 @@
                             <option value="User">👩‍💻 User</option>
                         </select>
                     </div>
+                    <button id="topbar-cameras-btn" class="icon-btn cam-btn" onclick="openCamerasMonitorWindow()" title="Live Cameras Split-Screen Monitor (Opens in New Window)" style="display: none;">
+                        <span class="cam-icon">📹</span>
+                        <span class="cam-text" data-i18n="cameras.topbar_btn">Cameras</span>
+                    </button>
                     <button id="topbar-wa-btn" class="icon-btn wa-btn" onclick="openWhatsAppPairingWindow()" title="WhatsApp Device Connection & Pairing (Opens in New Tab)" style="display: none;">
                         <span class="wa-icon">💬</span> 
                         <span class="wa-text">WhatsApp</span>

@@ -222,6 +222,10 @@ export default function SecurityRBACTab() {
     const allOptions = [
       ...readTabPermissionOptions(),
       { key: 'approve_results', label: t('alerts.approve_results_permission', 'Approve Pending Results (Check)') },
+      {
+        key: 'cameras',
+        label: t('alerts.cameras_permission', 'Live Cameras Monitor (Split Window & Topbar Button)'),
+      },
       // Master-only permission: grants access to the topbar WhatsApp Pairing icon & separate pairing tab
       ...(isMaster
         ? [

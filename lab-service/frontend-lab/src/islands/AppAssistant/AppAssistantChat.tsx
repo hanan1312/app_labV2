@@ -419,11 +419,15 @@ const TAB_GUIDES: Record<string, TabGuide> = {
     icon: '⚙️',
     quickQuestions: [
       'How do I update Lab Logo, Name & Signature?',
+      'How do I connect a fingerprint device for Clock In/Out?',
+      'How do I connect Wi-Fi cameras & grant camera access?',
       'How does Master IP Lock work?',
       'How do I configure Google Drive automatic backup?',
     ],
     quickQuestionsAr: [
       'ازاي أغيّر اسم المعمل والشعار وتوقيع الطبيب؟',
+      'ازاي أربط جهاز البصمة لتسجيل الحضور والانصراف؟',
+      'ازاي أربط كاميرات الواي فاي وأمنح صلاحية عرضها للمدراء؟',
       'ازاي بيشتغل قفل الـ IP لحساب الـ Master؟',
       'ازاي أفعّل النسخ الاحتياطي التلقائي على Google Drive؟',
     ],
@@ -797,6 +801,20 @@ function buildReply(query: string, activeTab: string, uiLang: 'en' | 'ar'): { te
       text: ar
         ? '✅ **اعتماد النتائج (Results Approval):** عند تفعيلها من الإعدادات، تدخل النتائج المكتملة في حالة **بانتظار الاعتماد (Waiting for Approval)** حتى يراجعها المشرف/الطبيب ويضغط **Approve & Send** لإصدار وإرسال التقرير.'
         : '✅ **Results Approval:** When enabled in Settings, completed lab results enter `Awaiting Approval` until a permitted reviewer approves them in **Test Results** (triggering PDF/WhatsApp delivery).',
+      tips: tabTips,
+    };
+  }
+  if (q.includes('camera') || q.includes('cctv') || q.includes('rtsp') || q.includes('mjpeg') || q.includes('wifi') || q.includes('كاميرا') || q.includes('كاميرات') || q.includes('واي فاي')) {
+    return {
+      text: ar
+        ? '📹 **كاميرات الواي فاي وشاشة العرض المقسمة:**\n' +
+          '• افتح **الإعدادات ← 📹 الكاميرات** واضغط **📡 فحص شبكة الواي فاي** للبحث التلقائي عن الكاميرات المتصلة بنفس الراوتر (ONVIF / RTSP / MJPEG) أو أضف عنوان الـ IP يدوياً.\n' +
+          '• اضغط **🖥️ فتح نافذة الكاميرات المقسمة** (أو زر **📹 الكاميرات** في الشريط العلوي) لعرض جميع الكاميرات المفعّلة في نافذة مستقلة تنقسم تلقائياً حسب عدد الكاميرات.\n' +
+          '• لمنح صلاحية العرض لموظف أو مدير (Admin)، افتح **الأمان ← إدارة الصلاحيات (Manage Access)** وفعّل صلاحية **مراقبة الكاميرات المباشرة**.'
+        : '📹 **Wi-Fi Cameras & Split-Screen Monitor:**\n' +
+          '• Open **Settings → 📹 Cameras** and click **📡 Scan Wi-Fi Network** to auto-discover ONVIF/RTSP/MJPEG cameras on your Wi-Fi router, or add a camera IP manually using brand presets (Hikvision, Dahua, Tapo, EZVIZ, Reolink, Phone IP Webcam, ESP32-CAM).\n' +
+          '• Click **🖥️ Open Live Split-Screen Window** (or the **📹 Cameras** button in the top bar) to view all enabled cameras in a separate auto-split window.\n' +
+          '• To grant an Admin or staff user access, go to **Security → Manage Access** and enable **Live Cameras Monitor**.',
       tips: tabTips,
     };
   }

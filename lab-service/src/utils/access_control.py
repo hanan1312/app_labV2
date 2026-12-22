@@ -224,3 +224,35 @@ def user_can_manage_whatsapp():
         )
     except Exception:
         return False
+
+
+def user_can_view_cameras():
+    """True if current user is Master or has the `cameras` permission."""
+    uid = session.get('user_id')
+    if not uid:
+        return False
+    if is_session_master():
+        return True
+    try:
+        return (
+            UserPermission.query.filter_by(user_id=int(uid), permission='cameras').first()
+            is not None
+        )
+    except Exception:
+        return False
+
+
+def user_can_manage_cameras():
+    """True if current user is Master or has `settings` permission (can edit Settings -> Cameras)."""
+    uid = session.get('user_id')
+    if not uid:
+        return False
+    if is_session_master():
+        return True
+    try:
+        return (
+            UserPermission.query.filter_by(user_id=int(uid), permission='settings').first()
+            is not None
+        )
+    except Exception:
+        return False

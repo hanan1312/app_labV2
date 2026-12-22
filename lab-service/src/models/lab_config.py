@@ -123,6 +123,30 @@ class LabConfig(db.Model):
     gdrive_last_backup_status = db.Column(db.String(20), default='')
     gdrive_last_backup_message = db.Column(db.Text, default='')
 
+    # Clock In / Out Configuration (Settings -> Clock In / Out)
+    attendance_mode = db.Column(db.String(20), default='manual')  # 'manual' | 'fingerprint' | 'hybrid'
+    fp_device_brand = db.Column(db.String(40), default='zkteco')  # 'zkteco' | 'hikvision' | 'suprema' | 'generic_webhook'
+    fp_connection_mode = db.Column(db.String(30), default='push_webhook')  # 'push_webhook' | 'direct_tcp'
+    fp_device_name = db.Column(db.String(120), default='Main Entrance Biometric Terminal')
+    fp_device_ip = db.Column(db.String(100), default='')
+    fp_device_port = db.Column(db.Integer, default=4370)
+    fp_device_sn = db.Column(db.String(100), default='')
+    fp_comm_key = db.Column(db.String(120), default='')
+    fp_api_token = db.Column(db.String(120), default='')
+    fp_debounce_seconds = db.Column(db.Integer, default=60)
+    fp_auto_sync_interval = db.Column(db.Integer, default=60)
+    fp_allow_manual_override = db.Column(db.Boolean, default=True)
+    fp_last_sync_at = db.Column(db.String(40), default='')
+    fp_last_status = db.Column(db.String(30), default='')
+    fp_last_message = db.Column(db.Text, default='')
+
+    # Wi-Fi IP Cameras Configuration (Settings -> Cameras)
+    cameras_enabled = db.Column(db.Boolean, default=True)
+    cameras_subnet = db.Column(db.String(60), default='')
+    cameras_default_layout = db.Column(db.String(20), default='auto')  # auto | 1x1 | 2x1 | 2x2 | 3x2 | 3x3
+    cameras_refresh_ms = db.Column(db.Integer, default=1500)
+    cameras_show_timestamps = db.Column(db.Boolean, default=True)
+
     @staticmethod
     def get_config():
         """Get or create the lab configuration."""
@@ -207,6 +231,26 @@ class LabConfig(db.Model):
             'gdrive_last_backup_status': self.gdrive_last_backup_status or '',
             'gdrive_last_backup_message': self.gdrive_last_backup_message or '',
             'gdrive_next_backup_at': self._compute_next_gdrive_backup(),
+            'attendance_mode': self.attendance_mode or 'manual',
+            'fp_device_brand': self.fp_device_brand or 'zkteco',
+            'fp_connection_mode': self.fp_connection_mode or 'push_webhook',
+            'fp_device_name': self.fp_device_name or 'Main Entrance Biometric Terminal',
+            'fp_device_ip': self.fp_device_ip or '',
+            'fp_device_port': int(self.fp_device_port or 4370),
+            'fp_device_sn': self.fp_device_sn or '',
+            'fp_comm_key_set': bool(self.fp_comm_key),
+            'fp_api_token': self.fp_api_token or '',
+            'fp_debounce_seconds': int(self.fp_debounce_seconds if self.fp_debounce_seconds is not None else 60),
+            'fp_auto_sync_interval': int(self.fp_auto_sync_interval or 60),
+            'fp_allow_manual_override': True if self.fp_allow_manual_override is None else bool(self.fp_allow_manual_override),
+            'fp_last_sync_at': self.fp_last_sync_at or '',
+            'fp_last_status': self.fp_last_status or '',
+            'fp_last_message': self.fp_last_message or '',
+            'cameras_enabled': True if self.cameras_enabled is None else bool(self.cameras_enabled),
+            'cameras_subnet': self.cameras_subnet or '',
+            'cameras_default_layout': self.cameras_default_layout or 'auto',
+            'cameras_refresh_ms': int(self.cameras_refresh_ms or 1500),
+            'cameras_show_timestamps': True if self.cameras_show_timestamps is None else bool(self.cameras_show_timestamps),
         }
 
     def _compute_next_gdrive_backup(self):

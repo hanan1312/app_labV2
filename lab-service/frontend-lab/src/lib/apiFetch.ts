@@ -1,16 +1,6 @@
-// TS port of script_lab.js's apiFetch (script_lab.js:405-472), standardized so every
-// React island uses one consistent wrapper instead of the mix of apiFetch/raw-fetch call
-// sites in the vanilla code. Session auth is a Flask cookie sent automatically on same-origin
-// requests (this bundle is always served by Flask itself, see vite.config.ts) — no
-// Authorization header or CSRF token involved.
-//
-// Offline handling reuses the vanilla globals (window.saveToOfflineQueue / window.t /
-// window.showAlert) rather than reimplementing the IndexedDB outbox in TypeScript — they're
-// real top-level `function` declarations in script_lab.js, so (unlike its `let`/`const`
-// globals) they're genuinely reachable as window.* from this separate bundle. This also means
-// a write queued from a React island rides the exact same `sync-outbox` store and
-// window.addEventListener('online', syncOfflineData) replay-on-reconnect logic that already
-// covers every still-vanilla write — no separate sync path to keep in sync.
+// Unified React-island fetch wrapper sharing script_lab.js's IndexedDB `api-cache` +
+// `sync-outbox` offline engine so every tab keeps working smoothly when internet drops
+// (only external WhatsApp/SMS delivery suspends until internet returns).
 export async function apiFetch(endpoint: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
   headers.set('X-App-Mode', localStorage.getItem('app_workspace') || 'lab');
@@ -18,30 +8,70 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}): Pro
     headers.set('Content-Type', 'application/json');
   }
 
+  const method = (options.method || 'GET').toUpperCase();
+  const isLan = typeof window.isLocalHostOrLan === 'function' ? window.isLocalHostOrLan() : false;
+
+  // Fast-path when browser is offline against a remote host — avoids ERR_INTERNET_DISCONNECTED spam
+  if (typeof navigator !== 'undefined' && navigator.onLine === false && !isLan) {
+    if (typeof window.handleOfflineApiRequest === 'function') {
+      return window.handleOfflineApiRequest(endpoint, options);
+    }
+  }
+
   try {
     const response = await fetch(endpoint, { ...options, headers });
+    if (typeof window.markOfflineState === 'function') {
+      window.markOfflineState(false);
+    }
     if (response.status === 401 && endpoint !== '/api/auth/login') {
       window.location.replace('/login');
+      return response;
+    }
+    // Cache successful GET JSON payloads in IndexedDB for seamless offline reads
+    if (method === 'GET' && response.ok && typeof window.offlineCachePut === 'function') {
+      const ctype = response.headers.get('content-type') || '';
+      if (ctype.includes('application/json')) {
+        response
+          .clone()
+          .json()
+          .then((json) => window.offlineCachePut?.(endpoint, json, response.status))
+          .catch(() => {});
+      }
     }
     return response;
   } catch (error) {
+    const msg = error instanceof Error ? error.message : '';
     const isNetworkFailure =
-      !navigator.onLine ||
-      (error instanceof Error &&
-        (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')));
+      (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+      msg.includes('Failed to fetch') ||
+      msg.includes('NetworkError') ||
+      msg.includes('Load failed') ||
+      (error instanceof Error && error.name === 'TypeError');
     if (!isNetworkFailure) throw error;
 
-    const method = (options.method || 'GET').toUpperCase();
+    if (typeof window.handleOfflineApiRequest === 'function') {
+      return window.handleOfflineApiRequest(endpoint, options);
+    }
+
+    // Fallback if vanilla globals are not mounted
     if (method !== 'GET') {
-      // Skip FormData (e.g. PDF uploads) for now — same limitation as the vanilla queue.
-      const payload = typeof options.body === 'string' ? JSON.parse(options.body) : null;
-      await window.saveToOfflineQueue(endpoint, method, payload);
+      let payload: unknown = null;
+      if (typeof options.body === 'string') {
+        try {
+          payload = JSON.parse(options.body);
+        } catch {
+          payload = null;
+        }
+      }
+      await window.saveToOfflineQueue?.(endpoint, method, payload);
       return new Response(
-        JSON.stringify({ success: true, message: 'Saved offline. Will sync when connected.' }),
-        { status: 200 }
+        JSON.stringify({ success: true, offline_queued: true, message: 'Saved offline. Will sync when connected.' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    window.showAlert(window.t('offline_cached_data', 'You are offline. Showing cached data.'), 'info');
-    return new Response(JSON.stringify({ error: 'Offline mode', data: [] }), { status: 503 });
+    return new Response(JSON.stringify({ offline: true, items: [], data: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 }
