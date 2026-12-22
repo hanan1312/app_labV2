@@ -17,6 +17,7 @@ interface Visit {
   patient_id: number;
   date: string;
   status: string;
+  physician_name?: string;
 }
 
 // Ported from script_lab.js's isDateInRange() (script_lab.js:171) — compares just the
@@ -41,6 +42,7 @@ const STATUS_PILLS: Record<string, { cls: string; key: string; fallback: string 
   collected: { cls: 'warn', key: 'alerts.status_processing', fallback: 'Processing' },
   partially_delivered: { cls: 'info', key: 'alerts.status_partially_delivered', fallback: 'Partially Delivered' },
   awaiting_approval: { cls: 'warn', key: 'alerts.status_awaiting_approval', fallback: 'Waiting for Approval' },
+  suspended_delivery: { cls: 'warn', key: 'alerts.status_suspended_delivery', fallback: '🚩 Suspended (Waiting for Internet)' },
   finished_send_failed: { cls: 'danger', key: 'alerts.status_finished_send_failed', fallback: 'Finished (Failed to Send)' },
   results_delivered_by_link: { cls: 'ok', key: 'alerts.status_results_delivered', fallback: 'Results Delivered' },
 };
@@ -71,6 +73,7 @@ export default function ReportsTab() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [gender, setGender] = useState('');
+  const [physician, setPhysician] = useState('');
   const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
@@ -106,6 +109,7 @@ export default function ReportsTab() {
       setDateFrom('');
       setDateTo('');
       setGender('');
+      setPhysician('');
       setRefreshTick((n) => n + 1);
     };
     const offTabClick = onNavTabClick('reports', onClick);
@@ -116,6 +120,15 @@ export default function ReportsTab() {
     let list = clients;
     if (dateFrom || dateTo) list = list.filter((c) => isDateInRange(c.created_at, dateFrom, dateTo));
     if (gender) list = list.filter((c) => c.gender === gender);
+    const physTerm = physician.trim().toLowerCase();
+    if (physTerm) {
+      const matchingPatientIds = new Set(
+        visits
+          .filter((v) => (v.physician_name || '').toLowerCase().includes(physTerm))
+          .map((v) => v.patient_id)
+      );
+      list = list.filter((c) => matchingPatientIds.has(c.id));
+    }
     const term = search.trim().toLowerCase();
     if (term) {
       list = list.filter((c) => {
@@ -131,7 +144,7 @@ export default function ReportsTab() {
     return [...list].sort(
       (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
     );
-  }, [clients, search, dateFrom, dateTo, gender]);
+  }, [clients, visits, search, dateFrom, dateTo, gender, physician]);
 
   function latestStatusFor(clientId: number): string | null {
     const patientVisits = visits.filter((v) => v.patient_id === clientId);
@@ -188,6 +201,17 @@ export default function ReportsTab() {
             <option value="Male">{t('filters.male', 'Male')}</option>
             <option value="Female">{t('filters.female', 'Female')}</option>
           </select>
+        </div>
+        <div style={{ width: 175 }}>
+          <label style={filterLabelStyle}>{t('table_headers.physician', 'Physician')}</label>
+          <input
+            type="text"
+            list="physician-datalist"
+            placeholder="Filter physician..."
+            style={filterInputStyle}
+            value={physician}
+            onChange={(e) => setPhysician(e.target.value)}
+          />
         </div>
       </div>
 

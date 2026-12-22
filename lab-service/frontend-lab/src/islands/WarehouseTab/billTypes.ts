@@ -16,6 +16,12 @@ export interface WarehouseBillRow {
   status: 'demanded' | 'ordered' | 'delivered';
   work_order_id: string | null;
   received: boolean;
+  item_sub_unit_type?: string;
+  item_sub_units_per_box?: number;
+  item_package_unit?: string;
+  item_sub_unit_total_amount?: number;
+  item_consumption_unit?: string;
+  item_amount_per_scan?: number;
 }
 
 const FALLBACKS: Record<string, { label: string; colorClass: string }> = {

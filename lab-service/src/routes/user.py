@@ -815,7 +815,7 @@ def force_change_password():
 @admin_required
 def get_admin_notifications():
     db.session.bind = current_app.lab_engine
-    q = AdminNotification.query.filter_by(is_read=False)
+    q = AdminNotification.query.filter_by(is_read=False).filter(AdminNotification.permission.notin_(['warehouse', 'test-results']))
     if not is_session_master():
         q = q.filter(AdminNotification.permission != 'master_only')
     items = q.order_by(AdminNotification.id.desc()).all()
@@ -833,7 +833,7 @@ def get_admin_notifications():
 @admin_required
 def mark_admin_notifications_read():
     db.session.bind = current_app.lab_engine
-    q = AdminNotification.query.filter_by(is_read=False)
+    q = AdminNotification.query.filter_by(is_read=False).filter(AdminNotification.permission.notin_(['warehouse', 'test-results']))
     if not is_session_master():
         q = q.filter(AdminNotification.permission != 'master_only')
     q.update({'is_read': True}, synchronize_session=False)

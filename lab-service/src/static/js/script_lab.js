@@ -1078,6 +1078,8 @@ function refreshVisibleTables() {
     // Clients list migrated to React (frontend-lab/src/islands/ClientsTab) — it owns its
     // own state now, same lab:refresh-* CustomEvent bridge as Statistics/Dashboard above.
     window.dispatchEvent(new CustomEvent('lab:refresh-clients'));
+    // Physicians directory (frontend-lab/src/islands/PhysiciansTab) — syncs referral counts & revenue.
+    window.dispatchEvent(new CustomEvent('lab:refresh-physicians'));
     // Pending Samples migrated to React (frontend-lab/src/islands/PendingSamplesTab) — same
     // lab:refresh-* CustomEvent bridge.
     window.dispatchEvent(new CustomEvent('lab:refresh-pending-samples'));
@@ -1161,6 +1163,7 @@ function getNotificationTabLabel(tabId) {
         dashboard: 'Dashboard',
         clients: 'Patients',
         'add-client': 'Add Patient',
+        physicians: 'Physicians',
         'pending-samples': 'Pending Samples',
         'tech-screen': 'Tech Screen',
         'test-results': 'Test Results',
@@ -1282,6 +1285,7 @@ function notificationIcon(n) {
     if (n.targetTab === 'warehouse') return '📦';
     if (n.targetTab === 'transaction-history' || n.targetTab === 'financial-overview') return '💰';
     if (n.targetTab === 'day-close') return '🗓️';
+    if (n.targetTab === 'physicians') return '🩺';
     if (n.targetTab === 'settings') return '⚙️';
     if (n.type === 'success' || n.type === 'ok') return '📈';
     if (n.type === 'danger') return '🚨';
@@ -1369,12 +1373,25 @@ function handleNotificationClick(notifId) {
                 window.dispatchEvent(new CustomEvent('lab:open-pending-approvals'));
             } else if (n.action === 'open-failed-sends') {
                 window.dispatchEvent(new CustomEvent('lab:open-failed-sends'));
+            } else if (n.action && n.action.startsWith('highlight-failed-visits:')) {
+                const rawIds = n.action.slice('highlight-failed-visits:'.length);
+                const visitIds = rawIds.split(',').map(x => parseInt(x.trim(), 10)).filter(x => Number.isFinite(x) && x > 0);
+                window.dispatchEvent(new CustomEvent('lab:highlight-failed-visits', { detail: { visitIds } }));
+            } else if (n.action === 'open-suspended-sends') {
+                window.dispatchEvent(new CustomEvent('lab:open-suspended-sends'));
+            } else if (n.action && n.action.startsWith('highlight-recovered-visits:')) {
+                const rawIds = n.action.slice('highlight-recovered-visits:'.length);
+                const visitIds = rawIds.split(',').map(x => parseInt(x.trim(), 10)).filter(x => Number.isFinite(x) && x > 0);
+                window.dispatchEvent(new CustomEvent('lab:highlight-recovered-visits', { detail: { visitIds } }));
             } else if (n.action === 'filter-unpaid-transactions') {
                 window.dispatchEvent(new CustomEvent('lab:filter-unpaid-transactions'));
             } else if (n.action === 'filter-expired-warehouse') {
                 window.dispatchEvent(new CustomEvent('lab:filter-expired-warehouse'));
             } else if (n.action === 'open-work-orders') {
                 window.dispatchEvent(new CustomEvent('lab:open-work-orders'));
+            } else if (n.action && n.action.startsWith('open-batch:')) {
+                const batchId = parseInt(n.action.split(':')[1], 10);
+                if (batchId) window.dispatchEvent(new CustomEvent('lab:open-warehouse-batch', { detail: { batchId } }));
             } else if (n.action === 'open-security-users') {
                 window.dispatchEvent(new CustomEvent('lab:open-security-users'));
             }
@@ -1402,7 +1419,8 @@ async function pollUserNotifications() {
 
         let hasUnreadAdminAlert = false;
         [...items].reverse().forEach(n => {
-            const isNew = !n.key || !notifications.some(existing => existing.key === n.key);
+            const existingNotif = n.key ? notifications.find(existing => existing.key === n.key) : null;
+            const isNew = !existingNotif || existingNotif.text !== n.message;
             addNotification(n.message, n.type || 'info', {
                 key: n.key,
                 live: Boolean(n.live),
@@ -1416,6 +1434,12 @@ async function pollUserNotifications() {
             if (n.admin_notif_id) {
                 hasUnreadAdminAlert = true;
                 if (isNew) showAlert(n.message, n.type || 'info');
+            } else if (n.toast_if_new && isNew) {
+                showAlert(n.message, n.type || 'warn');
+                if (n.action && (n.action.startsWith('highlight-recovered-visits:') || n.action.startsWith('highlight-failed-visits:'))) {
+                    window.dispatchEvent(new CustomEvent('lab:refresh-test-results'));
+                    window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+                }
             }
         });
 
@@ -2212,7 +2236,7 @@ async function approveVisitsAndNotify(body) {
         return false;
     }
 
-    let sent = 0, skipped = 0, failed = 0;
+    let sent = 0, skipped = 0, failed = 0, suspended = 0;
     const failureDetails = [];
     for (const result of data.results) {
         if (result.msg_enabled === false) {
@@ -2233,20 +2257,25 @@ async function approveVisitsAndNotify(body) {
         });
         if (outcome.ok) {
             sent++;
+        } else if (outcome.suspended) {
+            suspended++;
+            if (outcome.error) failureDetails.push(outcome.error);
         } else {
             failed++;
             if (outcome.error) failureDetails.push(outcome.error);
         }
     }
 
-    const summaryText = failed > 0
-        ? `${data.approved_count} approved — ${sent} sent, ${failed} finished (failed to send): ${failureDetails[0] || 'check WhatsApp configuration'}`
-        : t('approve_summary', '{approved} approved — {sent} sent, {skipped} skipped (no phone), {failed} failed.',
-            { approved: data.approved_count, sent, skipped, failed });
-    showAlert(summaryText, failed > 0 ? 'error' : 'success');
+    const summaryText = suspended > 0
+        ? `🚩 ${data.approved_count} approved — ${sent} sent, ${suspended} suspended (waiting for internet — will auto-send when connection returns)${failed > 0 ? `, ${failed} failed` : ''}`
+        : failed > 0
+            ? `${data.approved_count} approved — ${sent} sent, ${failed} finished (failed to send): ${failureDetails[0] || 'check WhatsApp configuration'}`
+            : t('approve_summary', '{approved} approved — {sent} sent, {skipped} skipped (no phone), {failed} failed.',
+                { approved: data.approved_count, sent, skipped, failed });
+    showAlert(summaryText, suspended > 0 ? 'warn' : (failed > 0 ? 'error' : 'success'));
 
     await loadInitialData();
-    if (failed > 0 && typeof pollUserNotifications === 'function') {
+    if ((failed > 0 || suspended > 0) && typeof pollUserNotifications === 'function') {
         pollUserNotifications();
     }
     return true;
@@ -2367,6 +2396,9 @@ function openPatientHistoryModal(clientId) {
             } else if (v.status === 'awaiting_approval') {
                 pillClass = 'warn';
                 badgeText = t('status_awaiting_approval', 'Waiting for Approval');
+            } else if (v.status === 'suspended_delivery') {
+                pillClass = 'warn';
+                badgeText = '🚩 Suspended (Waiting for Internet)';
             } else if (v.status === 'finished_send_failed') {
                 pillClass = 'danger';
                 badgeText = t('status_finished_send_failed', 'Finished (Failed to Send)');
@@ -2378,7 +2410,7 @@ function openPatientHistoryModal(clientId) {
             // --- THE NEW MULTI-FILE PRINT LOGIC ---
             let actionBtn = `<span style="color: var(--muted); font-size: 11px;">${t('status_awaiting_results', 'Awaiting Results')}</span>`;
 
-            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed' || v.status === 'partially_delivered' || v.status === 'awaiting_approval') && v.report_url) {
+            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed' || v.status === 'suspended_delivery' || v.status === 'partially_delivered' || v.status === 'awaiting_approval') && v.report_url) {
                 // Split the comma-separated URLs
                 const urls = v.report_url.split(',').filter(url => url.trim() !== '');
 
@@ -2427,8 +2459,8 @@ function openPatientHistoryModal(clientId) {
             }
 
             let resendBtn = '';
-            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed') && v.id) {
-                const isFailed = v.status === 'finished_send_failed';
+            if ((v.status === 'results_delivered_by_link' || v.status === 'finished_send_failed' || v.status === 'suspended_delivery') && v.id) {
+                const isFailed = v.status === 'finished_send_failed' || v.status === 'suspended_delivery';
                 resendBtn = `<button class="btn ghost" style="color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; padding: 4px 10px; font-size: 12px; margin-right: 6px;" onclick="retryVisitNotification(${v.id}, { isDelivered: ${!isFailed} })">${isFailed ? '🔄 Retry Send' : '📨 Resend'}</button>`;
             }
 
@@ -2526,15 +2558,17 @@ function renderVisitResultsModal(data) {
                 </div>
             </div>
         `;
-    } else if (data.status === 'finished_send_failed' || data.status === 'results_delivered_by_link') {
+    } else if (data.status === 'finished_send_failed' || data.status === 'suspended_delivery' || data.status === 'results_delivered_by_link') {
+        const isSuspended = data.status === 'suspended_delivery';
         const isFailed = data.status === 'finished_send_failed';
+        const needsRetry = isFailed || isSuspended;
         approvalBar.style.display = 'block';
         approvalBar.innerHTML = `
-            <div class="card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-color: ${isFailed ? 'var(--danger)' : 'var(--ok)'};">
-                <span class="pill ${isFailed ? 'danger' : 'ok'}">${isFailed ? t('status_finished_send_failed', 'Finished (Failed to Send)') : t('status_delivered', 'Delivered')}</span>
+            <div class="card" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-color: ${isSuspended ? 'var(--warn)' : isFailed ? 'var(--danger)' : 'var(--ok)'};">
+                <span class="pill ${isSuspended ? 'warn' : isFailed ? 'danger' : 'ok'}">${isSuspended ? '🚩 Suspended (Waiting for Internet)' : isFailed ? t('status_finished_send_failed', 'Finished (Failed to Send)') : t('status_delivered', 'Delivered')}</span>
                 <div style="display: flex; gap: 10px;">
-                    <button type="button" id="vr-resend-btn" class="btn ghost" style="border-color: ${isFailed ? 'var(--warn)' : 'var(--teal)'}; color: ${isFailed ? 'var(--warn)' : 'var(--teal)'};">
-                        ${isFailed ? '🔄 ' + t('actions.retry_send', 'Retry Send') : '📨 ' + t('actions.resend_results', 'Resend to Patient')}
+                    <button type="button" id="vr-resend-btn" class="btn ghost" style="border-color: ${needsRetry ? 'var(--warn)' : 'var(--teal)'}; color: ${needsRetry ? 'var(--warn)' : 'var(--teal)'};">
+                        ${needsRetry ? '🔄 ' + t('actions.retry_send', 'Retry Send') : '📨 ' + t('actions.resend_results', 'Resend to Patient')}
                     </button>
                 </div>
             </div>
@@ -2544,7 +2578,7 @@ function renderVisitResultsModal(data) {
             resendBtnEl.addEventListener('click', async () => {
                 const ok = await retryVisitNotification(data.visit_id, {
                     patientName: data.patient_name || '',
-                    isDelivered: !isFailed,
+                    isDelivered: !needsRetry,
                 });
                 if (ok) openVisitResultsModal(data.visit_id);
             });
@@ -2832,8 +2866,12 @@ async function handleFileUpload(event) {
             });
             if (result.ok) {
                 showAlert(t('message_sent_via', 'Message sent successfully via {method}!', {method: method.toUpperCase()}), 'success');
+            } else if (result.suspended) {
+                showAlert(`🚩 Delivery suspended (waiting for internet) — will auto-send when connection returns.`, 'warn');
+                await loadInitialData();
+                if (typeof pollUserNotifications === 'function') pollUserNotifications();
             } else {
-                showAlert(`Finished (Failed to Send) via ${method.toUpperCase()}: ${result.error || 'Messaging error'}`, 'error');
+                showAlert(`🚨 Finished (Failed to Send) via ${method.toUpperCase()}: ${result.error || 'Messaging error'}`, 'error');
                 await loadInitialData();
                 if (typeof pollUserNotifications === 'function') pollUserNotifications();
             }
@@ -2894,6 +2932,7 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
         message,
         visit_id: visitId || null,
         patient_name: patientName || '',
+        client_offline: (typeof navigator !== 'undefined' && navigator.onLine === false),
     };
     if (method === 'whatsapp' && urls.length > 0) {
         const fullUrls = urls.map((u) => {
@@ -2914,14 +2953,83 @@ async function sendResultsReadyMessage({ visitId, phone, patientName, patientId,
         if (!waResponse.ok) {
             const errMsg = respBody.error || respBody.detail || `Server returned ${waResponse.status}`;
             console.error("Messaging Error:", waResponse.status, respBody);
-            return { ok: false, error: errMsg, detail: respBody.detail || errMsg, status: waResponse.status, method };
+            return { ok: false, suspended: Boolean(respBody.suspended), error: errMsg, detail: respBody.detail || errMsg, status: waResponse.status, method };
         }
         return { ok: true, method };
     } catch (err) {
-        console.error("Messaging Error:", err);
-        return { ok: false, error: err.message, method };
+        // Browser itself is offline or server unreachable — save locally so it auto-sends once online!
+        try {
+            const key = 'lab_offline_suspended_reports';
+            const existing = JSON.parse(localStorage.getItem(key) || '[]');
+            if (!existing.some(item => item.endpoint === endpoint && item.payload?.visit_id === messagingPayload.visit_id)) {
+                existing.push({ endpoint, payload: messagingPayload, queuedAt: new Date().toISOString() });
+                localStorage.setItem(key, JSON.stringify(existing));
+            }
+        } catch (_) {}
+        return {
+            ok: false,
+            suspended: true,
+            offlineQueued: true,
+            error: 'Internet connection interrupted — report suspended and queued to auto-send when connection returns.',
+            method,
+        };
     }
 }
+
+async function flushSuspendedReportsOnOnline() {
+    if (!currentUser) return;
+    // Immediately switch suspended rows in the UI to the animated three moving drops!
+    window.dispatchEvent(new CustomEvent('lab:suspended-retrying-start'));
+    const key = 'lab_offline_suspended_reports';
+    let sentLocal = 0;
+    try {
+        const queued = JSON.parse(localStorage.getItem(key) || '[]');
+        if (Array.isArray(queued) && queued.length > 0) {
+            const remaining = [];
+            for (const entry of queued) {
+                try {
+                    const res = await apiFetch(entry.endpoint, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(entry.payload),
+                    });
+                    if (res.ok) sentLocal++;
+                    else remaining.push(entry);
+                } catch (_) {
+                    remaining.push(entry);
+                }
+            }
+            localStorage.setItem(key, JSON.stringify(remaining));
+        }
+    } catch (_) {}
+
+    try {
+        const flushRes = await apiFetch('/api/whatsapp/suspended/flush', { method: 'POST' });
+        if (flushRes.ok) {
+            const body = await flushRes.json().catch(() => ({}));
+            if ((body.sent || 0) > 0 || (body.failed || 0) > 0 || sentLocal > 0) {
+                await loadInitialData();
+                if (typeof pollUserNotifications === 'function') pollUserNotifications();
+            }
+        }
+    } catch (_) {
+    } finally {
+        window.dispatchEvent(new CustomEvent('lab:suspended-retrying-done'));
+    }
+}
+window.addEventListener('online', () => {
+    setTimeout(flushSuspendedReportsOnOnline, 800);
+});
+// Also periodically retry any browser-cached offline reports once connectivity returns
+setInterval(() => {
+    if (!currentUser || !navigator.onLine) return;
+    try {
+        const queued = JSON.parse(localStorage.getItem('lab_offline_suspended_reports') || '[]');
+        if (Array.isArray(queued) && queued.length > 0) {
+            flushSuspendedReportsOnOnline();
+        }
+    } catch (_) {}
+}, 15000);
 
 async function retryVisitNotification(visitDbId, opts = {}) {
     const isDelivered = Boolean(opts && opts.isDelivered);
@@ -2932,11 +3040,17 @@ async function retryVisitNotification(visitDbId, opts = {}) {
     if (!window.confirm(promptMsg)) {
         return false;
     }
+    window.dispatchEvent(new CustomEvent('lab:visit-retrying-start', { detail: { visitId: Number(visitDbId) } }));
     try {
+        const retryPayload = Object.assign(
+            {},
+            opts && opts.method ? { method: opts.method } : {},
+            { client_offline: (typeof navigator !== 'undefined' && navigator.onLine === false) }
+        );
         const res = await apiFetch(`/api/whatsapp/retry-visit/${encodeURIComponent(visitDbId)}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(opts && opts.method ? { method: opts.method } : {}),
+            body: JSON.stringify(retryPayload),
         });
         const body = await res.json().catch(() => ({}));
         if (res.ok && body.success) {
@@ -2950,13 +3064,19 @@ async function retryVisitNotification(visitDbId, opts = {}) {
             if (typeof pollUserNotifications === 'function') pollUserNotifications();
             return true;
         }
-        showAlert(`Failed to send notification: ${body.error || 'HTTP ' + res.status}`, 'error');
+        if (body.suspended) {
+            showAlert(`🚩 Internet still interrupted — report remains suspended and will auto-retry when connection returns.`, 'warn');
+        } else {
+            showAlert(`🚨 Finished (Failed to Send): ${body.error || 'HTTP ' + res.status}`, 'error');
+        }
         await loadInitialData();
         if (typeof pollUserNotifications === 'function') pollUserNotifications();
         return false;
     } catch (err) {
         showAlert(`Failed to send notification: ${err.message}`, 'error');
         return false;
+    } finally {
+        window.dispatchEvent(new CustomEvent('lab:visit-retrying-done', { detail: { visitId: Number(visitDbId) } }));
     }
 }
 window.retryVisitNotification = retryVisitNotification;
@@ -3148,18 +3268,193 @@ async function fetchPanels() {
 }
 document.addEventListener('DOMContentLoaded', fetchPanels);
 
-// --- PHYSICIAN AUTOCOMPLETE (booking / dashboard / statistics) ---
+// --- PHYSICIAN AUTOCOMPLETE & DIRECTORY CACHE (booking / dashboard / statistics / reports) ---
+let availablePhysicians = [];
+let _pendingBookingReturnDraft = null;
+
 async function fetchPhysicians() {
     try {
+        const dirRes = await apiFetch('/api/physicians/directory');
+        if (dirRes.ok) {
+            const payload = await dirRes.json();
+            availablePhysicians = Array.isArray(payload?.items) ? payload.items : [];
+            const activeNames = availablePhysicians
+                .filter(p => p && p.name && p.is_active !== false)
+                .map(p => p.name);
+            const datalist = document.getElementById('physician-datalist');
+            if (datalist) datalist.innerHTML = activeNames.map(n => `<option value="${n.replace(/"/g, '&quot;')}">`).join('');
+            if (typeof updateBookPhysicianHelper === 'function') updateBookPhysicianHelper();
+            return;
+        }
         const response = await apiFetch('/api/physicians');
         const names = response.ok ? await response.json() : [];
+        availablePhysicians = names.map(name => ({ name, is_active: true, in_directory: true, effective_potential_tests: [] }));
         const datalist = document.getElementById('physician-datalist');
         if (datalist) datalist.innerHTML = names.map(n => `<option value="${n.replace(/"/g, '&quot;')}">`).join('');
+        if (typeof updateBookPhysicianHelper === 'function') updateBookPhysicianHelper();
     } catch (error) {
         console.error('Failed to load physicians:', error);
     }
 }
 document.addEventListener('DOMContentLoaded', fetchPhysicians);
+
+function findBookingPhysicianByName(rawName) {
+    const clean = (rawName || '').trim().toLowerCase();
+    if (!clean || clean === 'self') return null;
+    return (availablePhysicians || []).find(p => (p.name || '').trim().toLowerCase() === clean) || null;
+}
+
+function updateBookPhysicianHelper() {
+    const container = document.getElementById('book-physician-actions');
+    const input = document.getElementById('book-physician-name');
+    if (!container || !input) return;
+
+    const typed = (input.value || '').trim();
+    if (!typed || typed.toLowerCase() === 'self') {
+        container.style.display = 'none';
+        container.innerHTML = '';
+        return;
+    }
+
+    const matched = findBookingPhysicianByName(typed);
+    if (matched) {
+        const potTests = Array.isArray(matched.effective_potential_tests) ? matched.effective_potential_tests : [];
+        const freqTests = Array.isArray(matched.frequent_tests) ? matched.frequent_tests : [];
+        const parts = [];
+        if (potTests.length > 0) {
+            const previewList = freqTests.length
+                ? freqTests.slice(0, 4).map(ft => `${ft.name} (${ft.count}×)`).join(', ')
+                : potTests.slice(0, 4).join(', ');
+            const safeTitle = `Select frequent prescription tests for ${matched.name}: ${previewList}`.replace(/"/g, '&quot;');
+            parts.push(
+                `<button type="button" class="btn ghost" onclick="applyPhysicianPotentialTests()" title="${safeTitle}" ` +
+                `style="padding: 5px 12px; font-size: 12px; border-color: var(--teal); color: var(--teal); background: rgba(92,189,185,0.12); font-weight: 600;">` +
+                `🧪 Potential Tests (${potTests.length})</button>`
+            );
+            parts.push(
+                `<span style="font-size: 11.5px; color: var(--muted);">${previewList}</span>`
+            );
+        }
+        if (matched.in_directory === false) {
+            parts.push(
+                `<button type="button" class="btn ghost" onclick="openAddPhysicianFromBooking()" ` +
+                `style="padding: 4px 10px; font-size: 11.5px; border-color: var(--gold); color: var(--gold);">` +
+                `➕ Save Physician Profile</button>`
+            );
+        }
+        if (parts.length > 0) {
+            container.innerHTML = parts.join('');
+            container.style.display = 'flex';
+        } else {
+            container.style.display = 'none';
+            container.innerHTML = '';
+        }
+        return;
+    }
+
+    // Typed physician name is NOT in the directory -> offer quick "Add New Physician" button
+    const escapedLabel = typed.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    container.innerHTML = `
+        <button type="button" class="btn ghost" onclick="openAddPhysicianFromBooking()"
+            style="padding: 5px 12px; font-size: 12px; border-color: var(--gold); color: var(--gold); background: rgba(232,192,122,0.12); font-weight: 600;">
+            ➕ Add New Physician "${escapedLabel}"
+        </button>
+        <span style="font-size: 11.5px; color: var(--muted);">Not in physicians list — save &amp; return right back to this order</span>
+    `;
+    container.style.display = 'flex';
+}
+window.updateBookPhysicianHelper = updateBookPhysicianHelper;
+
+function applyPhysicianPotentialTests() {
+    const input = document.getElementById('book-physician-name');
+    const matched = findBookingPhysicianByName(input?.value || '');
+    if (!matched) return;
+    const potTests = Array.isArray(matched.effective_potential_tests) ? matched.effective_potential_tests : [];
+    if (potTests.length === 0) {
+        showAlert('No potential tests configured for this physician yet.', 'info');
+        return;
+    }
+
+    const matchedCatalog = [];
+    const unmatchedNames = [];
+    for (const ptName of potTests) {
+        const low = ptName.trim().toLowerCase();
+        const found =
+            (availableTests || []).find(t => (t.name || '').trim().toLowerCase() === low) ||
+            (availableTests || []).find(t => (t.name || '').trim().toLowerCase().includes(low));
+        if (found) matchedCatalog.push(found);
+        else unmatchedNames.push(ptName);
+    }
+
+    if (matchedCatalog.length === 0) {
+        showAlert(`None of "${potTests.join(', ')}" matched tests in your Tests List catalog.`, 'warn');
+        return;
+    }
+
+    // Select all matching potential tests (or toggle off if every single one is already checked)
+    const allAlreadySelected = matchedCatalog.every(t => Object.prototype.hasOwnProperty.call(bookTestSelectedTests, t.name));
+    matchedCatalog.forEach(t => {
+        if (allAlreadySelected) {
+            delete bookTestSelectedTests[t.name];
+        } else {
+            bookTestSelectedTests[t.name] = { price: t.price, sample_type: t.sample_type || 'Unspecified' };
+        }
+    });
+    renderBookTestCheckboxes();
+
+    if (allAlreadySelected) {
+        showAlert(`Deselected ${matchedCatalog.length} potential test(s) for ${matched.name}.`, 'info');
+    } else {
+        const extra = unmatchedNames.length ? ` (${unmatchedNames.length} not in Tests List)` : '';
+        showAlert(`🧪 Selected ${matchedCatalog.length} potential test(s) for ${matched.name}${extra} — you can edit selections freely.`, 'success');
+    }
+}
+window.applyPhysicianPotentialTests = applyPhysicianPotentialTests;
+
+function openAddPhysicianFromBooking() {
+    const typedName = (document.getElementById('book-physician-name')?.value || '').trim();
+    const activeTabEl = document.querySelector('.tab-content.active');
+    _pendingBookingReturnDraft = {
+        clientId: currentBookingClientId,
+        selectedTests: Object.assign({}, bookTestSelectedTests),
+        search: document.getElementById('book-test-search')?.value || '',
+        typedPhysicianName: typedName,
+        returnTab: activeTabEl ? activeTabEl.id : 'clients',
+    };
+
+    // Hide modal temporarily without clearing the saved draft
+    const modal = document.getElementById('book-test-modal');
+    if (modal) modal.style.display = 'none';
+
+    showTab('physicians', { subtab: 'add-new' });
+    setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('lab:open-add-physician', {
+            detail: { name: typedName, returnToBooking: true },
+        }));
+    }, 80);
+}
+window.openAddPhysicianFromBooking = openAddPhysicianFromBooking;
+
+async function resumeBookingAfterPhysicianSaved(savedPhysicianName) {
+    const draft = _pendingBookingReturnDraft;
+    _pendingBookingReturnDraft = null;
+    if (!draft || !draft.clientId) return;
+
+    await fetchPhysicians();
+
+    if (draft.returnTab && draft.returnTab !== 'physicians') {
+        showTab(draft.returnTab);
+    }
+
+    openBookTestModal(draft.clientId, {
+        preserveDraft: {
+            selectedTests: draft.selectedTests,
+            search: draft.search,
+            physicianName: (savedPhysicianName || draft.typedPhysicianName || '').trim(),
+        },
+    });
+}
+window.resumeBookingAfterPhysicianSaved = resumeBookingAfterPhysicianSaved;
 
 // 4. OVERRIDE: Dynamic "Book Test" Modal
 // This overrides the old function to generate checkboxes from our live array!
@@ -3170,12 +3465,13 @@ document.addEventListener('DOMContentLoaded', fetchPhysicians);
 // source of truth; submitTestBooking() reads from it, not from the checkboxes.
 let bookTestSelectedTests = {};
 
-function openBookTestModal(clientId) {
+function openBookTestModal(clientId, opts = {}) {
     currentBookingClientId = clientId;
-    bookTestSelectedTests = {};
+    const draft = opts && opts.preserveDraft ? opts.preserveDraft : null;
+    bookTestSelectedTests = draft && draft.selectedTests ? Object.assign({}, draft.selectedTests) : {};
 
     const searchInput = document.getElementById('book-test-search');
-    if (searchInput) searchInput.value = '';
+    if (searchInput) searchInput.value = draft ? (draft.search || '') : '';
 
     renderBookTestCheckboxes();
 
@@ -3194,7 +3490,9 @@ function openBookTestModal(clientId) {
     }
 
     const physicianInput = document.getElementById('book-physician-name');
-    if (physicianInput) physicianInput.value = '';
+    if (physicianInput) physicianInput.value = draft ? (draft.physicianName || '') : '';
+    updateBookPhysicianHelper();
+    fetchPhysicians();
 
     document.getElementById('book-test-modal').style.display = 'block';
 }
@@ -3262,6 +3560,11 @@ function closeBookTestModal() {
     currentBookingClientId = null;
     bookTestSelectedTests = {};
     document.getElementById('book-test-form').reset();
+    const helper = document.getElementById('book-physician-actions');
+    if (helper) {
+        helper.style.display = 'none';
+        helper.innerHTML = '';
+    }
 }
 
 // 2. Submit the Booked Tests (Moves from Registered -> Pending)
@@ -3319,6 +3622,7 @@ function submitTestBooking(event) {
         prices: pricesList,
         total_price: subtotal,
         discount_percentage: 0,
+        fraction_discount: 0,
         payment_method: 'Cash',
         final_payment: subtotal
     };
@@ -3348,6 +3652,8 @@ function populatePaymentModal() {
     
     // Reset inputs
     document.getElementById('pay-discount').value = "0";
+    const fracInput = document.getElementById('pay-fraction-discount');
+    if (fracInput) fracInput.value = "0";
     populatePaymentMethodOptions();
     document.getElementById('pay-method').value = "Cash";
 
@@ -3355,15 +3661,19 @@ function populatePaymentModal() {
     document.getElementById('payment-modal').style.display = 'block';
 }
 
-// 3. Do the Math when Discount changes
+// 3. Do the Math when Discount % or Fraction Discount changes
 function calculateFinalPayment() {
-    const discountPercent = parseInt(document.getElementById('pay-discount').value);
+    const discountPercent = parseInt(document.getElementById('pay-discount').value, 10) || 0;
+    const rawFraction = parseFloat(document.getElementById('pay-fraction-discount')?.value) || 0;
     const subtotal = pendingTransaction.total_price;
 
     const discountAmount = subtotal * (discountPercent / 100);
-    const finalTotal = subtotal - discountAmount;
+    const afterPercent = Math.max(0, subtotal - discountAmount);
+    const fractionDiscount = Math.min(afterPercent, Math.max(0, rawFraction));
+    const finalTotal = Math.max(0, Math.round((afterPercent - fractionDiscount) * 100) / 100);
 
     pendingTransaction.discount_percentage = discountPercent;
+    pendingTransaction.fraction_discount = fractionDiscount;
     pendingTransaction.final_payment = finalTotal;
 
     document.getElementById('pay-final-total').textContent = finalTotal.toFixed(2);
@@ -3441,6 +3751,7 @@ async function processTransaction() {
                 tests: pendingTransaction.tests,
                 total_price: pendingTransaction.total_price,
                 discount_percentage: pendingTransaction.discount_percentage,
+                fraction_discount: pendingTransaction.fraction_discount || 0,
                 payment_method: pendingTransaction.payment_method,
                 final_payment: pendingTransaction.final_payment,
                 amount_paid: pendingTransaction.amount_paid,
@@ -3462,6 +3773,7 @@ async function processTransaction() {
         // Now when this runs, it will redraw the tables using our updated arrays!
         await loadInitialData();
         fetchPhysicians(); // pick up a newly-typed physician name for future autocomplete
+        window.dispatchEvent(new CustomEvent('lab:refresh-physicians'));
 
     } catch (error) {
         console.error("Transaction Error:", error);
@@ -3886,6 +4198,13 @@ function generateReceipt() {
 
     document.getElementById('rec-subtotal').textContent = pendingTransaction.total_price.toFixed(2);
     document.getElementById('rec-discount').textContent = pendingTransaction.discount_percentage;
+    const recFracRow = document.getElementById('rec-fraction-discount-row');
+    const recFracVal = document.getElementById('rec-fraction-discount');
+    const fracAmt = Number(pendingTransaction.fraction_discount || 0);
+    if (recFracRow && recFracVal) {
+        recFracRow.style.display = fracAmt > 0 ? 'block' : 'none';
+        recFracVal.textContent = fracAmt.toFixed(2);
+    }
     document.getElementById('rec-method').textContent = pendingTransaction.payment_method;
 
     // TOTAL PAID reflects what was actually tendered now (amount_paid), not the discounted

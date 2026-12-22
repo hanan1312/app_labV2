@@ -45,7 +45,7 @@ interface TestSummaryRow {
 type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'tests';
 
 const EMPTY_PAGED: PagedVisits = { items: [], page: 1, per_page: 100, total_pages: 1, total: 0 };
-const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'finished_send_failed', 'results_delivered_by_link']);
+const COLLECTED_LIKE = new Set(['collected', 'partially_delivered', 'awaiting_approval', 'suspended_delivery', 'finished_send_failed', 'results_delivered_by_link']);
 
 // Port of isDateInRange() (script_lab.js:171-186), used by the 'total' drill-down's date
 // filter — kept as its own helper (rather than reusing it for 'tests' too) because the
@@ -135,7 +135,7 @@ export default function DashboardTab() {
 
   const [view, setView] = useState<ViewType>('default');
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', unfinishedOnly: false });
+  const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', test: '', unfinishedOnly: false });
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [pagedVisits, setPagedVisits] = useState<PagedVisits>(EMPTY_PAGED);
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
@@ -166,6 +166,7 @@ export default function DashboardTab() {
     if (filters.dateFrom) params.set('date_from', filters.dateFrom);
     if (filters.dateTo) params.set('date_to', filters.dateTo);
     if (filters.physician) params.set('physician', filters.physician);
+    if (filters.test) params.set('test', filters.test);
 
     let cancelled = false;
     apiFetch(`/api/visits?${params.toString()}`)
@@ -195,13 +196,30 @@ export default function DashboardTab() {
       setRefreshTick((n) => n + 1);
     };
     const onExternalRefresh = () => setRefreshTick((n) => n + 1);
+    const onFilterVisits = (e: Event) => {
+      const detail = (e as CustomEvent<{ physician?: string; test?: string }>).detail || {};
+      setView('total');
+      setPage(1);
+      setFilters({
+        search: '',
+        dateFrom: '',
+        dateTo: '',
+        status: '',
+        physician: detail.physician || '',
+        test: detail.test || '',
+        unfinishedOnly: false,
+      });
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('dashboard', onTabClick);
     window.addEventListener('lab:refresh-dashboard', onExternalRefresh);
     window.addEventListener('lab:financial-charts-updated', onExternalRefresh);
+    window.addEventListener('lab:filter-dashboard-visits', onFilterVisits);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-dashboard', onExternalRefresh);
       window.removeEventListener('lab:financial-charts-updated', onExternalRefresh);
+      window.removeEventListener('lab:filter-dashboard-visits', onFilterVisits);
     };
   }, []);
 
@@ -346,6 +364,18 @@ export default function DashboardTab() {
       const p = filters.physician.toLowerCase();
       filtered = filtered.filter((v) => (v.physician_name || '').toLowerCase().includes(p));
     }
+    if (filters.test) {
+      const parts = filters.test
+        .split('+')
+        .map((x) => x.trim().toLowerCase())
+        .filter(Boolean);
+      if (parts.length > 0) {
+        filtered = filtered.filter((v) => {
+          const vTests = (v.tests || []).map((t) => t.toLowerCase());
+          return parts.every((part) => vTests.some((vt) => vt.includes(part)));
+        });
+      }
+    }
     if (filters.search) {
       const s = filters.search.toLowerCase();
       filtered = filtered.filter(
@@ -367,30 +397,94 @@ export default function DashboardTab() {
     return { pageItems: filtered.slice(startIndex, startIndex + perPage), totalCount, totalPages, startIndex };
   }, [view, allVisits, clients, filters, page]);
 
+  const allOrderedTestNames = useMemo(() => {
+    const names = new Set<string>();
+    allVisits.forEach((v) => (v.tests || []).forEach((name) => {
+      if (name && name !== 'None') names.add(name);
+    }));
+    return [...names].sort((a, b) => a.localeCompare(b));
+  }, [allVisits]);
+
+  // Share live dashboard stats with the global tab-aware Lab Assistant chatbot
+  useEffect(() => {
+    const w = window as unknown as { __labAssistantContext?: Record<string, unknown> };
+    w.__labAssistantContext = {
+      ...(w.__labAssistantContext || {}),
+      dashboard: {
+        total: stats.total,
+        pending: stats.pending,
+        finished: stats.finished,
+        uniqueTests: stats.uniqueTests,
+        topTests: topTests.slice(0, 5),
+        activeView: view,
+      },
+    };
+  }, [stats, topTests, view]);
+
   const testsRows = useMemo(() => {
     if (view !== 'tests') return [] as TestSummaryRow[];
     const summary: Record<string, { total: number; pending: number; collected: number }> = {};
+    const physFilter = filters.physician.trim().toLowerCase();
+    const testFilterParts = filters.test
+      .split('+')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const searchLower = filters.search.trim().toLowerCase();
+
     allVisits.forEach((v) => {
       if (filters.dateFrom || filters.dateTo) {
         if (!v.date) return;
-        const rowDate = v.date.split(' ')[0];
+        const rowDate = v.date.includes('T') ? v.date.split('T')[0] : v.date.split(' ')[0];
         if (filters.dateFrom && rowDate < filters.dateFrom) return;
         if (filters.dateTo && rowDate > filters.dateTo) return;
       }
+      if (filters.status && v.status !== filters.status) return;
+      if (filters.unfinishedOnly && v.status !== 'partially_delivered') return;
+      if (physFilter && !(v.physician_name || '').toLowerCase().includes(physFilter)) return;
+
       (v.tests || []).forEach((name) => {
+        if (!name || name === 'None') return;
+        if (testFilterParts.length > 0 && !testFilterParts.some((part) => name.toLowerCase().includes(part))) return;
+        if (
+          searchLower &&
+          !name.toLowerCase().includes(searchLower) &&
+          !(v.patient_name || '').toLowerCase().includes(searchLower) &&
+          !(v.visit_id || '').toLowerCase().includes(searchLower)
+        ) {
+          return;
+        }
         if (!summary[name]) summary[name] = { total: 0, pending: 0, collected: 0 };
         summary[name].total++;
         if (v.status === 'pending') summary[name].pending++;
         if (COLLECTED_LIKE.has(v.status)) summary[name].collected++;
       });
     });
-    let rows = Object.entries(summary).map(([name, s], i) => ({ id: i + 1, name, ...s }));
-    if (filters.search) {
-      const s = filters.search.toLowerCase();
-      rows = rows.filter((r) => r.name.toLowerCase().includes(s));
-    }
-    return rows;
+    return Object.entries(summary)
+      .map(([name, s], i) => ({ id: i + 1, name, ...s }))
+      .sort((a, b) => b.total - a.total);
   }, [view, allVisits, filters]);
+
+  const testsTotals = useMemo(
+    () =>
+      testsRows.reduce(
+        (acc, r) => ({
+          total: acc.total + r.total,
+          pending: acc.pending + r.pending,
+          collected: acc.collected + r.collected,
+        }),
+        { total: 0, pending: 0, collected: 0 }
+      ),
+    [testsRows]
+  );
+
+  const hasActiveFilters = Boolean(
+    filters.search || filters.dateFrom || filters.dateTo || filters.status || filters.physician || filters.test || filters.unfinishedOnly
+  );
+
+  function clearAllFilters() {
+    setFilters({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', test: '', unfinishedOnly: false });
+    setPage(1);
+  }
 
   function updateFilter(patch: Partial<typeof filters>) {
     setFilters((f) => ({ ...f, ...patch }));
@@ -714,7 +808,7 @@ export default function DashboardTab() {
               <span className="search-icon">⌕</span>
               <input
                 type="text"
-                placeholder="Search Code, Name, Phone..."
+                placeholder={view === 'tests' ? 'Search test or patient name...' : 'Search Code, Name, Phone...'}
                 value={filters.search}
                 onChange={(e) => updateFilter({ search: e.target.value })}
               />
@@ -735,61 +829,133 @@ export default function DashboardTab() {
               </div>
             </div>
 
-            {view !== 'tests' && (
-              <>
-                <div style={{ width: 140 }}>
-                  <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
-                    {t('filters.status', 'Status')}
-                  </label>
-                  <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
-                    <option value="">{t('filters.all_statuses', 'All Statuses')}</option>
-                    <option value="registered">{t('alerts.status_registered', 'Registered')}</option>
-                    <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
-                    <option value="collected">{t('status.collected_short', 'Collected')}</option>
-                    <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
-                    <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
-                  </select>
-                </div>
+            <div style={{ width: 155 }}>
+              <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                {t('table_headers.test', 'Test')}
+              </label>
+              <input
+                type="text"
+                list="dashboard-ordered-tests-datalist"
+                placeholder="e.g. CBC"
+                style={filterInputStyle}
+                value={filters.test}
+                onChange={(e) => updateFilter({ test: e.target.value })}
+              />
+              <datalist id="dashboard-ordered-tests-datalist">
+                {allOrderedTestNames.map((tn) => (
+                  <option key={tn} value={tn} />
+                ))}
+              </datalist>
+            </div>
 
-                <div style={{ width: 160 }}>
-                  <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
-                    {t('table_headers.physician', 'Physician')}
-                  </label>
-                  <input
-                    type="text"
-                    list="physician-datalist"
-                    placeholder="Any"
-                    style={filterInputStyle}
-                    value={filters.physician}
-                    onChange={(e) => updateFilter({ physician: e.target.value })}
-                  />
-                </div>
+            <div style={{ width: 150 }}>
+              <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                {t('filters.status', 'Status')}
+              </label>
+              <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
+                <option value="">{t('filters.all_statuses', 'All Statuses')}</option>
+                {view !== 'tests' && <option value="registered">{t('alerts.status_registered', 'Registered')}</option>}
+                <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
+                <option value="collected">{t('status.collected_short', 'Collected')}</option>
+                <option value="partially_delivered">{t('status.partially_delivered', 'Partially Delivered')}</option>
+                <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
+                <option value="suspended_delivery">🚩 Suspended (Waiting for Internet)</option>
+                <option value="results_delivered_by_link">{t('status.delivered_link', 'Delivered (Link)')}</option>
+                <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
+              </select>
+            </div>
 
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    height: 38,
-                    padding: '0 12px',
-                    borderRadius: 4,
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    background: 'rgba(0,0,0,0.2)',
-                    color: 'var(--text)',
-                    fontSize: 13,
-                    cursor: 'pointer',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <input type="checkbox" checked={filters.unfinishedOnly} onChange={(e) => updateFilter({ unfinishedOnly: e.target.checked })} />
-                  🔴 {t('dashboard.unfinished_reports_only', 'Unfinished Reports Only')}
-                </label>
-              </>
+            <div style={{ width: 155 }}>
+              <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                {t('table_headers.physician', 'Physician')}
+              </label>
+              <input
+                type="text"
+                list="physician-datalist"
+                placeholder="Any"
+                style={filterInputStyle}
+                value={filters.physician}
+                onChange={(e) => updateFilter({ physician: e.target.value })}
+              />
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                height: 38,
+                padding: '0 12px',
+                borderRadius: 4,
+                border: '1px solid rgba(255,255,255,0.1)',
+                background: 'rgba(0,0,0,0.2)',
+                color: 'var(--text)',
+                fontSize: 13,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              <input type="checkbox" checked={filters.unfinishedOnly} onChange={(e) => updateFilter({ unfinishedOnly: e.target.checked })} />
+              🔴 {t('dashboard.unfinished_reports_only', 'Unfinished Reports Only')}
+            </label>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ height: 38, borderColor: 'var(--warn)', color: 'var(--warn)' }}
+                onClick={clearAllFilters}
+              >
+                ✕ Clear Filters
+              </button>
             )}
           </div>
 
           {view === 'tests' ? (
             <>
+              <div
+                className="glass-panel"
+                style={{
+                  padding: '12px 16px',
+                  marginBottom: 15,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: 12,
+                  border: '1px solid rgba(45, 212, 191, 0.25)',
+                }}
+              >
+                <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+                  <div>
+                    <span style={{ color: 'var(--muted)' }}>Matching Orders: </span>
+                    <strong style={{ color: 'var(--teal)', fontSize: 17 }}>{testsTotals.total}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--muted)' }}>Pending: </span>
+                    <strong style={{ color: 'var(--warn)', fontSize: 15 }}>{testsTotals.pending}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--muted)' }}>Collected / Finished: </span>
+                    <strong style={{ color: 'var(--ok)', fontSize: 15 }}>{testsTotals.collected}</strong>
+                  </div>
+                  <div>
+                    <span style={{ color: 'var(--muted)' }}>Distinct Tests: </span>
+                    <strong>{testsRows.length}</strong>
+                  </div>
+                </div>
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{ padding: '5px 10px', fontSize: 12, borderColor: 'var(--teal)', color: 'var(--teal)' }}
+                    onClick={() => setView('total')}
+                  >
+                    👁️ View Matching Visits ({testsTotals.total})
+                  </button>
+                )}
+              </div>
+
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 15 }}>
                 <h3 style={{ margin: 0, color: 'var(--text)' }}>{t('alerts.title_ordered_tests', 'List of Ordered Tests')}</h3>
                 <button
@@ -833,6 +999,37 @@ export default function DashboardTab() {
                                 { label: 'Total Demanded', value: `${row.total} order(s)` },
                                 { label: 'Pending Collection', value: `${row.pending} sample(s)` },
                                 { label: 'Collected / In Lab / Delivered', value: `${row.collected} sample(s)` },
+                              ],
+                              actions: [
+                                {
+                                  label: `👁️ View All ${row.name} Visits`,
+                                  primary: true,
+                                  onClick: () => {
+                                    setDetail(null);
+                                    setFilters((f) => ({ ...f, test: row.name }));
+                                    setView('total');
+                                    setPage(1);
+                                  },
+                                },
+                                {
+                                  label: `⏳ View Pending ${row.name}`,
+                                  onClick: () => {
+                                    setDetail(null);
+                                    setFilters((f) => ({ ...f, test: row.name, status: 'pending' }));
+                                    setView('total');
+                                    setPage(1);
+                                  },
+                                },
+                                {
+                                  label: `🧾 Transactions (${row.name})`,
+                                  onClick: () => {
+                                    setDetail(null);
+                                    window.showTab('transaction-history');
+                                    setTimeout(() => {
+                                      window.dispatchEvent(new CustomEvent('lab:filter-transactions', { detail: { test: row.name } }));
+                                    }, 40);
+                                  },
+                                },
                               ],
                             })
                           }

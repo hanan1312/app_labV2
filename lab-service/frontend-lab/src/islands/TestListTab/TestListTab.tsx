@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
-import ParametersModal from './ParametersModal';
+import ParametersModal, {
+  BLANK_PARAMETER_ROW,
+  ParametersTableEditor,
+  loadParametersForTest,
+  saveParametersForTest,
+  type ParameterRow,
+} from './ParametersModal';
 import { exportTestsWithParameters, processExcelImport } from './excelImportExport';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
@@ -68,8 +74,18 @@ export default function TestListTab() {
   const [tests, setTests] = useState<LabTest[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [search, setSearch] = useState('');
+  const [externalFilter, setExternalFilter] = useState<{ testNames: string[]; label: string } | null>(null);
+  const [physicianHighlight, setPhysicianHighlight] = useState<{
+    physician: string;
+    testNames: string[];
+    countsByName: Record<string, { count: number; share_pct: number }>;
+  } | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [modal, setModal] = useState<ModalState>(CLOSED_MODAL);
+  const [modalParams, setModalParams] = useState<ParameterRow[]>([]);
+  const [loadingModalParams, setLoadingModalParams] = useState(false);
+  const [savingTest, setSavingTest] = useState(false);
+  const modalDeletedParamIdsRef = useRef<number[]>([]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [panels, setPanels] = useState<Panel[]>([]);
@@ -111,6 +127,49 @@ export default function TestListTab() {
   useEffect(() => {
     refetch();
     refetchPanels();
+    const onFilterTests = (e: Event) => {
+      const detail = (e as CustomEvent<{ search?: string; testNames?: string[]; label?: string }>).detail || {};
+      setPhysicianHighlight(null);
+      if (Array.isArray(detail.testNames) && detail.testNames.length > 0) {
+        setExternalFilter({
+          testNames: detail.testNames.map((n) => n.trim().toLowerCase()).filter(Boolean),
+          label: detail.label || 'Filtered Tests',
+        });
+        setSearch('');
+      } else {
+        setExternalFilter(null);
+        setSearch(detail.search || '');
+      }
+    };
+    const onHighlightPhysicianTests = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{
+          physician?: string;
+          testNames?: string[];
+          frequentTests?: { name: string; count: number; share_pct: number }[];
+        }>
+      ).detail || {};
+      const names = (detail.testNames || []).map((n) => n.trim().toLowerCase()).filter(Boolean);
+      const countsByName: Record<string, { count: number; share_pct: number }> = {};
+      for (const ft of detail.frequentTests || []) {
+        if (ft?.name) {
+          countsByName[ft.name.trim().toLowerCase()] = { count: ft.count, share_pct: ft.share_pct };
+        }
+      }
+      setExternalFilter(null);
+      setSearch('');
+      setPhysicianHighlight(
+        names.length > 0
+          ? { physician: detail.physician || 'Physician', testNames: names, countsByName }
+          : null
+      );
+    };
+    window.addEventListener('lab:filter-test-list', onFilterTests);
+    window.addEventListener('lab:highlight-physician-tests', onHighlightPhysicianTests);
+    return () => {
+      window.removeEventListener('lab:filter-test-list', onFilterTests);
+      window.removeEventListener('lab:highlight-physician-tests', onHighlightPhysicianTests);
+    };
   }, []);
 
   // After this island writes (add/edit/delete), the still-vanilla availableTests global
@@ -225,12 +284,38 @@ export default function TestListTab() {
 
   const searchTerm = search.trim().toLowerCase();
   const filtered = useMemo(() => {
-    if (!searchTerm) return tests;
-    return tests.filter(
-      (test) =>
-        test.name.toLowerCase().includes(searchTerm) || (test.sample_type || '').toLowerCase().includes(searchTerm)
-    );
-  }, [tests, searchTerm]);
+    let list = tests;
+    if (externalFilter && externalFilter.testNames.length > 0) {
+      list = list.filter((test) => {
+        const lower = test.name.toLowerCase();
+        return externalFilter.testNames.some((target) => lower === target || lower.includes(target));
+      });
+    }
+    if (searchTerm) {
+      list = list.filter(
+        (test) =>
+          test.name.toLowerCase().includes(searchTerm) || (test.sample_type || '').toLowerCase().includes(searchTerm)
+      );
+    }
+    if (physicianHighlight && physicianHighlight.testNames.length > 0) {
+      const hlSet = new Set(physicianHighlight.testNames);
+      const countsMap = physicianHighlight.countsByName;
+      list = [...list].sort((a, b) => {
+        const aLow = a.name.trim().toLowerCase();
+        const bLow = b.name.trim().toLowerCase();
+        const aHit = hlSet.has(aLow) ? 1 : 0;
+        const bHit = hlSet.has(bLow) ? 1 : 0;
+        if (aHit !== bHit) return bHit - aHit;
+        if (aHit && bHit) {
+          const aCnt = countsMap[aLow]?.count || 0;
+          const bCnt = countsMap[bLow]?.count || 0;
+          if (aCnt !== bCnt) return bCnt - aCnt;
+        }
+        return 0;
+      });
+    }
+    return list;
+  }, [tests, searchTerm, externalFilter, physicianHighlight]);
 
   const panelTestSearchTerm = panelTestSearch.trim().toLowerCase();
   const filteredPanelTests = useMemo(() => {
@@ -264,10 +349,16 @@ export default function TestListTab() {
   }
 
   function openAddModal() {
+    modalDeletedParamIdsRef.current = [];
+    setModalParams([{ ...BLANK_PARAMETER_ROW }]);
+    setLoadingModalParams(false);
     setModal({ open: true, editingId: null, name: noMatchesForSearch ? search.trim() : '', sampleType: '', price: '' });
   }
 
-  function openEditModal(test: LabTest) {
+  async function openEditModal(test: LabTest) {
+    modalDeletedParamIdsRef.current = [];
+    setModalParams([]);
+    setLoadingModalParams(true);
     setModal({
       open: true,
       editingId: test.id,
@@ -275,10 +366,15 @@ export default function TestListTab() {
       sampleType: test.sample_type || '',
       price: String(test.price),
     });
+    const loaded = await loadParametersForTest(test.id, t);
+    setModalParams(loaded);
+    setLoadingModalParams(false);
   }
 
   function closeModal() {
     setModal(CLOSED_MODAL);
+    setModalParams([]);
+    modalDeletedParamIdsRef.current = [];
   }
 
   async function handleSubmit(e: FormEvent) {
@@ -309,15 +405,33 @@ export default function TestListTab() {
     const payload: Record<string, unknown> = { name, sample_type: modal.sampleType, price: modal.price };
     if (modal.editingId) payload.id = modal.editingId;
 
+    setSavingTest(true);
     try {
       const res = await apiFetch('/api/tests', { method: 'POST', body: JSON.stringify(payload) });
       if (!res.ok) throw new Error('Server rejected save request');
+      const body = await res.json().catch(() => ({}));
+      const savedTestId: number | null = body.id ?? modal.editingId ?? null;
+
+      const hasNonBlankParams = modalParams.some((r) => r.name.trim() !== '');
+      const hasDeletedParams = modalDeletedParamIdsRef.current.length > 0;
+      let savedParamsCount = 0;
+      if (savedTestId != null && (hasNonBlankParams || hasDeletedParams)) {
+        savedParamsCount = await saveParametersForTest(savedTestId, modalParams, modalDeletedParamIdsRef.current, t);
+      }
+
       closeModal();
       await refetchEverywhere();
-      window.showAlert(t('alerts.test_saved_db', 'Test saved to database!'), 'success');
+      window.showAlert(
+        savedParamsCount > 0
+          ? t('alerts.test_and_params_saved', 'Test & {count} parameter(s) saved to database!', { count: savedParamsCount })
+          : t('alerts.test_saved_db', 'Test saved to database!'),
+        'success'
+      );
     } catch (err) {
       console.error('Save Error:', err);
       window.showAlert(t('alerts.test_save_db_failed', 'Failed to save to database.'), 'error');
+    } finally {
+      setSavingTest(false);
     }
   }
 
@@ -389,6 +503,15 @@ export default function TestListTab() {
           <p style={{ color: 'var(--muted)' }}>{t('tests.subtitle', 'Manage available laboratory tests and pricing')}</p>
         </div>
         <div style={{ display: 'flex', gap: 10 }}>
+          {externalFilter && (
+            <button
+              className="btn ghost"
+              style={{ borderColor: 'var(--teal)', color: 'var(--teal)' }}
+              onClick={() => setExternalFilter(null)}
+            >
+              🔍 {externalFilter.label} ({filtered.length}) ✕ Clear
+            </button>
+          )}
           {selectedIds.size > 0 && (
             <button className="btn btn-danger" onClick={handleBulkDelete}>
               {t('actions.delete_selected', 'Delete Selected')}
@@ -443,6 +566,35 @@ export default function TestListTab() {
         />
       </div>
 
+      {physicianHighlight && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 16,
+            border: '1px solid var(--teal)',
+            background: 'rgba(92, 189, 185, 0.14)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ color: 'var(--teal)', fontWeight: 600, fontSize: 13 }}>
+            🩺 Highlighting {physicianHighlight.testNames.length} frequent prescription test(s) for <strong>{physicianHighlight.physician}</strong> (pinned to top below)
+          </div>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ borderColor: 'var(--teal)', color: 'var(--teal)', padding: '4px 10px', fontSize: 12 }}
+            onClick={() => setPhysicianHighlight(null)}
+          >
+            ✕ Clear Highlight
+          </button>
+        </div>
+      )}
+
       <div className="table-container">
         {loadError ? (
           <p style={{ color: 'var(--warn)', padding: 20 }}>Could not connect to database.</p>
@@ -481,11 +633,23 @@ export default function TestListTab() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((test) => (
+              {filtered.map((test) => {
+                const lowerName = test.name.trim().toLowerCase();
+                const isPhysHighlighted = Boolean(physicianHighlight?.testNames.includes(lowerName));
+                const physFreq = physicianHighlight?.countsByName[lowerName];
+                return (
                 <tr
                   key={test.id}
                   className="clickable-row"
                   title="Click to inspect test details"
+                  style={
+                    isPhysHighlighted
+                      ? {
+                          background: 'rgba(92, 189, 185, 0.16)',
+                          boxShadow: 'inset 4px 0 0 var(--teal)',
+                        }
+                      : undefined
+                  }
                   onClick={(e) => {
                     if (isInteractiveTarget(e)) return;
                     setDetail({
@@ -520,7 +684,25 @@ export default function TestListTab() {
                     <strong>{test.id}</strong>
                   </td>
                   <td>
-                    <div>{test.name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                      <span>{test.name}</span>
+                      {isPhysHighlighted && (
+                        <span
+                          className="pill ok"
+                          style={{
+                            fontSize: 10.5,
+                            padding: '2px 8px',
+                            background: 'rgba(92, 189, 185, 0.22)',
+                            color: 'var(--teal)',
+                            border: '1px solid rgba(92, 189, 185, 0.5)',
+                          }}
+                          title={`Frequently demanded in ${physicianHighlight?.physician}'s patient prescriptions`}
+                        >
+                          🩺 {physicianHighlight?.physician}
+                          {physFreq ? ` • ${physFreq.count}× (${physFreq.share_pct}%)` : ''}
+                        </span>
+                      )}
+                    </div>
                     {(panelsByTestId.get(test.id)?.length || 0) > 0 && (
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 }}>
                         {(panelsByTestId.get(test.id) || []).map((p) => {
@@ -570,65 +752,133 @@ export default function TestListTab() {
                     </button>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         )}
       </div>
 
-      <div id="test-modal" className="modal" style={{ display: modal.open ? 'block' : 'none' }}>
-        <div className="modal-content glass-panel" style={{ maxWidth: 450 }}>
-          <span className="close" onClick={closeModal}>
-            &times;
-          </span>
-          <h2 style={{ marginBottom: 20, color: 'var(--text)' }}>
-            {modal.editingId ? t('modals.edit_test', 'Edit Test') : t('modals.add_test', 'Add New Test')}
-          </h2>
-          <form onSubmit={handleSubmit}>
-            <div style={{ marginBottom: 15 }}>
-              <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
-                {t('forms.test_name', 'Test Name')}
-              </label>
-              <input
-                type="text"
-                required
-                style={{ width: '100%', marginTop: 5 }}
-                value={modal.name}
-                onChange={(e) => setModal((m) => ({ ...m, name: e.target.value }))}
-              />
+      <div
+        id="test-modal"
+        className="modal"
+        style={{
+          display: modal.open ? 'flex' : 'none',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '12px',
+        }}
+      >
+        <div
+          className="modal-content glass-panel"
+          style={{
+            width: '98vw',
+            maxWidth: '98vw',
+            height: '95vh',
+            maxHeight: '95vh',
+            margin: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, flexShrink: 0 }}>
+            <h2 style={{ margin: 0, color: 'var(--text)' }}>
+              {modal.editingId ? t('modals.edit_test', 'Edit Test') : t('modals.add_test', 'Add New Test')}
+            </h2>
+            <span className="close" style={{ position: 'static', float: 'none', lineHeight: 1 }} onClick={closeModal}>
+              &times;
+            </span>
+          </div>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14, marginBottom: 14, flexShrink: 0 }}>
+              <div>
+                <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
+                  {t('forms.test_name', 'Test Name')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Complete Blood Count (CBC)"
+                  style={{ width: '100%', marginTop: 5 }}
+                  value={modal.name}
+                  onChange={(e) => setModal((m) => ({ ...m, name: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
+                  {t('forms.sample_type', 'Sample Type')}
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Serum, EDTA Blood..."
+                  required
+                  style={{ width: '100%', marginTop: 5 }}
+                  value={modal.sampleType}
+                  onChange={(e) => setModal((m) => ({ ...m, sampleType: e.target.value }))}
+                />
+              </div>
+              <div>
+                <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
+                  {t('forms.price', 'Price (EGP)')}
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  placeholder="0.00"
+                  style={{ width: '100%', marginTop: 5 }}
+                  value={modal.price}
+                  onChange={(e) => setModal((m) => ({ ...m, price: e.target.value }))}
+                />
+              </div>
             </div>
-            <div style={{ marginBottom: 15 }}>
-              <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
-                {t('forms.sample_type', 'Sample Type')}
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Serum, EDTA Blood..."
-                required
-                style={{ width: '100%', marginTop: 5 }}
-                value={modal.sampleType}
-                onChange={(e) => setModal((m) => ({ ...m, sampleType: e.target.value }))}
-              />
+
+            {/* Inline Result Parameters Section — expands to fill full-screen modal */}
+            <div
+              style={{
+                padding: 14,
+                borderRadius: 10,
+                border: '1px solid rgba(45, 212, 191, 0.25)',
+                background: 'rgba(255, 255, 255, 0.025)',
+                marginBottom: 14,
+                flex: 1,
+                minHeight: 0,
+                overflowY: 'auto',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <strong style={{ color: 'var(--teal)', fontSize: 14 }}>
+                  🧬 {t('modals.parameters_title', 'Result Parameters')} ({modalParams.filter((r) => r.name.trim()).length})
+                </strong>
+              </div>
+              {loadingModalParams ? (
+                <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)' }}>Loading parameters…</div>
+              ) : (
+                <ParametersTableEditor
+                  rows={modalParams}
+                  onChangeRows={setModalParams}
+                  onDeleteExistingId={(id) => modalDeletedParamIdsRef.current.push(id)}
+                  compactHints
+                />
+              )}
             </div>
-            <div style={{ marginBottom: 25 }}>
-              <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
-                {t('forms.price', 'Price (EGP)')}
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                required
-                style={{ width: '100%', marginTop: 5 }}
-                value={modal.price}
-                onChange={(e) => setModal((m) => ({ ...m, price: e.target.value }))}
-              />
-            </div>
-            <div style={{ textAlign: 'right' }}>
+
+            <div style={{ textAlign: 'right', flexShrink: 0, paddingTop: 6, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
               <button type="button" className="btn ghost" onClick={closeModal}>
                 {t('actions.cancel', 'Cancel')}
               </button>
-              <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d', marginLeft: 10 }}>
-                {t('actions.save_test', 'Save Test')}
+              <button
+                type="submit"
+                className="btn"
+                style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 'bold', marginLeft: 10 }}
+                disabled={savingTest}
+              >
+                {savingTest
+                  ? 'Saving…'
+                  : modalParams.some((r) => r.name.trim())
+                    ? t('actions.save_test_and_params', 'Save Test & Parameters')
+                    : t('actions.save_test', 'Save Test')}
               </button>
             </div>
           </form>

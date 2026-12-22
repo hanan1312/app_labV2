@@ -140,8 +140,9 @@
 
                             <div style="margin-bottom: 15px;">
                                 <label style="color: var(--muted); font-size: 12px; text-transform: uppercase; display: block; margin-bottom: 5px;">Referring Physician</label>
-                                <input type="text" id="book-physician-name" list="physician-datalist" placeholder="e.g. Dr. Jane Doe" style="width: 100%;">
+                                <input type="text" id="book-physician-name" list="physician-datalist" placeholder="e.g. Dr. Jane Doe" style="width: 100%;" oninput="updateBookPhysicianHelper()" onchange="updateBookPhysicianHelper()">
                                 <datalist id="physician-datalist"></datalist>
+                                <div id="book-physician-actions" style="display: none; margin-top: 8px; flex-wrap: wrap; align-items: center; gap: 8px;"></div>
                             </div>
 
                             <div style="text-align: right;">
@@ -252,11 +253,12 @@
                             <strong style="font-size: 18px;">EGP <span id="pay-subtotal">0.00</span></strong>
                         </div>
             
-                        <div style="display: flex; gap: 15px; margin-bottom: 25px;">
+                        <div style="display: flex; gap: 15px; margin-bottom: 14px;">
                             <div style="flex: 1;">
-                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;" data-i18n="checkout.discount">Discount</label>
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;" data-i18n="checkout.discount">Discount (%)</label>
                                 <select id="pay-discount" style="width: 100%;" onchange="calculateFinalPayment()">
                                     <option value="0" data-i18n="checkout.discount_none">None (0%)</option>
+                                    <option value="5">5%</option>
                                     <option value="10">10%</option>
                                     <option value="15">15%</option>
                                     <option value="20">20%</option>
@@ -275,6 +277,12 @@
                                     <option value="Vodafone Cash">Vodafone Cash</option>
                                 </datalist>
                             </div>
+                        </div>
+
+                        <div style="margin-bottom: 20px;">
+                            <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px;" data-i18n="checkout.fraction_discount">Fraction Discount (EGP)</label>
+                            <input type="number" id="pay-fraction-discount" min="0" step="0.01" value="0" placeholder="0.00" style="width: 100%;" oninput="calculateFinalPayment()">
+                            <span style="font-size: 11px; color: var(--muted); display: block; margin-top: 3px;">Optional flat amount subtracted from total after % discount</span>
                         </div>
             
                         <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(0, 200, 150, 0.1); padding: 15px; border-radius: 8px; border: 1px solid rgba(0, 200, 150, 0.3); margin-bottom: 15px;">
@@ -321,6 +329,7 @@
                         <div style="text-align: right; font-size: 14px; border-top: 1px dashed #ccc; padding-top: 10px;">
                             <p><span data-i18n="receipt.subtotal">Subtotal</span>: <span id="rec-subtotal"></span> EGP</p>
                             <p><span data-i18n="receipt.discount">Discount</span>: <span id="rec-discount"></span>%</p>
+                            <p id="rec-fraction-discount-row" style="display: none;"><span data-i18n="receipt.fraction_discount">Fraction Discount</span>: -<span id="rec-fraction-discount"></span> EGP</p>
                             <p><span data-i18n="receipt.method">Method</span>: <span id="rec-method"></span></p>
                             <p id="rec-due-row" style="display: none;">Total Due: <span id="rec-due"></span> EGP</p>
                             <h3 style="margin-top: 10px;"><span data-i18n="receipt.total_paid">TOTAL PAID:</span> <span id="rec-total"></span> EGP</h3>
@@ -413,6 +422,11 @@
                 <div id="add-client" class="tab-content">
                     <!-- Migrated to React — see frontend-lab/src/islands/AddClientTab. Mounted by react/lab-islands.js. -->
                     <div id="add-client-react-root"></div>
+                </div>
+
+                <div id="physicians" class="tab-content">
+                    <!-- Referring Physicians directory synced across booking, dashboard, transactions, statistics & reports — see frontend-lab/src/islands/PhysiciansTab. -->
+                    <div id="physicians-react-root"></div>
                 </div>
 
                 <div id="pending-samples" class="tab-content">
@@ -544,5 +558,7 @@
          fulfill-scan-modal, and item-batches-modal / receive-batch-modal /
          expired-batches-modal before them, all migrated to React — see
          frontend-lab/src/islands/WarehouseTab/. Warehouse is now fully React-owned. -->
+    <!-- Global tab-aware Lab Assistant chatbot widget -->
+    <div id="app-assistant-react-root"></div>
 </body>
 </html>

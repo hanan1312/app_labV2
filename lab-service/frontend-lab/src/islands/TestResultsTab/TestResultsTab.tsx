@@ -52,6 +52,14 @@ export default function TestResultsTab() {
   const [page, setPage] = useState(1);
   const [filters, setFilters] = useState({ search: '', dateFrom: '', dateTo: '', gender: '', status: 'results_delivered_by_link' });
   const [refreshTick, setRefreshTick] = useState(0);
+  const [suspendedCount, setSuspendedCount] = useState(0);
+  const [flushingSuspended, setFlushingSuspended] = useState(false);
+  const [retryingAllSuspended, setRetryingAllSuspended] = useState(false);
+  const [retryingVisitIds, setRetryingVisitIds] = useState<Set<number>>(new Set());
+  const [highlightedVisitIds, setHighlightedVisitIds] = useState<Set<number>>(new Set());
+  const [highlightedFailedIds, setHighlightedFailedIds] = useState<Set<number>>(new Set());
+  const [selectedFailedIds, setSelectedFailedIds] = useState<Set<number>>(new Set());
+  const [resendingBatch, setResendingBatch] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalLoading, setModalLoading] = useState(false);
@@ -79,6 +87,144 @@ export default function TestResultsTab() {
     };
   }, [page, filters, refreshTick]);
 
+  // Fetch currently suspended report deliveries count + live retrying visit IDs, polling
+  // quickly while retrying so the moving three dots switch immediately to final status!
+  useEffect(() => {
+    let cancelled = false;
+    function fetchSuspendedCount() {
+      apiFetch('/api/whatsapp/suspended')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((json) => {
+          if (!cancelled && json) {
+            const nextCount = Number(json.count || 0);
+            const serverRetrying: number[] = Array.isArray(json.retrying_visit_ids) ? json.retrying_visit_ids : [];
+            setRetryingVisitIds((prev) => {
+              const next = new Set(serverRetrying);
+              // Keep client-side batch retrying IDs while a manual batch is in flight
+              if (resendingBatch) prev.forEach((id) => next.add(id));
+              return next;
+            });
+            setSuspendedCount((prev) => {
+              if (prev > 0 && nextCount !== prev) {
+                setRefreshTick((n) => n + 1);
+              }
+              return nextCount;
+            });
+          }
+        })
+        .catch(() => {});
+    }
+    fetchSuspendedCount();
+    const intervalMs = retryingAllSuspended || flushingSuspended || resendingBatch ? 2500 : 8000;
+    const timer = window.setInterval(fetchSuspendedCount, intervalMs);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [refreshTick, filters.status, retryingAllSuspended, flushingSuspended, resendingBatch]);
+
+  useEffect(() => {
+    setSelectedFailedIds(new Set());
+  }, [filters.status, page]);
+
+  async function handleFlushSuspendedNow() {
+    setFlushingSuspended(true);
+    setRetryingAllSuspended(true);
+    try {
+      const res = await apiFetch('/api/whatsapp/suspended/flush', { method: 'POST' });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.success) {
+        if ((body.sent || 0) > 0) {
+          const ids = Array.isArray(body.sent_visit_ids) ? (body.sent_visit_ids as number[]) : [];
+          setHighlightedVisitIds(new Set(ids));
+          setHighlightedFailedIds(new Set());
+          setFilters((f) => ({ ...f, status: 'results_delivered_by_link' }));
+          window.showAlert(`✅ ${body.sent} suspended report(s) sent via WhatsApp! Highlighted below.`, 'success');
+        } else if ((body.failed || 0) > 0) {
+          const fIds = Array.isArray(body.failed_visit_ids) ? (body.failed_visit_ids as number[]) : [];
+          setHighlightedFailedIds(new Set(fIds));
+          setFilters((f) => ({ ...f, status: 'finished_send_failed' }));
+          window.showAlert(`🚨 ${body.failed} report(s) failed due to WhatsApp service error — highlighted below for manual resend.`, 'error');
+        } else if ((body.remaining || 0) > 0) {
+          window.showAlert('Connection still unstable — reports stay suspended and will automatically retry on next restore.', 'warn');
+        } else {
+          window.showAlert('No suspended reports pending.', 'info');
+        }
+        setRefreshTick((n) => n + 1);
+        const w = window as unknown as { pollUserNotifications?: () => void };
+        if (typeof w.pollUserNotifications === 'function') w.pollUserNotifications();
+      }
+    } finally {
+      setFlushingSuspended(false);
+      setRetryingAllSuspended(false);
+    }
+  }
+
+  function toggleSelectFailedRow(visitId: number, checked: boolean) {
+    setSelectedFailedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(visitId);
+      else next.delete(visitId);
+      return next;
+    });
+  }
+
+  function toggleSelectAllVisible(checked: boolean) {
+    if (!checked) {
+      setSelectedFailedIds(new Set());
+      return;
+    }
+    const eligible = data.items
+      .filter((v) => v.status === 'finished_send_failed' || v.status === 'suspended_delivery')
+      .map((v) => v.id);
+    setSelectedFailedIds(new Set(eligible));
+  }
+
+  async function handleBatchResend(resendAllFailed: boolean) {
+    const ids = [...selectedFailedIds];
+    if (!resendAllFailed && ids.length === 0) {
+      window.showAlert('Select at least one failed/suspended record to resend.', 'warn');
+      return;
+    }
+    const targetIds = resendAllFailed
+      ? data.items.filter((v) => v.status === 'finished_send_failed').map((v) => v.id)
+      : ids;
+    setResendingBatch(true);
+    setRetryingVisitIds(new Set(targetIds));
+    try {
+      const res = await apiFetch('/api/whatsapp/retry-batch', {
+        method: 'POST',
+        body: JSON.stringify(
+          resendAllFailed
+            ? { resend_all_failed: true, client_offline: typeof navigator !== 'undefined' && navigator.onLine === false }
+            : { visit_ids: ids, client_offline: typeof navigator !== 'undefined' && navigator.onLine === false }
+        ),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.success) {
+        const parts: string[] = [];
+        if (body.sent) parts.push(`${body.sent} delivered`);
+        if (body.suspended) parts.push(`${body.suspended} suspended (unstable internet)`);
+        if (body.failed) parts.push(`${body.failed} failed (WhatsApp error)`);
+        window.showAlert(
+          `Resend complete: ${parts.join(', ') || 'no records processed'}.`,
+          body.failed > 0 ? 'error' : body.suspended > 0 ? 'warn' : 'success'
+        );
+        setSelectedFailedIds(new Set());
+        setRefreshTick((n) => n + 1);
+        const w = window as unknown as { pollUserNotifications?: () => void };
+        if (typeof w.pollUserNotifications === 'function') w.pollUserNotifications();
+      } else {
+        window.showAlert(body.error || 'Batch resend failed.', 'error');
+      }
+    } catch {
+      window.showAlert('Network error during resend — reports will retry automatically when online.', 'warn');
+    } finally {
+      setResendingBatch(false);
+      setRetryingVisitIds(new Set());
+    }
+  }
+
   // Same self-attached nav-tab click / lab:refresh-test-results CustomEvent bridge as
   // Dashboard/Clients/Pending Samples/Tech Screen — the latter fires from
   // refreshVisibleTables() (script_lab.js), including after approveVisitsAndNotify()'s own
@@ -96,19 +242,80 @@ export default function TestResultsTab() {
       if (canApprove) openApprovalModal();
     };
     const onOpenFailedSends = () => {
+      setHighlightedVisitIds(new Set());
+      setHighlightedFailedIds(new Set());
       setFilters((f) => ({ ...f, status: 'finished_send_failed' }));
       setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
+    const onHighlightFailed = (e: Event) => {
+      const ids = (e as CustomEvent<{ visitIds?: number[] }>).detail?.visitIds || [];
+      setHighlightedVisitIds(new Set());
+      setHighlightedFailedIds(new Set(ids));
+      setSelectedFailedIds(new Set(ids));
+      setFilters({ search: '', dateFrom: '', dateTo: '', gender: '', status: 'finished_send_failed' });
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
+    const onOpenSuspendedSends = () => {
+      setHighlightedVisitIds(new Set());
+      setHighlightedFailedIds(new Set());
+      setFilters((f) => ({ ...f, status: 'suspended_delivery' }));
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
+    const onHighlightRecovered = (e: Event) => {
+      const ids = (e as CustomEvent<{ visitIds?: number[] }>).detail?.visitIds || [];
+      setHighlightedFailedIds(new Set());
+      setHighlightedVisitIds(new Set(ids));
+      setFilters({ search: '', dateFrom: '', dateTo: '', gender: '', status: 'results_delivered_by_link' });
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
+    const onRetryingStart = () => setRetryingAllSuspended(true);
+    const onRetryingDone = () => {
+      setRetryingAllSuspended(false);
+      setRefreshTick((n) => n + 1);
+    };
+    const onVisitRetryingStart = (e: Event) => {
+      const vid = Number((e as CustomEvent<{ visitId?: number }>).detail?.visitId || 0);
+      if (!vid) return;
+      setRetryingVisitIds((prev) => new Set([...prev, vid]));
+    };
+    const onVisitRetryingDone = (e: Event) => {
+      const vid = Number((e as CustomEvent<{ visitId?: number }>).detail?.visitId || 0);
+      if (vid) {
+        setRetryingVisitIds((prev) => {
+          const next = new Set(prev);
+          next.delete(vid);
+          return next;
+        });
+      }
       setRefreshTick((n) => n + 1);
     };
     const offTabClick = onNavTabClick('test-results', onTabClick);
     window.addEventListener('lab:refresh-test-results', onExternalRefresh);
     window.addEventListener('lab:open-pending-approvals', onOpenApprovals);
     window.addEventListener('lab:open-failed-sends', onOpenFailedSends);
+    window.addEventListener('lab:highlight-failed-visits', onHighlightFailed);
+    window.addEventListener('lab:open-suspended-sends', onOpenSuspendedSends);
+    window.addEventListener('lab:highlight-recovered-visits', onHighlightRecovered);
+    window.addEventListener('lab:suspended-retrying-start', onRetryingStart);
+    window.addEventListener('lab:suspended-retrying-done', onRetryingDone);
+    window.addEventListener('lab:visit-retrying-start', onVisitRetryingStart);
+    window.addEventListener('lab:visit-retrying-done', onVisitRetryingDone);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-test-results', onExternalRefresh);
       window.removeEventListener('lab:open-pending-approvals', onOpenApprovals);
       window.removeEventListener('lab:open-failed-sends', onOpenFailedSends);
+      window.removeEventListener('lab:highlight-failed-visits', onHighlightFailed);
+      window.removeEventListener('lab:open-suspended-sends', onOpenSuspendedSends);
+      window.removeEventListener('lab:highlight-recovered-visits', onHighlightRecovered);
+      window.removeEventListener('lab:suspended-retrying-start', onRetryingStart);
+      window.removeEventListener('lab:suspended-retrying-done', onRetryingDone);
+      window.removeEventListener('lab:visit-retrying-start', onVisitRetryingStart);
+      window.removeEventListener('lab:visit-retrying-done', onVisitRetryingDone);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canApprove]);
@@ -176,6 +383,150 @@ export default function TestResultsTab() {
         )}
       </div>
 
+      {suspendedCount > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 16,
+            border: '1px solid var(--warn)',
+            background: 'rgba(245, 158, 11, 0.14)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ color: 'var(--warn)', fontWeight: 600, fontSize: 13 }}>
+            🚩 {suspendedCount} report(s) suspended for delivery (internet interrupted) — retrying automatically every few seconds once connection returns.
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ borderColor: 'var(--warn)', color: 'var(--warn)', padding: '5px 10px', fontSize: 12 }}
+              onClick={() => updateFilter({ status: 'suspended_delivery' })}
+            >
+              🚩 View Suspended ({suspendedCount})
+            </button>
+            <button
+              type="button"
+              className="btn"
+              style={{ background: 'var(--warn)', color: '#04121d', fontWeight: 'bold', padding: '5px 12px', fontSize: 12 }}
+              disabled={flushingSuspended}
+              onClick={handleFlushSuspendedNow}
+              title="Optional manual trigger to send immediately without waiting for the automatic retry cycle"
+            >
+              {flushingSuspended ? 'Sending…' : '⚡ Send Now (Speed Up)'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {highlightedVisitIds.size > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 16,
+            border: '1px solid var(--ok)',
+            background: 'rgba(16, 185, 129, 0.14)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ color: 'var(--ok)', fontWeight: 600, fontSize: 13 }}>
+            ✨ Showing {highlightedVisitIds.size} report(s) automatically sent via WhatsApp after internet restoration (highlighted in green below).
+          </div>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ borderColor: 'var(--ok)', color: 'var(--ok)', padding: '4px 10px', fontSize: 12 }}
+            onClick={() => setHighlightedVisitIds(new Set())}
+          >
+            ✕ Clear Highlight
+          </button>
+        </div>
+      )}
+
+      {highlightedFailedIds.size > 0 && (
+        <div
+          className="glass-panel"
+          style={{
+            padding: '12px 16px',
+            marginBottom: 16,
+            border: '1px solid var(--danger)',
+            background: 'rgba(239, 68, 68, 0.14)',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div style={{ color: 'var(--danger)', fontWeight: 600, fontSize: 13 }}>
+            🚨 Highlighting {highlightedFailedIds.size} WhatsApp failed report(s) below — select specific records or resend all manually.
+          </div>
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ borderColor: 'var(--danger)', color: 'var(--danger)', padding: '4px 10px', fontSize: 12 }}
+            onClick={() => setHighlightedFailedIds(new Set())}
+          >
+            ✕ Clear Highlight
+          </button>
+        </div>
+      )}
+
+      {(filters.status === 'finished_send_failed' || filters.status === 'suspended_delivery') && data.items.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: 10,
+            marginBottom: 12,
+            padding: '8px 14px',
+            borderRadius: 8,
+            background: 'rgba(255,255,255,0.03)',
+            border: '1px solid rgba(255,255,255,0.1)',
+          }}
+        >
+          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+            {selectedFailedIds.size > 0
+              ? `${selectedFailedIds.size} record(s) selected for manual resend`
+              : 'Select specific records using the checkboxes or resend all failed reports at once.'}
+          </span>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn ghost"
+              style={{ borderColor: 'var(--teal)', color: 'var(--teal)', padding: '5px 12px', fontSize: 12 }}
+              disabled={resendingBatch || selectedFailedIds.size === 0}
+              onClick={() => handleBatchResend(false)}
+            >
+              {resendingBatch ? 'Sending…' : `📨 Resend Selected (${selectedFailedIds.size})`}
+            </button>
+            {filters.status === 'finished_send_failed' && (
+              <button
+                type="button"
+                className="btn"
+                style={{ background: 'var(--warn)', color: '#04121d', fontWeight: 'bold', padding: '5px 12px', fontSize: 12 }}
+                disabled={resendingBatch}
+                onClick={() => handleBatchResend(true)}
+              >
+                {resendingBatch ? 'Sending…' : `🔄 Resend All Failed (${data.total})`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 15, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 20 }}>
         <div className="search-box" style={{ margin: 0, flex: 1, minWidth: 250 }}>
           <span className="search-icon">⌕</span>
@@ -216,6 +567,7 @@ export default function TestResultsTab() {
           </label>
           <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
             <option value="results_delivered_by_link">{t('status.delivered', 'Delivered')}</option>
+            <option value="suspended_delivery">🚩 Suspended (Waiting for Internet)</option>
             <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
             <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
           </select>
@@ -238,6 +590,19 @@ export default function TestResultsTab() {
             <table>
               <thead>
                 <tr>
+                  {(filters.status === 'finished_send_failed' || filters.status === 'suspended_delivery') && (
+                    <th style={{ width: 38 }}>
+                      <input
+                        type="checkbox"
+                        title="Select all visible records"
+                        checked={
+                          data.items.length > 0 &&
+                          data.items.every((v) => selectedFailedIds.has(v.id))
+                        }
+                        onChange={(e) => toggleSelectAllVisible(e.target.checked)}
+                      />
+                    </th>
+                  )}
                   <th>#</th>
                   <th>Patient ID</th>
                   <th>Date &amp; Time</th>
@@ -249,39 +614,102 @@ export default function TestResultsTab() {
                 </tr>
               </thead>
               <tbody>
-                {data.items.map((v, index) => (
+                {data.items.map((v, index) => {
+                  const isHighlighted = highlightedVisitIds.has(v.id);
+                  const isFailedHighlighted = highlightedFailedIds.has(v.id);
+                  const isSuspended = v.status === 'suspended_delivery';
+                  const isFailed = v.status === 'finished_send_failed';
+                  const isActivelyRetrying =
+                    retryingVisitIds.has(v.id) || (retryingAllSuspended && isSuspended);
+                  const showCheckbox = filters.status === 'finished_send_failed' || filters.status === 'suspended_delivery';
+                  return (
                   <tr
                     key={v.id}
                     onClick={(e) => {
                       if (!(e.target as HTMLElement).closest('.no-row-click')) window.openVisitResultsModal(v.id);
                     }}
-                    style={{ cursor: 'pointer' }}
+                    style={{
+                      cursor: 'pointer',
+                      background: isHighlighted
+                        ? 'rgba(16, 185, 129, 0.16)'
+                        : isFailedHighlighted
+                          ? 'rgba(239, 68, 68, 0.16)'
+                          : isSuspended
+                            ? 'rgba(245, 158, 11, 0.08)'
+                            : undefined,
+                      boxShadow: isHighlighted
+                        ? 'inset 4px 0 0 #10b981'
+                        : isFailedHighlighted
+                          ? 'inset 4px 0 0 #ef4444'
+                          : isSuspended
+                            ? 'inset 4px 0 0 #f59e0b'
+                            : undefined,
+                    }}
                     title={t('alerts.view_results_title', 'View results')}
                   >
+                    {showCheckbox && (
+                      <td className="no-row-click">
+                        <input
+                          type="checkbox"
+                          checked={selectedFailedIds.has(v.id)}
+                          onChange={(e) => toggleSelectFailedRow(v.id, e.target.checked)}
+                        />
+                      </td>
+                    )}
                     <td>{(data.page - 1) * (data.per_page || 100) + index + 1}</td>
                     <td>
                       <strong>2024{String(v.patient_id).padStart(4, '0')}</strong>
                     </td>
                     <td style={{ color: 'var(--muted)' }}>{window.formatCairoDateTime(v.date, false)}</td>
-                    <td>{v.patient_name}</td>
+                    <td>
+                      {v.patient_name}
+                      {isHighlighted && (
+                        <span
+                          className="pill ok"
+                          style={{ marginLeft: 8, fontSize: 10, padding: '2px 7px' }}
+                          title="Delivered automatically after internet restoration"
+                        >
+                          ✨ Sent After Suspension
+                        </span>
+                      )}
+                      {isFailedHighlighted && (
+                        <span
+                          className="pill danger"
+                          style={{ marginLeft: 8, fontSize: 10, padding: '2px 7px' }}
+                          title="Failed due to WhatsApp service error — select to resend manually"
+                        >
+                          🚨 WhatsApp Error
+                        </span>
+                      )}
+                    </td>
                     <td style={{ color: 'var(--muted)' }}>{v.phone || 'N/A'}</td>
                     <td>{v.tests.join(', ')}</td>
                     <td>
-                      {v.status === 'awaiting_approval' ? (
+                      {isActivelyRetrying ? (
+                        <span className="sending-dots" title="Internet restored — resending report via WhatsApp...">
+                          <span className="dot" />
+                          <span className="dot" />
+                          <span className="dot" />
+                        </span>
+                      ) : v.status === 'awaiting_approval' ? (
                         <span className="pill warn">{t('alerts.status_awaiting_approval', 'Waiting for Approval')}</span>
-                      ) : v.status === 'finished_send_failed' ? (
+                      ) : isSuspended ? (
+                        <span className="pill warn" title="Internet interrupted — will auto-send once connection is restored">
+                          🚩 Suspended (Waiting for Internet)
+                        </span>
+                      ) : isFailed ? (
                         <span className="pill danger">{t('alerts.status_finished_send_failed', 'Finished (Failed to Send)')}</span>
                       ) : (
                         <span className="pill ok">{t('alerts.status_delivered', 'Delivered')}</span>
                       )}
                     </td>
                     <td className="no-row-click" style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                      {(v.status === 'finished_send_failed' || v.status === 'results_delivered_by_link') && (
+                      {(isSuspended || isFailed || v.status === 'results_delivered_by_link') && (
                         <button
                           className="btn ghost"
                           style={{
-                            borderColor: v.status === 'finished_send_failed' ? 'var(--warn)' : 'var(--teal)',
-                            color: v.status === 'finished_send_failed' ? 'var(--warn)' : 'var(--teal)',
+                            borderColor: isSuspended || isFailed ? 'var(--warn)' : 'var(--teal)',
+                            color: isSuspended || isFailed ? 'var(--warn)' : 'var(--teal)',
                             marginRight: 6,
                           }}
                           onClick={() =>
@@ -291,12 +719,12 @@ export default function TestResultsTab() {
                             })
                           }
                           title={
-                            v.status === 'finished_send_failed'
+                            isSuspended || isFailed
                               ? t('actions.retry_send_hint', 'Retry sending WhatsApp/SMS notification')
                               : t('actions.resend_results_hint', 'Resend results notification to patient via WhatsApp/SMS')
                           }
                         >
-                          {v.status === 'finished_send_failed'
+                          {isSuspended || isFailed
                             ? `🔄 ${t('actions.retry_send', 'Retry Send')}`
                             : `📨 ${t('actions.resend', 'Resend')}`}
                         </button>
@@ -306,7 +734,8 @@ export default function TestResultsTab() {
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

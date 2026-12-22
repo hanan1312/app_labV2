@@ -12,6 +12,7 @@ import SecurityRBACTab from './islands/SecurityRBACTab/SecurityRBACTab';
 import DashboardTab from './islands/DashboardTab/DashboardTab';
 import ClientsTab from './islands/ClientsTab/ClientsTab';
 import AddClientTab from './islands/AddClientTab/AddClientTab';
+import PhysiciansTab from './islands/PhysiciansTab/PhysiciansTab';
 import PendingSamplesTab from './islands/PendingSamplesTab/PendingSamplesTab';
 import TechScreenTab from './islands/TechScreenTab/TechScreenTab';
 import TestResultsTab from './islands/TestResultsTab/TestResultsTab';
@@ -20,6 +21,7 @@ import TransactionHistoryTab from './islands/TransactionHistoryTab/TransactionHi
 import FinancialOverviewTab from './islands/FinancialOverviewTab/FinancialOverviewTab';
 import PaymentsTab from './islands/PaymentsTab/PaymentsTab';
 import DayCloseTab from './islands/DayCloseTab/DayCloseTab';
+import AppAssistantChat from './islands/AppAssistant/AppAssistantChat';
 
 // Each migrated tab in index_lab.html gets one mount point, keyed here by its container id.
 // showTab() (script_lab.js) keeps owning navigation/visibility (toggling .active on the
@@ -38,6 +40,7 @@ const islands: Record<string, ComponentType> = {
   'dashboard-react-root': DashboardTab,
   'clients-react-root': ClientsTab,
   'add-client-react-root': AddClientTab,
+  'physicians-react-root': PhysiciansTab,
   'pending-samples-react-root': PendingSamplesTab,
   'tech-screen-react-root': TechScreenTab,
   'test-results-react-root': TestResultsTab,
@@ -46,6 +49,7 @@ const islands: Record<string, ComponentType> = {
   'financial-overview-react-root': FinancialOverviewTab,
   'payments-react-root': PaymentsTab,
   'day-close-react-root': DayCloseTab,
+  'app-assistant-react-root': AppAssistantChat,
 };
 
 document.addEventListener('DOMContentLoaded', () => {

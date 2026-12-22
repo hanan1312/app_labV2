@@ -11,10 +11,12 @@ export interface TransactionRow {
   transaction_id: string;
   patient_id: number;
   patient_name: string;
+  physician_name?: string;
   date: string;
   tests: string[];
   total_price: number;
   discount_percentage: number;
+  fraction_discount?: number;
   payment_method: string;
   final_payment: number;
   amount_paid: number;
@@ -54,7 +56,7 @@ export default function TransactionHistoryTab() {
   const [data, setData] = useState<PagedTransactions>(EMPTY);
   const [summary, setSummary] = useState<TransactionsSummary>(EMPTY_SUMMARY);
   const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', unpaidOnly: false });
+  const [filters, setFilters] = useState({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false });
   const [refreshTick, setRefreshTick] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [deleting, setDeleting] = useState(false);
@@ -65,6 +67,8 @@ export default function TransactionHistoryTab() {
     const params = new URLSearchParams({ page: String(page), per_page: '100' });
     if (filters.dateFrom) params.set('date_from', filters.dateFrom);
     if (filters.dateTo) params.set('date_to', filters.dateTo);
+    if (filters.physician) params.set('physician', filters.physician);
+    if (filters.test) params.set('test', filters.test);
     if (filters.unpaidOnly) params.set('unpaid_only', 'true');
 
     let cancelled = false;
@@ -107,13 +111,27 @@ export default function TransactionHistoryTab() {
       setPage(1);
       setRefreshTick((n) => n + 1);
     };
+    const onFilterTransactions = (e: Event) => {
+      const detail = (e as CustomEvent<{ physician?: string; test?: string; unpaidOnly?: boolean }>).detail || {};
+      setFilters({
+        dateFrom: '',
+        dateTo: '',
+        physician: detail.physician || '',
+        test: detail.test || '',
+        unpaidOnly: Boolean(detail.unpaidOnly),
+      });
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('transaction-history', onTabClick);
     window.addEventListener('lab:refresh-transaction-history', onExternalRefresh);
     window.addEventListener('lab:filter-unpaid-transactions', onFilterUnpaid);
+    window.addEventListener('lab:filter-transactions', onFilterTransactions);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-transaction-history', onExternalRefresh);
       window.removeEventListener('lab:filter-unpaid-transactions', onFilterUnpaid);
+      window.removeEventListener('lab:filter-transactions', onFilterTransactions);
     };
   }, []);
 
@@ -127,7 +145,7 @@ export default function TransactionHistoryTab() {
   }
 
   function clearDateFilter() {
-    updateFilter({ dateFrom: '', dateTo: '' });
+    updateFilter({ dateFrom: '', dateTo: '', physician: '', test: '', unpaidOnly: false });
   }
 
   function refresh() {
@@ -271,6 +289,27 @@ export default function TransactionHistoryTab() {
           <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>{t('filters.to_date', 'To Date')}</label>
           <input type="date" style={filterInputStyle} value={filters.dateTo} onChange={(e) => updateFilter({ dateTo: e.target.value })} />
         </div>
+        <div style={{ width: 165 }}>
+          <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>Physician</label>
+          <input
+            type="text"
+            list="physician-datalist"
+            placeholder="Filter physician..."
+            style={filterInputStyle}
+            value={filters.physician}
+            onChange={(e) => updateFilter({ physician: e.target.value })}
+          />
+        </div>
+        <div style={{ width: 165 }}>
+          <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>Test / Bundle</label>
+          <input
+            type="text"
+            placeholder="Filter test..."
+            style={filterInputStyle}
+            value={filters.test}
+            onChange={(e) => updateFilter({ test: e.target.value })}
+          />
+        </div>
         <button className="btn ghost" onClick={clearDateFilter}>
           {t('history.clear_filter', 'Clear Filter')}
         </button>
@@ -372,10 +411,14 @@ export default function TransactionHistoryTab() {
                                 : 'This billing record has been paid in full.',
                             fields: [
                               { label: 'Patient', value: row.patient_name },
+                              ...(row.physician_name ? [{ label: 'Referring Physician', value: row.physician_name }] : []),
                               { label: 'Transaction ID', value: row.transaction_id },
                               { label: 'Payment Date', value: window.formatCairoDateTime(row.date, false) },
                               { label: 'Payment Method', value: row.payment_method || '—' },
-                              { label: 'Discount Applied', value: `${row.discount_percentage}%` },
+                              { label: 'Discount (%)', value: `${row.discount_percentage || 0}%` },
+                              ...(Number(row.fraction_discount || 0) > 0
+                                ? [{ label: 'Fraction Discount (EGP)', value: `-${Number(row.fraction_discount).toFixed(2)} EGP` }]
+                                : []),
                               { label: 'Total Due (After Discount)', value: `${row.final_payment.toFixed(2)} EGP` },
                               { label: 'Amount Paid', value: `${paid.toFixed(2)} EGP` },
                               { label: 'Remaining Fees', value: `${remaining.toFixed(2)} EGP` },
@@ -398,7 +441,14 @@ export default function TransactionHistoryTab() {
                         <td>{row.patient_name}</td>
                         <td style={{ color: 'var(--muted)', fontSize: 12 }}>{row.tests.join(', ')}</td>
                         <td>{row.payment_method}</td>
-                        <td style={{ color: 'var(--warn)' }}>{row.discount_percentage}%</td>
+                        <td style={{ color: 'var(--warn)' }}>
+                          {row.discount_percentage || 0}%
+                          {Number(row.fraction_discount || 0) > 0 && (
+                            <span style={{ fontSize: 11, color: 'var(--gold)', display: 'block' }}>
+                              -{Number(row.fraction_discount).toFixed(2)} EGP
+                            </span>
+                          )}
+                        </td>
                         <td style={{ color: 'var(--ok)', fontWeight: 'bold', textAlign: 'right' }}>{(row.amount_paid ?? row.final_payment).toFixed(2)} EGP</td>
                         <td style={{ textAlign: 'right' }}>
                           {remaining > 0 ? (

@@ -31,13 +31,14 @@ function statusBadge(row: VisitRow, skin: SkinConfig | null, t: TFunc): { pillCl
     const text = done ? t('alerts.status_delivered_suffix', '{tests} Delivered', { tests: (row.completed_tests || []).join(', ') }) : s.label;
     return { pillClass: s.colorClass, text, countBadge: `${done}/${total}` };
   }
-  const known = ['registered', 'pending', 'collected', 'awaiting_approval', 'finished_send_failed', 'results_delivered_by_link'];
+  const known = ['registered', 'pending', 'collected', 'awaiting_approval', 'suspended_delivery', 'finished_send_failed', 'results_delivered_by_link'];
   const value = known.includes(row.status) ? row.status : 'pending';
   const fallbacks: Record<string, { label: string; colorClass: string }> = {
     registered: { label: 'Registered', colorClass: 'info' },
     pending: { label: 'Pending', colorClass: 'danger' },
     collected: { label: 'Waiting for Results', colorClass: 'ok' },
     awaiting_approval: { label: 'Waiting for Approval', colorClass: 'warn' },
+    suspended_delivery: { label: '🚩 Suspended (Waiting for Internet)', colorClass: 'warn' },
     finished_send_failed: { label: 'Finished (Failed to Send)', colorClass: 'danger' },
     results_delivered_by_link: { label: 'Delivered', colorClass: 'info' },
   };
@@ -84,6 +85,7 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
           </div>
         </div>
       );
+    case 'suspended_delivery':
     case 'finished_send_failed':
     case 'results_delivered_by_link':
       return (
@@ -99,7 +101,7 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
                   })
                 }
               >
-                {row.status === 'finished_send_failed' ? '🔄 Retry Send' : '📨 Resend Results'}
+                {row.status === 'finished_send_failed' || row.status === 'suspended_delivery' ? '🔄 Retry Send' : '📨 Resend Results'}
               </button>
             )}
             <button onClick={() => window.printPDFReport(row.visit_id)}>{t('alerts.btn_print_report', '🖨️ Print Report')}</button>

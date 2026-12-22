@@ -24,6 +24,7 @@ import {
   resolveChartTitle,
   type CustomChartConfig,
 } from './CustomGraphBuilder';
+import FinancialRecommendationsTab from './FinancialRecommendationsTab';
 
 type RangeKey = '7d' | '30d' | '90d' | 'ytd' | 'all';
 
@@ -256,6 +257,12 @@ export default function FinancialOverviewTab() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
 
+  const [activeView, setActiveView] = useState<'overview' | 'recommendations'>(() => {
+    const fromUrl = window.getInitialSubTab?.('financial-overview');
+    return fromUrl === 'recommendations' ? 'recommendations' : 'overview';
+  });
+  const [recommendationsCount, setRecommendationsCount] = useState<number>(0);
+
   const [timelineMode, setTimelineMode] = useState<'profit' | 'collections'>('profit');
   const [testSortMode, setTestSortMode] = useState<'revenue' | 'count'>('revenue');
   const [insightsTab, setInsightsTab] = useState<'demographics' | 'physicians' | 'unpaid'>('demographics');
@@ -273,16 +280,39 @@ export default function FinancialOverviewTab() {
   >(null);
 
   useEffect(() => {
-    window.setSubTabUrl?.('financial-overview', range, true);
-  }, [range]);
+    window.setSubTabUrl?.('financial-overview', activeView === 'recommendations' ? 'recommendations' : range, true);
+  }, [range, activeView]);
+
+  useEffect(() => {
+    if (!data) return;
+    const w = window as unknown as { __labAssistantContext?: Record<string, unknown> };
+    w.__labAssistantContext = {
+      ...(w.__labAssistantContext || {}),
+      financial: {
+        range,
+        activeView,
+        kpis: data.kpis,
+        topTestName: data.top_tests_by_revenue[0]?.name,
+        topTestRevenue: data.top_tests_by_revenue[0]?.revenue,
+        topPhysicianName: data.physicians[0]?.physician,
+        topPhysicianRevenue: data.physicians[0]?.revenue,
+        recommendationsCount,
+      },
+    };
+  }, [data, range, activeView, recommendationsCount]);
 
   useEffect(() => {
     const onSubTab = (e: Event) => {
       const detail = (e as CustomEvent<{ tabName?: string; subtab?: string }>).detail;
       if (detail?.tabName === 'financial-overview') {
         const s = detail.subtab;
-        if (s === '7d' || s === '30d' || s === '90d' || s === 'ytd' || s === 'all') {
+        if (s === 'recommendations') {
+          setActiveView('recommendations');
+        } else if (s === '7d' || s === '30d' || s === '90d' || s === 'ytd' || s === 'all') {
+          setActiveView('overview');
           setRange(s);
+        } else if (s === 'overview') {
+          setActiveView('overview');
         }
       }
     };
@@ -582,7 +612,9 @@ export default function FinancialOverviewTab() {
                 className={`fin-range-btn${range === opt.key ? ' active' : ''}`}
                 onClick={() => {
                   setRange(opt.key);
-                  window.setSubTabUrl?.('financial-overview', opt.key);
+                  if (activeView === 'overview') {
+                    window.setSubTabUrl?.('financial-overview', opt.key);
+                  }
                 }}
               >
                 {t(opt.labelKey, opt.fallback)}
@@ -609,6 +641,15 @@ export default function FinancialOverviewTab() {
           <button
             type="button"
             className="btn ghost"
+            style={{ borderColor: 'var(--teal)', color: 'var(--teal)' }}
+            onClick={() => window.dispatchEvent(new CustomEvent('lab:open-assistant'))}
+            title="Ask the Lab Assistant to explain any metric, chart, or recommendation"
+          >
+            🤖 {t('financials.ask_assistant', 'Ask Assistant')}
+          </button>
+          <button
+            type="button"
+            className="btn ghost"
             onClick={() => setRefreshTick((n) => n + 1)}
             disabled={loading}
             title="Refresh Analytics"
@@ -618,6 +659,68 @@ export default function FinancialOverviewTab() {
         </div>
       </div>
 
+      {/* ==================== FINANCIAL SUB-TAB SWITCHER (OVERVIEW vs RECOMMENDATIONS) ==================== */}
+      <div style={{ display: 'flex', gap: 10, marginBottom: 20, borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: 12, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className={activeView === 'overview' ? 'btn' : 'btn ghost'}
+          style={activeView === 'overview' ? { background: 'var(--teal)', color: '#04121d', fontWeight: 'bold' } : undefined}
+          onClick={() => {
+            setActiveView('overview');
+            window.setSubTabUrl?.('financial-overview', range);
+          }}
+        >
+          📊 {t('financials.subtab_overview', 'Overview & Graphs')}
+        </button>
+        <button
+          type="button"
+          className={activeView === 'recommendations' ? 'btn' : 'btn ghost'}
+          style={
+            activeView === 'recommendations'
+              ? { background: 'linear-gradient(135deg, #f59e0b, #14b8a6)', color: '#04121d', fontWeight: 'bold' }
+              : { borderColor: 'var(--gold)', color: 'var(--gold)' }
+          }
+          onClick={() => {
+            setActiveView('recommendations');
+            window.setSubTabUrl?.('financial-overview', 'recommendations');
+          }}
+        >
+          💡 {t('financials.subtab_recommendations', 'Recommendations & A/B Lab')}
+          {recommendationsCount > 0 && (
+            <span
+              style={{
+                marginLeft: 8,
+                padding: '1px 7px',
+                borderRadius: 99,
+                fontSize: 11,
+                background: activeView === 'recommendations' ? 'rgba(4,18,29,0.22)' : 'rgba(245,158,11,0.2)',
+              }}
+            >
+              {recommendationsCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeView === 'recommendations' ? (
+        <FinancialRecommendationsTab
+          range={range}
+          refreshTick={refreshTick}
+          tokens={tokens}
+          onCountChange={setRecommendationsCount}
+          onGoToOverviewGraphs={() => {
+            setActiveView('overview');
+            window.setSubTabUrl?.('financial-overview', range);
+          }}
+          onAddGraphToFinancials={(cfg) => {
+            persistChartLayout([...customCharts, cfg], builtInOverrides, hiddenBuiltInIds);
+            setActiveView('overview');
+            window.setSubTabUrl?.('financial-overview', range);
+            window.showAlert(`Added "${cfg.title}" to Financial Graphs — you can edit or pin 📌 it to the Main Dashboard!`, 'success');
+          }}
+        />
+      ) : (
+        <>
       {/* ==================== CLASSIC HEADLINE STRIP (TODAY / MONTH / YEAR) ==================== */}
       <div className="fin-headline-strip">
         <div
@@ -1379,16 +1482,69 @@ export default function FinancialOverviewTab() {
                   (data.physicians.length === 0 ? (
                     <p style={{ color: 'var(--muted)', textAlign: 'center', padding: 40 }}>No physician referral data in this range.</p>
                   ) : (
-                    <div style={{ position: 'relative', height: 280, width: '100%' }}>
-                      <FinancialFlowBarChart
-                        items={data.physicians.map((ph, idx) => ({
-                          label: `${ph.physician} (${ph.visits})`,
-                          value: ph.revenue,
-                          color: PALETTE[idx % PALETTE.length],
-                        }))}
-                        tokens={tokens}
-                      />
-                    </div>
+                    <>
+                      <div style={{ position: 'relative', height: 190, width: '100%' }}>
+                        <FinancialFlowBarChart
+                          items={data.physicians.map((ph, idx) => ({
+                            label: `${ph.physician} (${ph.visits})`,
+                            value: ph.revenue,
+                            color: PALETTE[idx % PALETTE.length],
+                          }))}
+                          tokens={tokens}
+                        />
+                      </div>
+                      <div className="fin-breakdown-list" style={{ maxHeight: 115, marginTop: 8 }}>
+                        {data.physicians.map((ph, idx) => (
+                          <div
+                            key={ph.physician}
+                            className="fin-breakdown-row clickable-card"
+                            title="Click to inspect physician & view their filtered visits or transactions"
+                            onClick={() =>
+                              setDetail({
+                                title: ph.physician,
+                                subtitle: `Referring Physician · ${rangeName}`,
+                                badge: { label: `${formatMoney(ph.revenue)} EGP`, tone: 'ok' },
+                                description: 'Click below to open Visits or Transactions filtered specifically to this physician.',
+                                fields: [
+                                  { label: 'Referred Visits', value: String(ph.visits) },
+                                  { label: 'Total Revenue', value: `${formatMoney(ph.revenue)} EGP` },
+                                  { label: 'Avg Ticket Value', value: `${formatMoney(ph.visits > 0 ? ph.revenue / ph.visits : 0)} EGP` },
+                                ],
+                                actions: [
+                                  {
+                                    label: `🏠 Visits by ${ph.physician}`,
+                                    primary: true,
+                                    onClick: () => {
+                                      setDetail(null);
+                                      window.showTab('dashboard');
+                                      setTimeout(() => {
+                                        window.dispatchEvent(new CustomEvent('lab:filter-dashboard-visits', { detail: { physician: ph.physician } }));
+                                      }, 40);
+                                    },
+                                  },
+                                  {
+                                    label: `🧾 Transactions by ${ph.physician}`,
+                                    onClick: () => {
+                                      setDetail(null);
+                                      window.showTab('transaction-history');
+                                      setTimeout(() => {
+                                        window.dispatchEvent(new CustomEvent('lab:filter-transactions', { detail: { physician: ph.physician } }));
+                                      }, 40);
+                                    },
+                                  },
+                                ],
+                              })
+                            }
+                          >
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                              <span className="fin-dot" style={{ background: PALETTE[idx % PALETTE.length] }} />
+                              {ph.physician} ({ph.visits} visits)
+                            </span>
+                            <strong style={{ color: 'var(--teal)' }}>{formatMoney(ph.revenue)} EGP</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </>
                   ))}
 
                 {insightsTab === 'unpaid' &&
@@ -1438,6 +1594,8 @@ export default function FinancialOverviewTab() {
               </div>
             ))}
         </div>
+      )}
+        </>
       )}
 
       {builderTarget && (

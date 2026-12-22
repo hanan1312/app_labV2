@@ -13,6 +13,7 @@ import ReceiveBatchModal from './ReceiveBatchModal';
 import ExpiredBatchesModal from './ExpiredBatchesModal';
 import WorkOrderModal from './WorkOrderModal';
 import WorkOrdersHistoryModal from './WorkOrdersHistoryModal';
+import ScanConsumeModal from './ScanConsumeModal';
 import type { WarehouseBillRow } from './billTypes';
 import { onNavTabClick } from '../../lib/onNavTabClick';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
@@ -39,10 +40,12 @@ export default function WarehouseTab() {
   const [bills, setBills] = useState<WarehouseBillRow[]>([]);
   const [bulkBillDetailId, setBulkBillDetailId] = useState<string | null>(null);
   const [viewingBatchesItem, setViewingBatchesItem] = useState<WarehouseItemRow | null>(null);
+  const [initialOpenBatchId, setInitialOpenBatchId] = useState<number | null>(null);
   const [receivingBill, setReceivingBill] = useState<WarehouseBillRow | null>(null);
   const [expiredBatchesOpen, setExpiredBatchesOpen] = useState(false);
   const [workOrderModalOpen, setWorkOrderModalOpen] = useState(false);
   const [workOrdersHistoryOpen, setWorkOrdersHistoryOpen] = useState(false);
+  const [scanConsumeOpen, setScanConsumeOpen] = useState(false);
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
   const billsHistoryOpenRef = useRef(false);
   useEffect(() => {
@@ -88,15 +91,39 @@ export default function WarehouseTab() {
       setWorkOrdersHistoryOpen(true);
       setRefreshTick((n) => n + 1);
     };
+    const onOpenWarehouseBatch = async (evt: Event) => {
+      const batchId = (evt as CustomEvent<{ batchId?: number }>).detail?.batchId;
+      if (!batchId) return;
+      try {
+        const res = await apiFetch(`/api/warehouse/batches/${batchId}/sub-units`);
+        if (res.ok) {
+          const data = await res.json();
+          setInitialOpenBatchId(batchId);
+          setViewingBatchesItem({
+            id: data.item_id,
+            name: data.item_name,
+            category: '',
+            quantity: 0,
+            critical_level: 0,
+            unit: '',
+            has_expired_batch: false,
+          });
+        }
+      } catch (err) {
+        console.error('Failed to open batch from notification:', err);
+      }
+    };
     const offTabClick = onNavTabClick('warehouse', onTabClick);
     window.addEventListener('lab:refresh-warehouse', onExternalRefresh);
     window.addEventListener('lab:filter-expired-warehouse', onFilterExpired);
     window.addEventListener('lab:open-work-orders', onOpenWorkOrders);
+    window.addEventListener('lab:open-warehouse-batch', onOpenWarehouseBatch);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-warehouse', onExternalRefresh);
       window.removeEventListener('lab:filter-expired-warehouse', onFilterExpired);
       window.removeEventListener('lab:open-work-orders', onOpenWorkOrders);
+      window.removeEventListener('lab:open-warehouse-batch', onOpenWarehouseBatch);
     };
   }, []);
 
@@ -244,6 +271,13 @@ export default function WarehouseTab() {
         </div>
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <button
+            className="btn"
+            style={{ background: 'linear-gradient(135deg, #f59e0b, #d97706)', color: '#04121d', fontWeight: 'bold' }}
+            onClick={() => setScanConsumeOpen(true)}
+          >
+            🔫 Scan Box / Bottle
+          </button>
           <button className="btn ghost" style={{ borderColor: 'var(--warn)', color: 'var(--warn)' }} onClick={loadBillsHistory}>
             🧾 Bills History
           </button>
@@ -378,6 +412,22 @@ export default function WarehouseTab() {
                             { label: 'Category', value: item.category || '—' },
                             { label: 'Current Stock', value: `${item.quantity} ${item.unit || ''}`.trim() },
                             { label: 'Critical Threshold', value: `${item.critical_level} ${item.unit || ''}`.trim() },
+                            ...(item.sub_unit_type || (item.sub_units_per_box || 1) > 1 || (item.sub_unit_total_amount || 0) > 0
+                              ? [
+                                  {
+                                    label: 'Box Packaging',
+                                    value: `${item.sub_units_per_box || 1} ${item.sub_unit_type || 'units'}/box${item.package_unit ? ` (${item.package_unit})` : ''}`,
+                                  },
+                                  {
+                                    label: 'Volume / Consumption',
+                                    value:
+                                      `${item.sub_unit_total_amount || 0} ${item.consumption_unit || ''}` +
+                                      (item.amount_per_scan
+                                        ? ` · ${item.amount_per_scan} ${item.consumption_unit || ''}/scan (${item.calculated_scans_per_unit || 0} scans)`
+                                        : ''),
+                                  },
+                                ]
+                              : []),
                             { label: 'Has Expired Batch', value: item.has_expired_batch ? 'Yes — review required' : 'No' },
                             { label: 'Last Updated', value: window.formatCairoDateTime(item.updated_at, false) },
                           ],
@@ -409,6 +459,15 @@ export default function WarehouseTab() {
                           >
                             🚩 Expired batch
                           </span>
+                        )}
+                        {(item.sub_unit_type || (item.sub_units_per_box || 1) > 1 || (item.sub_unit_total_amount || 0) > 0) && (
+                          <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                            📦 {item.sub_units_per_box || 1} {item.sub_unit_type || 'units'}/box
+                            {item.package_unit ? ` · ${item.package_unit}` : ''}
+                            {item.sub_unit_total_amount ? ` (${item.sub_unit_total_amount} ${item.consumption_unit || ''})` : ''}
+                            {item.amount_per_scan ? ` · ${item.amount_per_scan} ${item.consumption_unit || ''}/scan` : ''}
+                            {item.calculated_scans_per_unit ? ` (${item.calculated_scans_per_unit} scans)` : ''}
+                          </div>
                         )}
                       </td>
                       <td>
@@ -463,6 +522,7 @@ export default function WarehouseTab() {
         <ItemModal
           editingItem={editingItem}
           categories={categories}
+          isAdmin={isAdmin}
           onClose={() => setItemModalOpen(false)}
           onSaved={() => {
             setItemModalOpen(false);
@@ -509,7 +569,24 @@ export default function WarehouseTab() {
       )}
 
       {viewingBatchesItem && (
-        <ItemBatchesModal itemId={viewingBatchesItem.id} itemName={viewingBatchesItem.name} onClose={() => setViewingBatchesItem(null)} />
+        <ItemBatchesModal
+          itemId={viewingBatchesItem.id}
+          itemName={viewingBatchesItem.name}
+          isAdmin={isAdmin}
+          initialOpenBatchId={initialOpenBatchId}
+          onClose={() => {
+            setViewingBatchesItem(null);
+            setInitialOpenBatchId(null);
+          }}
+          onUpdated={refresh}
+        />
+      )}
+
+      {scanConsumeOpen && (
+        <ScanConsumeModal
+          onClose={() => setScanConsumeOpen(false)}
+          onStockChanged={refresh}
+        />
       )}
 
       {receivingBill && <ReceiveBatchModal bill={receivingBill} onClose={() => setReceivingBill(null)} onReceived={refreshAfterReceive} />}

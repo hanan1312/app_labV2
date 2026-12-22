@@ -65,6 +65,83 @@ class PasswordResetRequest(db.Model):
     handled_by = db.Column(db.String(80), nullable=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
+class FinancialABTest(db.Model):
+    __tablename__ = 'financial_ab_tests'
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(200), nullable=False)
+    target_type = db.Column(db.String(30), default='test')  # test | bundle | physician
+    target_name = db.Column(db.String(200), nullable=False)
+    control_discount_pct = db.Column(db.Float, default=0.0)
+    control_fraction_discount = db.Column(db.Float, default=0.0)
+    variant_discount_pct = db.Column(db.Float, default=15.0)
+    variant_fraction_discount = db.Column(db.Float, default=0.0)
+    start_date = db.Column(db.String(20), nullable=False)
+    end_date = db.Column(db.String(20), nullable=True)
+    status = db.Column(db.String(20), default='running')  # draft | running | completed
+    notes = db.Column(db.Text, default='')
+    created_by = db.Column(db.String(100), default='')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+
+class SuspendedReportDelivery(db.Model):
+    """Queue of patient report deliveries suspended due to internet/gateway interruption.
+    Automatically flushed once connectivity returns, notifying Admins and authorized users."""
+    __tablename__ = 'suspended_report_deliveries'
+    id = db.Column(db.Integer, primary_key=True)
+    visit_id = db.Column(db.Integer, db.ForeignKey('patient_visits.id'), nullable=False, index=True)
+    visit_code = db.Column(db.String(100), default='')
+    patient_id = db.Column(db.Integer, nullable=True)
+    patient_name = db.Column(db.String(255), default='')
+    phone = db.Column(db.String(80), nullable=False)
+    method = db.Column(db.String(20), default='whatsapp')
+    message = db.Column(db.Text, nullable=False)
+    pdf_url = db.Column(db.Text, nullable=True)
+    pdf_urls_json = db.Column(db.Text, nullable=True)
+    status = db.Column(db.String(20), default='suspended')  # suspended | sent
+    attempts = db.Column(db.Integer, default=1)
+    last_error = db.Column(db.Text, default='')
+    created_by = db.Column(db.String(100), default='')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    sent_at = db.Column(db.DateTime, nullable=True)
+
+
+class Physician(db.Model):
+    """Referring physician directory synced across test booking, dashboard, transactions,
+    statistics, reports, day close, and financial recommendations."""
+    __tablename__ = 'physicians'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(150), unique=True, nullable=False)
+    specialty = db.Column(db.String(120), default='')
+    phone = db.Column(db.String(40), default='')
+    email = db.Column(db.String(150), default='')
+    clinic_hospital = db.Column(db.String(200), default='')
+    discount_rate = db.Column(db.Float, default=0.0)
+    potential_tests = db.Column(db.Text, default='')
+    notes = db.Column(db.Text, default='')
+    is_active = db.Column(db.Boolean, default=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self):
+        raw_pt = (self.potential_tests or '').strip()
+        pt_list = [x.strip() for x in raw_pt.split(',') if x.strip()] if raw_pt else []
+        return {
+            'id': self.id,
+            'name': self.name,
+            'specialty': self.specialty or '',
+            'phone': self.phone or '',
+            'email': self.email or '',
+            'clinic_hospital': self.clinic_hospital or '',
+            'discount_rate': float(self.discount_rate or 0.0),
+            'potential_tests': pt_list,
+            'notes': self.notes or '',
+            'is_active': bool(self.is_active),
+            'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
+            'updated_at': utc_to_cairo(self.updated_at).isoformat() if self.updated_at else None,
+        }
+
+
 class AdminNotification(db.Model):
     __tablename__ = 'admin_notifications'
     id = db.Column(db.Integer, primary_key=True)
@@ -72,7 +149,7 @@ class AdminNotification(db.Model):
     type = db.Column(db.String(20), default='info')  # info | success | danger
     target_tab = db.Column(db.String(60), default='security')
     permission = db.Column(db.String(60), default='security')
-    action = db.Column(db.String(60), default='')
+    action = db.Column(db.String(300), default='')
     is_read = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
@@ -96,6 +173,8 @@ class TransactionList(db.Model):
     # (see src/models/junctions.py, get_transaction_test_names())
     total_price = db.Column(db.Float)
     discount_percentage = db.Column(db.Integer)
+    # Flat money discount (EGP) subtracted in addition to percentage discount
+    fraction_discount = db.Column(db.Float, default=0.0)
     payment_method = db.Column(db.String(50))
     final_payment = db.Column(db.Float)
     # Partial payment tracking — amount_paid defaults to final_payment (fully paid) when
@@ -133,6 +212,13 @@ class WarehouseItem(db.Model):
     quantity = db.Column(db.Integer, default=0)
     critical_level = db.Column(db.Integer, default=5) # <--- NEW FIELD
     unit = db.Column(db.String(50), nullable=True)
+    # Packaging & per-bottle/sub-unit barcode consumption metadata (optional; defaults keep legacy items untouched)
+    sub_unit_type = db.Column(db.String(50), default='')           # e.g. 'bottles', 'vials', 'tubes'
+    sub_units_per_box = db.Column(db.Integer, default=1)           # e.g. 12 bottles per box
+    package_unit = db.Column(db.String(50), default='')            # e.g. 'Litre', 'L', 'kg'
+    sub_unit_total_amount = db.Column(db.Float, default=0.0)       # e.g. 1000.0 (ml per bottle)
+    consumption_unit = db.Column(db.String(50), default='')        # e.g. 'ml', 'g', 'tests'
+    amount_per_scan = db.Column(db.Float, default=0.0)             # e.g. 10.0 ml deducted per bottle scan (editable by Admin anytime)
     updated_at = db.Column(db.DateTime, default=db.func.current_timestamp(), onupdate=db.func.current_timestamp())
 
 # NEW TABLE FOR BILLS
@@ -207,6 +293,44 @@ class WarehouseBatch(db.Model):
     disposed_by = db.Column(db.String(100), nullable=True)
     disposed_at = db.Column(db.DateTime, nullable=True)
     disposal_reason = db.Column(db.String(255), nullable=True)
+    # Box & sub-unit (bottle) barcode tracking fields
+    sub_unit_type = db.Column(db.String(50), default='')
+    package_unit = db.Column(db.String(50), default='')
+    sub_unit_total_amount = db.Column(db.Float, default=0.0)
+    consumption_unit = db.Column(db.String(50), default='')
+    sub_units_total = db.Column(db.Integer, default=0)             # e.g. 12 bottles in this box (0 = legacy simple batch)
+    sub_units_remaining = db.Column(db.Integer, default=0)         # decrements 1 per box barcode scan until 0 -> box exhausted
+    scans_count = db.Column(db.Integer, default=0)
+    box_label = db.Column(db.String(50), default='')               # e.g. 'Box 1/2'
+    finished_at = db.Column(db.DateTime, nullable=True)
+    finished_memo = db.Column(db.String(350), nullable=True)
+
+
+# Individual sub-unit (e.g. Bottle #1..#12) inside a received WarehouseBatch box.
+# Each sub-unit gets its own unique barcode; every scan deducts the parent item's live
+# `amount_per_scan` (e.g. 10 ml) until `remaining_amount` hits 0, expiring the barcode
+# with a completion memo and notification to Admins & authorized Warehouse users.
+class WarehouseSubUnit(db.Model):
+    __tablename__ = 'warehouse_sub_units'
+    id = db.Column(db.Integer, primary_key=True)
+    batch_id = db.Column(db.Integer, db.ForeignKey('warehouse_batches.id'), nullable=False)
+    item_id = db.Column(db.Integer, db.ForeignKey('warehouse_items.id'), nullable=False)
+    unit_index = db.Column(db.Integer, nullable=False)             # 1..sub_units_total
+    barcode = db.Column(db.String(80), unique=True, nullable=False)
+    sub_unit_type = db.Column(db.String(50), default='')
+    package_unit = db.Column(db.String(50), default='')
+    total_amount = db.Column(db.Float, nullable=False, default=0.0)
+    remaining_amount = db.Column(db.Float, nullable=False, default=0.0)
+    consumption_unit = db.Column(db.String(50), default='')
+    scans_count = db.Column(db.Integer, nullable=False, default=0)
+    last_amount_per_scan = db.Column(db.Float, nullable=True)
+    status = db.Column(db.String(20), nullable=False, default='active')  # active, exhausted, disposed
+    expiry_date = db.Column(db.Date, nullable=False)
+    last_scanned_by = db.Column(db.String(100), nullable=True)
+    last_scanned_at = db.Column(db.DateTime, nullable=True)
+    finished_at = db.Column(db.DateTime, nullable=True)
+    finished_memo = db.Column(db.String(350), nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
 
 
 # Per-scan audit trail for work-order fulfillment — separate from

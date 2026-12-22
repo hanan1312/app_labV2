@@ -1,6 +1,6 @@
 import traceback
 
-from flask import request, session
+from flask import has_request_context, request, session
 
 from src.models.audit import ActivityLog
 from src.models.user import db
@@ -9,23 +9,22 @@ from src.models.user import db
 def log_activity(event_type, resource=None, resource_id=None, description=None,
                   status='success', username=None, role=None, workspace=None):
     """Writes one ActivityLog row. Never raises — a logging failure must not break the
-    request it's describing. `username`/`role`/`workspace` default to the current session,
-    but callers pass them explicitly for events where the session isn't populated yet (a
-    failed login has no session identity — the attempted username is passed instead)."""
+    request it's describing. Safe to call from both HTTP requests and background threads."""
     try:
+        in_req = has_request_context()
         entry = ActivityLog(
-            username=username or session.get('username'),
-            role=role or session.get('role'),
-            workspace=workspace or session.get('workspace'),
+            username=username or (session.get('username') if in_req else 'system'),
+            role=role or (session.get('role') if in_req else 'system'),
+            workspace=workspace or (session.get('workspace') if in_req else 'lab'),
             event_type=event_type,
             resource=resource,
             resource_id=str(resource_id) if resource_id is not None else None,
             description=description,
             status=status,
-            method=request.method if request else None,
-            path=request.path if request else None,
-            ip_address=(request.headers.get('X-Forwarded-For', request.remote_addr) if request else None),
-            user_agent=(request.headers.get('User-Agent', '')[:255] if request else None),
+            method=(request.method if in_req else None),
+            path=(request.path if in_req else None),
+            ip_address=(request.headers.get('X-Forwarded-For', request.remote_addr) if in_req else None),
+            user_agent=(request.headers.get('User-Agent', '')[:255] if in_req else None),
         )
         db.session.add(entry)
         db.session.commit()

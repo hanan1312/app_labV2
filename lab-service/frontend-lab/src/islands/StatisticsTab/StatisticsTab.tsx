@@ -96,8 +96,22 @@ export default function StatisticsTab() {
       setPage(1);
       setRefreshTick((n) => n + 1);
     };
+    const onFilterStatistics = (e: Event) => {
+      const detail = (e as CustomEvent<{ physician?: string; search?: string }>).detail || {};
+      setFilters((f) => ({
+        ...f,
+        physician: detail.physician ?? f.physician,
+        search: detail.search ?? f.search,
+      }));
+      setPage(1);
+      setRefreshTick((n) => n + 1);
+    };
     window.addEventListener('lab:refresh-statistics', onExternalRefresh);
-    return () => window.removeEventListener('lab:refresh-statistics', onExternalRefresh);
+    window.addEventListener('lab:filter-statistics', onFilterStatistics);
+    return () => {
+      window.removeEventListener('lab:refresh-statistics', onExternalRefresh);
+      window.removeEventListener('lab:filter-statistics', onFilterStatistics);
+    };
   }, []);
 
   function updateFilter(patch: Partial<typeof filters>) {

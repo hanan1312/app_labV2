@@ -63,6 +63,7 @@ export default function FulfillScanModal({ workOrderId, initialLines, onClose, o
 
       if (res.ok && body.success) {
         const suffix = body.line_complete ? t('alerts.scan_line_complete_suffix', ' — line complete!') : '';
+        const memoSuffix = body.box_finished && body.memo ? ` | ${body.memo}` : '';
         setFeedback({
           kind: 'success',
           text:
@@ -70,8 +71,11 @@ export default function FulfillScanModal({ workOrderId, initialLines, onClose, o
               item: body.item_name,
               fulfilled: body.line_fulfilled,
               requested: body.line_requested,
-            }) + suffix,
+            }) + suffix + memoSuffix,
         });
+        if (body.box_finished && body.memo) {
+          window.showAlert(body.memo, 'warn');
+        }
         await refreshLines();
         onProgress();
       } else if (res.status === 409 && body.fefo_warning) {

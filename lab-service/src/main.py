@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import math
 from functools import wraps
 from sqlalchemy import create_engine, text, event, or_
 from sqlalchemy.engine import Engine
@@ -30,7 +31,7 @@ from flask import Flask, send_from_directory, redirect, session, request, jsonif
 from flask_cors import CORS
 
 from config import DevelopmentConfig, ProductionConfig, DB_DIR 
-from src.models.user import db, User, LabTest, TransactionList, PatientVisit, WarehouseItem, WarehouseBill,Employee, WarehouseWorkOrder, WarehouseBatch, WarehouseWorkOrderScan, Payment, LabReferral, PasswordResetRequest, AdminNotification
+from src.models.user import db, User, LabTest, TransactionList, PatientVisit, WarehouseItem, WarehouseBill,Employee, WarehouseWorkOrder, WarehouseBatch, WarehouseSubUnit, WarehouseWorkOrderScan, Payment, LabReferral, PasswordResetRequest, AdminNotification, FinancialABTest, SuspendedReportDelivery, Physician
 from src.models.client import Client
 from src.models.test_result import TestResult
 from src.models.test_parameter import TestParameterTemplate
@@ -56,7 +57,7 @@ from src.routes.test_result import test_result_bp
 from src.routes.lab import lab_bp
 from src.routes.financial import financial_bp
 from src.routes.reports import reports_bp, build_report_context
-from src.routes.whatsapp import whatsapp_bp
+from src.routes.whatsapp import whatsapp_bp, start_suspended_delivery_worker
 from src.utils.error_handlers import register_error_handlers
 from src.utils.audit import (
     log_activity, derive_resource, derive_resource_id, EVENT_TYPE_BY_METHOD,
@@ -185,7 +186,34 @@ with app.app_context():
         db.Model.metadata.create_all(bind=engine, tables=[ActivityLog.__table__])
         # New tables for warehouse batch/expiry tracking and per-scan fulfillment audit.
         db.Model.metadata.create_all(bind=engine, tables=[WarehouseBatch.__table__])
+        db.Model.metadata.create_all(bind=engine, tables=[WarehouseSubUnit.__table__])
         db.Model.metadata.create_all(bind=engine, tables=[WarehouseWorkOrderScan.__table__])
+
+        # Box & per-bottle/sub-unit barcode consumption tracking columns on warehouse_items & warehouse_batches.
+        db.session.bind = engine
+        for statement in [
+            "ALTER TABLE warehouse_items ADD COLUMN sub_unit_type VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_items ADD COLUMN sub_units_per_box INTEGER DEFAULT 1",
+            "ALTER TABLE warehouse_items ADD COLUMN package_unit VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_items ADD COLUMN sub_unit_total_amount FLOAT DEFAULT 0",
+            "ALTER TABLE warehouse_items ADD COLUMN consumption_unit VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_items ADD COLUMN amount_per_scan FLOAT DEFAULT 0",
+            "ALTER TABLE warehouse_batches ADD COLUMN sub_unit_type VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_batches ADD COLUMN package_unit VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_batches ADD COLUMN sub_unit_total_amount FLOAT DEFAULT 0",
+            "ALTER TABLE warehouse_batches ADD COLUMN consumption_unit VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_batches ADD COLUMN sub_units_total INTEGER DEFAULT 0",
+            "ALTER TABLE warehouse_batches ADD COLUMN sub_units_remaining INTEGER DEFAULT 0",
+            "ALTER TABLE warehouse_batches ADD COLUMN scans_count INTEGER DEFAULT 0",
+            "ALTER TABLE warehouse_batches ADD COLUMN box_label VARCHAR(50) DEFAULT ''",
+            "ALTER TABLE warehouse_batches ADD COLUMN finished_at DATETIME",
+            "ALTER TABLE warehouse_batches ADD COLUMN finished_memo VARCHAR(350)",
+        ]:
+            try:
+                db.session.execute(text(statement))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
 
         # Report enhancements — pathologist signature, gender-specific reference ranges,
         # per-test comments/page-layout, and test panels/physician-name filtering.
@@ -215,12 +243,14 @@ with app.app_context():
             "ALTER TABLE lab_config ADD COLUMN signature_title VARCHAR(200)",
             "ALTER TABLE transactions_list ADD COLUMN amount_paid FLOAT",
             "ALTER TABLE transactions_list ADD COLUMN remaining_fees FLOAT DEFAULT 0",
+            "ALTER TABLE transactions_list ADD COLUMN fraction_discount FLOAT DEFAULT 0",
         ]:
             try:
                 db.session.execute(text(statement))
                 db.session.commit()
             except Exception:
                 db.session.rollback()
+        db.Model.metadata.create_all(bind=engine, tables=[FinancialABTest.__table__])
         # Parameter-to-parameter auto-calculation (e.g. MCV derived from WBC) — see
         # relation_formula in src/models/test_parameter.py.
         db.session.bind = engine
@@ -546,7 +576,7 @@ with app.app_context():
 
         # Seed built-in roles if not present
         builtin_roles = [
-            ('admin', '#e8c07a', 'dashboard,clients,add-client,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results', True),
+            ('admin', '#e8c07a', 'dashboard,clients,add-client,physicians,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results', True),
             ('user', '#5cbdb9', DEFAULT_PERMISSIONS, True),
         ]
         for r_name, r_color, r_perms, r_builtin in builtin_roles:
@@ -572,6 +602,7 @@ with app.app_context():
 
         db.Model.metadata.create_all(bind=engine, tables=[
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
+            SuspendedReportDelivery.__table__, Physician.__table__,
         ])
 
         # Clickable / permission-scoped notification metadata on admin_notifications
@@ -580,12 +611,15 @@ with app.app_context():
             "ALTER TABLE admin_notifications ADD COLUMN target_tab VARCHAR(60) DEFAULT 'security'",
             "ALTER TABLE admin_notifications ADD COLUMN permission VARCHAR(60) DEFAULT 'security'",
             "ALTER TABLE admin_notifications ADD COLUMN action VARCHAR(60) DEFAULT ''",
+            "ALTER TABLE physicians ADD COLUMN potential_tests TEXT DEFAULT ''",
         ]:
             try:
                 db.session.execute(text(statement))
                 db.session.commit()
             except Exception:
                 db.session.rollback()
+        # Start background worker that automatically delivers suspended WhatsApp reports once internet returns
+        start_suspended_delivery_worker(app)
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
     '/api/auth/reset-password','/api/auth/policy',}
 
@@ -1140,28 +1174,33 @@ def get_user_notifications():
                 'created_at': n.created_at.isoformat() if n.created_at else now_iso,
             })
 
-        failed_send_count = PatientVisit.query.filter_by(status='finished_send_failed').count()
-        if failed_send_count > 0:
+        failed_send_visits = PatientVisit.query.filter_by(status='finished_send_failed').all()
+        if failed_send_visits:
             key = 'failed-send-visits'
             active_keys.append(key)
+            f_ids = ','.join(str(v.id) for v in failed_send_visits[:40])
             items.append({
                 'key': key,
                 'live': True,
-                'message': f'🚨 {failed_send_count} finished visit(s) failed to send notification. Click to view & retry.',
+                'toast_if_new': True,
+                'message': f'🚨 {len(failed_send_visits)} finished visit(s) failed to send via WhatsApp. Click to highlight & resend.',
                 'type': 'danger',
                 'target_tab': 'test-results',
                 'permission': 'master_only',
-                'action': 'open-failed-sends',
+                'action': f'highlight-failed-visits:{f_ids}',
                 'admin_only': True,
                 'master_only': True,
                 'created_at': now_iso,
             })
 
-    # 1b. Admin / Security alerts (account recovery & non-master-only unread AdminNotification rows)
+    # 1b. Admin / Security alerts (account recovery & non-master-only / non-warehouse / non-delivery unread AdminNotification rows)
     if is_admin and has_perm('security'):
         unread_admin = (
             AdminNotification.query
-            .filter(AdminNotification.is_read == False, AdminNotification.permission != 'master_only')
+            .filter(
+                AdminNotification.is_read == False,
+                AdminNotification.permission.notin_(['master_only', 'warehouse', 'test-results']),
+            )
             .order_by(AdminNotification.id.desc())
             .all()
         )
@@ -1212,6 +1251,64 @@ def get_user_notifications():
                 'created_at': now_iso,
             })
 
+    # 2b. Suspended report deliveries (internet interrupted) & post-restoration / WhatsApp failure alerts
+    if is_admin or has_perm('test-results') or has_perm('reports'):
+        suspended_count = PatientVisit.query.filter_by(status='suspended_delivery').count()
+        if suspended_count > 0:
+            key = 'suspended-report-deliveries'
+            active_keys.append(key)
+            items.append({
+                'key': key,
+                'live': True,
+                'message': f'🚩 {suspended_count} report(s) suspended for delivery (internet interrupted) — will auto-send once connection is restored.',
+                'type': 'warn',
+                'target_tab': 'test-results',
+                'permission': 'test-results',
+                'action': 'open-suspended-sends',
+                'created_at': now_iso,
+            })
+
+        failed_visits_all = PatientVisit.query.filter_by(status='finished_send_failed').all()
+        if failed_visits_all and not is_master:
+            key = 'failed-send-visits-staff'
+            active_keys.append(key)
+            f_ids = ','.join(str(v.id) for v in failed_visits_all[:40])
+            items.append({
+                'key': key,
+                'live': True,
+                'toast_if_new': True,
+                'message': f'🚨 {len(failed_visits_all)} report(s) failed to send via WhatsApp. Click to highlight & resend selected or all.',
+                'type': 'danger',
+                'target_tab': 'test-results',
+                'permission': 'test-results',
+                'action': f'highlight-failed-visits:{f_ids}',
+                'created_at': now_iso,
+            })
+
+        cutoff_rec = datetime.utcnow() - timedelta(days=14)
+        recovered_notifs = (
+            AdminNotification.query
+            .filter(
+                AdminNotification.permission == 'test-results',
+                AdminNotification.created_at >= cutoff_rec,
+            )
+            .order_by(AdminNotification.id.desc())
+            .limit(25)
+            .all()
+        )
+        for n in recovered_notifs:
+            items.append({
+                'key': f'recovered-delivery-{n.id}',
+                'live': False,
+                'toast_if_new': True,
+                'message': n.message,
+                'type': n.type or 'success',
+                'target_tab': n.target_tab or 'test-results',
+                'permission': 'test-results',
+                'action': n.action or '',
+                'created_at': n.created_at.isoformat() if n.created_at else now_iso,
+            })
+
     # 3. Pending Samples waiting for collection
     if has_perm('pending-samples'):
         pending_samples = PatientVisit.query.filter_by(status='pending').count()
@@ -1229,8 +1326,8 @@ def get_user_notifications():
                 'created_at': now_iso,
             })
 
-    # 4. Warehouse alerts (expired batches + work orders awaiting approval)
-    if has_perm('warehouse'):
+    # 4. Warehouse alerts (expired batches + work orders awaiting approval + box/bottle completion memos)
+    if is_admin or has_perm('warehouse'):
         today_str = now_cairo().strftime('%Y-%m-%d')
         expired_batches = WarehouseBatch.query.filter(
             WarehouseBatch.status == 'active',
@@ -1267,6 +1364,32 @@ def get_user_notifications():
                     'admin_only': True,
                     'created_at': now_iso,
                 })
+
+        # Box & individual bottle completion memos — visible to ALL admins, master, and authorized warehouse users
+        # (deduplicated per-user in client storage by stable key so one user viewing doesn't hide it from others).
+        cutoff = datetime.utcnow() - timedelta(days=14)
+        wh_memos = (
+            AdminNotification.query
+            .filter(
+                AdminNotification.permission == 'warehouse',
+                AdminNotification.created_at >= cutoff,
+            )
+            .order_by(AdminNotification.id.desc())
+            .limit(30)
+            .all()
+        )
+        for n in wh_memos:
+            items.append({
+                'key': f'warehouse-memo-{n.id}',
+                'live': False,
+                'toast_if_new': True,
+                'message': n.message,
+                'type': n.type or 'warn',
+                'target_tab': n.target_tab or 'warehouse',
+                'permission': 'warehouse',
+                'action': n.action or '',
+                'created_at': n.created_at.isoformat() if n.created_at else now_iso,
+            })
 
     # 5. Unpaid patient transactions
     if has_perm('transaction-history'):
@@ -1686,18 +1809,412 @@ def delete_panel(panel_id):
 
 import json
 
+_SPECIALTY_TEST_KEYWORDS = {
+    'cardio': ('lipid', 'cholesterol', 'triglyceride', 'troponin', 'ck', 'crp', 'd-dimer', 'bnp', 'pt', 'inr', 'cbc'),
+    'endocrin': ('hba1c', 'glucose', 'sugar', 'tsh', 't3', 't4', 'thyroid', 'insulin', 'vitamin d', 'cortisol', 'calcium'),
+    'ob/gyn': ('hcg', 'cbc', 'ferritin', 'iron', 'prolactin', 'fsh', 'lh', 'estrogen', 'progesterone', 'tsh', 'rubella', 'urine'),
+    'gyn': ('hcg', 'cbc', 'ferritin', 'iron', 'prolactin', 'fsh', 'lh', 'tsh', 'urine'),
+    'pediatr': ('cbc', 'crp', 'vitamin d', 'ferritin', 'iron', 'stool', 'urine', 'calcium', 'aso'),
+    'nephro': ('creatinine', 'urea', 'uric', 'kidney', 'kft', 'renal', 'electrolyte', 'sodium', 'potassium', 'urine', 'albumin'),
+    'gastro': ('liver', 'lft', 'alt', 'ast', 'bilirubin', 'h. pylori', 'pylori', 'stool', 'amylase', 'lipase', 'hepatitis'),
+    'hemato': ('cbc', 'ferritin', 'iron', 'b12', 'folate', 'pt', 'ptt', 'inr', 'esr', 'reticulocyte', 'coagulation'),
+    'ortho': ('vitamin d', 'calcium', 'uric', 'rheumatoid', 'rf', 'crp', 'esr', 'alkaline'),
+    'rheumat': ('rf', 'rheumatoid', 'ana', 'crp', 'esr', 'uric', 'anti-ccp', 'cbc', 'vitamin d'),
+    'urolog': ('urine', 'psa', 'creatinine', 'urea', 'uric', 'semen', 'culture'),
+    'dermat': ('ige', 'cbc', 'zinc', 'ferritin', 'vitamin d', 'tsh', 'liver'),
+    'internal': ('cbc', 'hba1c', 'lipid', 'liver', 'kidney', 'creatinine', 'tsh', 'vitamin d', 'crp', 'urine'),
+    'general': ('cbc', 'glucose', 'hba1c', 'lipid', 'liver', 'kidney', 'urine', 'tsh'),
+    'family': ('cbc', 'glucose', 'hba1c', 'lipid', 'tsh', 'vitamin d', 'urine'),
+}
+
+
+def _normalize_potential_tests(raw):
+    if raw is None:
+        return ''
+    if isinstance(raw, list):
+        items = [str(x or '').strip() for x in raw]
+    else:
+        items = [x.strip() for x in str(raw).split(',')]
+    seen = set()
+    cleaned = []
+    for item in items:
+        if item and item.lower() not in seen:
+            seen.add(item.lower())
+            cleaned.append(item)
+    return ', '.join(cleaned)
+
+
+def _suggest_potential_tests(specialty, ordered_counts, catalog_ranked, max_items=4):
+    """Suggest high-value catalog tests a physician has NOT ordered yet (prioritizing
+    specialty-matched tests first, then top popular lab tests)."""
+    ordered_lower = {k.lower() for k in ordered_counts.keys()}
+    spec_low = (specialty or '').strip().lower()
+    matched_keywords = []
+    for prefix, kws in _SPECIALTY_TEST_KEYWORDS.items():
+        if prefix in spec_low:
+            matched_keywords.extend(kws)
+
+    suggestions = []
+    seen = set()
+
+    if matched_keywords:
+        for tname, _cnt in catalog_ranked:
+            low = tname.lower()
+            if low in ordered_lower or low in seen:
+                continue
+            if any(kw in low for kw in matched_keywords):
+                suggestions.append(tname)
+                seen.add(low)
+                if len(suggestions) >= max_items:
+                    return suggestions
+
+    for tname, _cnt in catalog_ranked:
+        low = tname.lower()
+        if low in ordered_lower or low in seen:
+            continue
+        suggestions.append(tname)
+        seen.add(low)
+        if len(suggestions) >= max_items:
+            break
+
+    return suggestions
+
+
+def _ensure_physician_in_directory(raw_name):
+    """Auto-sync a referring physician typed during booking into the `physicians` table
+    (case-insensitive check) so the Physicians tab always reflects newly used doctors."""
+    clean = (raw_name or '').strip()
+    if not clean or clean.lower() == 'self':
+        return None
+    existing = Physician.query.filter(db.func.lower(Physician.name) == clean.lower()).first()
+    if existing:
+        return existing
+    phys = Physician(name=clean, is_active=True)
+    db.session.add(phys)
+    return phys
+
+
 @app.route('/api/physicians', methods=['GET'])
 def get_physicians():
-    """Distinct previously-used referring-physician names, for the booking/dashboard/
-    statistics autocomplete datalists. 'Self' (the default when no physician is entered)
-    is excluded — it's a placeholder, not a real name to suggest."""
+    """Sorted list of active referring-physician names (union of the Physicians directory
+    and previously-used `PatientVisit.referred_by` values, excluding 'Self'). Used by
+    booking, dashboard, statistics, transaction history, and reports datalists."""
+    seen = {}
+    for p in Physician.query.filter_by(is_active=True).order_by(Physician.name.asc()).all():
+        clean = (p.name or '').strip()
+        if clean and clean.lower() != 'self':
+            seen.setdefault(clean.lower(), clean)
+
+    inactive_names = {
+        (p.name or '').strip().lower()
+        for p in Physician.query.filter_by(is_active=False).all()
+        if (p.name or '').strip()
+    }
+
     rows = (db.session.query(PatientVisit.referred_by)
             .filter(PatientVisit.referred_by.isnot(None), PatientVisit.referred_by != '',
                     PatientVisit.referred_by != 'Self')
             .distinct()
             .order_by(PatientVisit.referred_by)
             .all())
-    return jsonify([r[0] for r in rows])
+    for (ref,) in rows:
+        clean = (ref or '').strip()
+        low = clean.lower()
+        if clean and low != 'self' and low not in inactive_names:
+            seen.setdefault(low, clean)
+
+    return jsonify(sorted(seen.values(), key=lambda s: s.lower()))
+
+
+@app.route('/api/physicians/directory', methods=['GET'])
+def get_physicians_directory():
+    """Rich physician directory combining saved Physician records with any legacy physician
+    names from PatientVisit.referred_by, enriched with synced referral visit/revenue/test stats."""
+    search = (request.args.get('search') or '').strip().lower()
+    specialty_filter = (request.args.get('specialty') or '').strip().lower()
+    status_filter = (request.args.get('status') or 'all').strip().lower()
+
+    # 1. Load saved Physician records
+    saved_rows = Physician.query.order_by(Physician.name.asc()).all()
+    by_lower = {}
+    for p in saved_rows:
+        key = (p.name or '').strip().lower()
+        if not key:
+            continue
+        item = p.to_dict()
+        item['in_directory'] = True
+        item['total_visits'] = 0
+        item['unique_patients'] = 0
+        item['total_revenue'] = 0.0
+        item['total_paid'] = 0.0
+        item['last_visit_date'] = ''
+        item['top_tests'] = []
+        by_lower[key] = item
+
+    # 2. Aggregate live referral metrics from PatientVisit + TransactionList + VisitTest
+    txn_map = {}
+    for tid, final_pay, amt_paid in db.session.query(
+        TransactionList.transaction_id, TransactionList.final_payment, TransactionList.amount_paid
+    ).all():
+        txn_map[tid] = (float(final_pay or 0.0), float(amt_paid or 0.0))
+
+    visit_tests_map = {}
+    global_test_counts = {}
+    for vid, tname in (
+        db.session.query(VisitTest.visit_id, LabTest.name)
+        .join(LabTest, VisitTest.lab_test_id == LabTest.id)
+        .all()
+    ):
+        visit_tests_map.setdefault(vid, []).append(tname)
+        global_test_counts[tname] = global_test_counts.get(tname, 0) + 1
+
+    all_catalog_tests = [t.name for t in LabTest.query.order_by(LabTest.name.asc()).all() if t.name]
+    catalog_ranked = sorted(
+        [(name, global_test_counts.get(name, 0)) for name in all_catalog_tests],
+        key=lambda kv: (-kv[1], kv[0].lower()),
+    )
+
+    patient_sets = {}
+    test_counts = {}
+
+    for v in PatientVisit.query.all():
+        ref = (v.referred_by or '').strip()
+        if not ref or ref.lower() == 'self':
+            continue
+        key = ref.lower()
+        if key not in by_lower:
+            by_lower[key] = {
+                'id': None,
+                'name': ref,
+                'specialty': '',
+                'phone': '',
+                'email': '',
+                'clinic_hospital': '',
+                'discount_rate': 0.0,
+                'potential_tests': [],
+                'notes': '',
+                'is_active': True,
+                'created_at': None,
+                'updated_at': None,
+                'in_directory': False,
+                'total_visits': 0,
+                'unique_patients': 0,
+                'total_revenue': 0.0,
+                'total_paid': 0.0,
+                'last_visit_date': '',
+                'top_tests': [],
+            }
+        entry = by_lower[key]
+        entry['total_visits'] += 1
+        patient_sets.setdefault(key, set()).add(v.patient_id)
+        final_pay, amt_paid = txn_map.get(v.visit_id, (0.0, 0.0))
+        entry['total_revenue'] = round(entry['total_revenue'] + final_pay, 2)
+        entry['total_paid'] = round(entry['total_paid'] + amt_paid, 2)
+        if v.date and (not entry['last_visit_date'] or str(v.date) > entry['last_visit_date']):
+            entry['last_visit_date'] = str(v.date)
+        tc = test_counts.setdefault(key, {})
+        for tname in visit_tests_map.get(v.id, []):
+            tc[tname] = tc.get(tname, 0) + 1
+
+    all_items = []
+    specialties_set = set()
+    for key, entry in by_lower.items():
+        entry['unique_patients'] = len(patient_sets.get(key, set()))
+        tc = test_counts.get(key, {})
+        ranked_tests = sorted(tc.items(), key=lambda kv: (-kv[1], kv[0].lower()))
+        total_v = max(1, entry['total_visits'])
+        frequent_tests = [
+            {
+                'name': name,
+                'count': cnt,
+                'share_pct': round((cnt * 100.0) / total_v, 1),
+            }
+            for name, cnt in ranked_tests[:8]
+        ]
+        entry['frequent_tests'] = frequent_tests
+        entry['top_tests'] = [ft['name'] for ft in frequent_tests[:4]]
+
+        # Potential tests are estimated by default from the frequently demanded tests
+        # in this physician's patients' prescriptions (ranked by frequency).
+        estimated_names = [ft['name'] for ft in frequent_tests]
+        custom_pt = entry.get('potential_tests') or []
+        merged = list(estimated_names)
+        seen_low = {n.lower() for n in merged}
+        for cname in custom_pt:
+            if cname.lower() not in seen_low:
+                merged.append(cname)
+                seen_low.add(cname.lower())
+
+        entry['suggested_potential_tests'] = estimated_names
+        entry['effective_potential_tests'] = merged
+        entry['potential_tests_source'] = (
+            'prescriptions' if estimated_names else ('custom' if custom_pt else 'none')
+        )
+        if entry['specialty']:
+            specialties_set.add(entry['specialty'])
+        all_items.append(entry)
+
+    all_items.sort(key=lambda r: (-r['total_visits'], r['name'].lower()))
+
+    summary = {
+        'total_physicians': len(all_items),
+        'active_physicians': sum(1 for r in all_items if r['is_active']),
+        'directory_count': sum(1 for r in all_items if r['in_directory']),
+        'unsaved_from_visits': sum(1 for r in all_items if not r['in_directory']),
+        'total_referred_visits': sum(r['total_visits'] for r in all_items),
+        'total_referred_revenue': round(sum(r['total_revenue'] for r in all_items), 2),
+        'specialties': sorted(specialties_set, key=lambda s: s.lower()),
+    }
+
+    filtered = []
+    for r in all_items:
+        if status_filter == 'active' and not r['is_active']:
+            continue
+        if status_filter == 'inactive' and r['is_active']:
+            continue
+        if status_filter == 'unsaved' and r['in_directory']:
+            continue
+        if specialty_filter and (r['specialty'] or '').lower() != specialty_filter:
+            continue
+        if search:
+            hay = ' '.join([
+                r['name'], r['specialty'], r['phone'], r['email'], r['clinic_hospital'], r['notes'],
+                ' '.join(r.get('effective_potential_tests') or []),
+            ]).lower()
+            if search not in hay:
+                continue
+        filtered.append(r)
+
+    return jsonify({'items': filtered, 'summary': summary})
+
+
+@app.route('/api/physicians', methods=['POST'])
+def create_physician():
+    data = request.get_json(silent=True) or {}
+    name = (data.get('name') or '').strip()
+    if not name or name.lower() == 'self':
+        return jsonify({'error': 'Physician name is required (and cannot be "Self").'}), 400
+
+    existing = Physician.query.filter(db.func.lower(Physician.name) == name.lower()).first()
+    if existing:
+        return jsonify({'error': f'A physician named "{existing.name}" already exists.'}), 409
+
+    try:
+        discount_rate = max(0.0, min(100.0, float(data.get('discount_rate') or 0.0)))
+    except (TypeError, ValueError):
+        discount_rate = 0.0
+
+    phys = Physician(
+        name=name,
+        specialty=(data.get('specialty') or '').strip(),
+        phone=(data.get('phone') or '').strip(),
+        email=(data.get('email') or '').strip(),
+        clinic_hospital=(data.get('clinic_hospital') or '').strip(),
+        discount_rate=discount_rate,
+        potential_tests=_normalize_potential_tests(data.get('potential_tests')),
+        notes=(data.get('notes') or '').strip(),
+        is_active=bool(data.get('is_active', True)),
+    )
+    db.session.add(phys)
+    db.session.commit()
+    log_activity('create', 'physicians', resource_id=str(phys.id), description=f'Added physician {phys.name}')
+    return jsonify({'success': True, 'physician': phys.to_dict()}), 201
+
+
+@app.route('/api/physicians/<int:physician_id>', methods=['PUT'])
+def update_physician(physician_id):
+    phys = db.session.get(Physician, physician_id)
+    if not phys:
+        return jsonify({'error': 'Physician not found'}), 404
+
+    data = request.get_json(silent=True) or {}
+    new_name = (data.get('name') if 'name' in data else phys.name) or ''
+    new_name = new_name.strip()
+    if not new_name or new_name.lower() == 'self':
+        return jsonify({'error': 'Physician name is required (and cannot be "Self").'}), 400
+
+    conflict = Physician.query.filter(
+        db.func.lower(Physician.name) == new_name.lower(),
+        Physician.id != physician_id,
+    ).first()
+    if conflict:
+        return jsonify({'error': f'Another physician named "{conflict.name}" already exists.'}), 409
+
+    old_name = phys.name
+    phys.name = new_name
+    if 'specialty' in data:
+        phys.specialty = (data.get('specialty') or '').strip()
+    if 'phone' in data:
+        phys.phone = (data.get('phone') or '').strip()
+    if 'email' in data:
+        phys.email = (data.get('email') or '').strip()
+    if 'clinic_hospital' in data:
+        phys.clinic_hospital = (data.get('clinic_hospital') or '').strip()
+    if 'discount_rate' in data:
+        try:
+            phys.discount_rate = max(0.0, min(100.0, float(data.get('discount_rate') or 0.0)))
+        except (TypeError, ValueError):
+            pass
+    if 'potential_tests' in data:
+        phys.potential_tests = _normalize_potential_tests(data.get('potential_tests'))
+    if 'notes' in data:
+        phys.notes = (data.get('notes') or '').strip()
+    if 'is_active' in data:
+        phys.is_active = bool(data.get('is_active'))
+
+    # Keep all historical visits & financial A/B tests synced if physician was renamed
+    renamed_visits = 0
+    if old_name and old_name != new_name:
+        renamed_visits = PatientVisit.query.filter(
+            db.func.lower(PatientVisit.referred_by) == old_name.lower()
+        ).update({'referred_by': new_name}, synchronize_session=False)
+        FinancialABTest.query.filter(
+            FinancialABTest.target_type == 'physician',
+            db.func.lower(FinancialABTest.target_name) == old_name.lower(),
+        ).update({'target_name': new_name}, synchronize_session=False)
+
+    db.session.commit()
+    log_activity(
+        'update', 'physicians', resource_id=str(phys.id),
+        description=f'Updated physician {phys.name}' + (f' (renamed from {old_name}, synced {renamed_visits} visits)' if old_name != new_name else ''),
+    )
+    return jsonify({'success': True, 'physician': phys.to_dict(), 'synced_visits': renamed_visits})
+
+
+@app.route('/api/physicians/<int:physician_id>', methods=['DELETE'])
+def delete_physician(physician_id):
+    phys = db.session.get(Physician, physician_id)
+    if not phys:
+        return jsonify({'error': 'Physician not found'}), 404
+    name = phys.name
+    db.session.delete(phys)
+    db.session.commit()
+    log_activity('delete', 'physicians', resource_id=str(physician_id), description=f'Deleted physician {name} from directory')
+    return jsonify({'success': True})
+
+
+@app.route('/api/physicians/import-from-visits', methods=['POST'])
+def import_physicians_from_visits():
+    """Bulk-import all unique referring physician names currently on PatientVisit records
+    into the Physicians directory table so staff can manage their profiles."""
+    rows = (
+        db.session.query(PatientVisit.referred_by)
+        .filter(PatientVisit.referred_by.isnot(None), PatientVisit.referred_by != '', PatientVisit.referred_by != 'Self')
+        .distinct()
+        .all()
+    )
+    existing_lower = {(p.name or '').strip().lower() for p in Physician.query.all()}
+    added = 0
+    for (ref,) in rows:
+        clean = (ref or '').strip()
+        if clean and clean.lower() != 'self' and clean.lower() not in existing_lower:
+            db.session.add(Physician(name=clean, is_active=True))
+            existing_lower.add(clean.lower())
+            added += 1
+    db.session.commit()
+    if added:
+        log_activity('create', 'physicians', description=f'Imported {added} physician(s) from existing visits')
+    return jsonify({'success': True, 'imported': added})
 
 
 @app.route('/api/transactions', methods=['POST'])
@@ -1711,19 +2228,30 @@ def save_transaction():
     booking_date = now_cairo().strftime('%Y-%m-%d %H:%M:%S')
 
     # 1. Save to TransactionList (Billing info)
-    final_payment = float(data['final_payment'])
+    total_price = float(data.get('total_price') or 0.0)
+    discount_pct = max(0, min(100, int(data.get('discount_percentage') or 0)))
+    raw_fraction = max(0.0, float(data.get('fraction_discount') or 0.0))
+    if total_price > 0:
+        after_pct = max(0.0, total_price - total_price * (discount_pct / 100.0))
+        fraction_discount = round(min(after_pct, raw_fraction), 2)
+        final_payment = round(max(0.0, after_pct - fraction_discount), 2)
+    else:
+        fraction_discount = round(raw_fraction, 2)
+        final_payment = round(max(0.0, float(data.get('final_payment') or 0.0)), 2)
+
     # amount_paid defaults to the full due amount (fully paid) when the field is omitted;
     # remaining_fees is always computed here, never trusted from the client.
-    amount_paid = float(data.get('amount_paid', final_payment))
-    remaining_fees = max(0, final_payment - amount_paid)
+    amount_paid = round(max(0.0, float(data.get('amount_paid', final_payment))), 2)
+    remaining_fees = round(max(0.0, final_payment - amount_paid), 2)
     new_transaction = TransactionList(
         transaction_id=data['transaction_id'],
         patient_id=data['patient_id'],
         patient_name=data['patient_name'],
         patient_phone=data['patient_phone'],
         date=booking_date,
-        total_price=data['total_price'],
-        discount_percentage=data['discount_percentage'],
+        total_price=total_price,
+        discount_percentage=discount_pct,
+        fraction_discount=fraction_discount,
         payment_method=data['payment_method'],
         final_payment=final_payment,
         amount_paid=amount_paid,
@@ -1732,15 +2260,17 @@ def save_transaction():
     db.session.add(new_transaction)
 
     # 2. Save to PatientVisit (Historical row for the Dashboard)
+    raw_physician = (data.get('physician_name') or '').strip()
     new_visit = PatientVisit(
         patient_id=data['patient_id'],
         patient_name=data['patient_name'],
         visit_id=data['transaction_id'],
         date=booking_date,
         status='pending', # Explicitly set this to pending
-        referred_by=data.get('physician_name') or 'Self',
+        referred_by=raw_physician or 'Self',
     )
     db.session.add(new_visit)
+    _ensure_physician_in_directory(raw_physician)
 
     # 3. REMOVED: Do not overwrite the patient's test_type or sample_status here anymore!
 
@@ -1800,6 +2330,17 @@ def get_all_visits():
     physician = request.args.get('physician')
     if physician:
         query = query.filter(PatientVisit.referred_by.ilike(f'%{physician}%'))
+
+    test_filter = (request.args.get('test') or '').strip()
+    if test_filter:
+        parts = [p.strip() for p in test_filter.split('+') if p.strip()]
+        for part in parts:
+            subq = (
+                db.session.query(VisitTest.visit_id)
+                .join(LabTest, VisitTest.lab_test_id == LabTest.id)
+                .filter(LabTest.name.ilike(f'%{part}%'))
+            )
+            query = query.filter(PatientVisit.id.in_(subq))
 
     query = query.order_by(PatientVisit.id.desc())
 
@@ -2048,6 +2589,25 @@ def get_all_transactions():
     if request.args.get('unpaid_only') in ('true', '1'):
         query = query.filter(TransactionList.remaining_fees > 0)
 
+    physician_filter = (request.args.get('physician') or '').strip()
+    if physician_filter:
+        visit_subq = (
+            db.session.query(PatientVisit.visit_id)
+            .filter(PatientVisit.referred_by.ilike(f'%{physician_filter}%'))
+        )
+        query = query.filter(TransactionList.transaction_id.in_(visit_subq))
+
+    test_filter = (request.args.get('test') or '').strip()
+    if test_filter:
+        parts = [p.strip() for p in test_filter.split('+') if p.strip()]
+        for part in parts:
+            test_subq = (
+                db.session.query(TransactionLineItem.transaction_id)
+                .join(LabTest, TransactionLineItem.lab_test_id == LabTest.id)
+                .filter(LabTest.name.ilike(f'%{part}%'))
+            )
+            query = query.filter(TransactionList.id.in_(test_subq))
+
     # Sum of remaining_fees across every row matching the filters above, not just the
     # current page — computed from the same query before pagination narrows it down.
     total_remaining = query.with_entities(db.func.sum(TransactionList.remaining_fees)).scalar() or 0
@@ -2077,6 +2637,11 @@ def get_all_transactions():
     # which already does this for the same reason (a client rename must show up here too).
     patient_ids = {t.patient_id for t in transactions}
     clients_by_id = {c.id: c for c in Client.query.filter(Client.id.in_(patient_ids)).all()}
+    txn_codes = [t.transaction_id for t in transactions if t.transaction_id]
+    physician_by_tid = {}
+    if txn_codes:
+        for vid, ref in db.session.query(PatientVisit.visit_id, PatientVisit.referred_by).filter(PatientVisit.visit_id.in_(txn_codes)).all():
+            physician_by_tid[vid] = ref or ''
 
     t_data = []
     for t in transactions:
@@ -2086,11 +2651,13 @@ def get_all_transactions():
             'transaction_id': t.transaction_id,
             'patient_id': t.patient_id,
             'patient_name': f'{patient.first_name} {patient.last_name}' if patient else t.patient_name,
+            'physician_name': physician_by_tid.get(t.transaction_id, ''),
             # ADD OR DEFAULT HERE:
             'date': t.date if t.date else "2026-01-01 00:00:00",
             'tests': tests_by_transaction.get(t.id, []),
             'total_price': t.total_price,
             'discount_percentage': t.discount_percentage,
+            'fraction_discount': round(float(t.fraction_discount or 0.0), 2),
             'payment_method': t.payment_method,
             'final_payment': t.final_payment,
             'amount_paid': t.amount_paid if t.amount_paid is not None else t.final_payment,
@@ -2710,6 +3277,679 @@ def save_custom_financial_charts():
     return jsonify({'success': True, **payload})
 
 
+def _evaluate_ab_test(ab, all_txns, items_by_txn, visit_by_tid):
+    """Evaluate a saved FinancialABTest against real TransactionList rows in its date window."""
+    start_s = (ab.start_date or '')[:10]
+    end_s = (ab.end_date or '')[:10]
+    target_type = (ab.target_type or 'test').lower()
+    target_name = (ab.target_name or '').strip()
+    target_lower = target_name.lower()
+    bundle_parts = [p.strip().lower() for p in target_name.split('+') if p.strip()] if target_type == 'bundle' else []
+
+    grp_a = {'orders': 0, 'revenue': 0.0, 'gross': 0.0, 'tests_count': 0, 'patients': set(), 'baskets': []}
+    grp_b = {'orders': 0, 'revenue': 0.0, 'gross': 0.0, 'tests_count': 0, 'patients': set(), 'baskets': []}
+
+    for t in all_txns:
+        d = (t.date or '')[:10]
+        if start_s and d < start_s:
+            continue
+        if end_s and d > end_s:
+            continue
+
+        t_items = items_by_txn.get(t.id, [])
+        t_names_lower = {name.lower() for name, _ in t_items}
+        if target_type == 'test':
+            if target_lower and target_lower not in t_names_lower:
+                continue
+        elif target_type == 'bundle':
+            if bundle_parts and not all(bp in t_names_lower for bp in bundle_parts):
+                continue
+        elif target_type == 'physician':
+            v = visit_by_tid.get(t.transaction_id)
+            ref = (v.referred_by if v else '') or ''
+            if target_lower and ref.strip().lower() != target_lower:
+                continue
+
+        net_val = float(t.final_payment or 0.0)
+        gross_val = float(t.total_price if t.total_price is not None else net_val)
+        disc_pct = float(t.discount_percentage or 0.0)
+        frac_disc = float(t.fraction_discount or 0.0)
+        has_discount = (disc_pct > 0.01) or (frac_disc > 0.01) or ((gross_val - net_val) > 0.01)
+
+        # Assign to Variant B if discount was applied (matching promotional discount), else Control A
+        bucket = grp_b if has_discount else grp_a
+        bucket['orders'] += 1
+        bucket['revenue'] += net_val
+        bucket['gross'] += gross_val
+        bucket['tests_count'] += max(1, len(t_items))
+        if t.patient_id:
+            bucket['patients'].add(t.patient_id)
+        bucket['baskets'].append(net_val)
+
+    def finalize_grp(g):
+        n = g['orders']
+        aov = round(g['revenue'] / n, 2) if n else 0.0
+        avg_tests = round(g['tests_count'] / n, 2) if n else 0.0
+        return {
+            'orders': n,
+            'unique_patients': len(g['patients']),
+            'revenue': round(g['revenue'], 2),
+            'avg_order_value': aov,
+            'avg_tests_per_order': avg_tests,
+        }
+
+    a_stats = finalize_grp(grp_a)
+    b_stats = finalize_grp(grp_b)
+    aov_lift = round(((b_stats['avg_order_value'] - a_stats['avg_order_value']) / a_stats['avg_order_value']) * 100.0, 1) if a_stats['avg_order_value'] > 0 else 0.0
+    rev_lift = round(((b_stats['revenue'] - a_stats['revenue']) / a_stats['revenue']) * 100.0, 1) if a_stats['revenue'] > 0 else 0.0
+    orders_lift = round(((b_stats['orders'] - a_stats['orders']) / a_stats['orders']) * 100.0, 1) if a_stats['orders'] > 0 else 0.0
+
+    # Simple Welch-style confidence indicator on basket values when sample sizes permit
+    confidence_pct = 0
+    na, nb = len(grp_a['baskets']), len(grp_b['baskets'])
+    if na >= 3 and nb >= 3:
+        ma = sum(grp_a['baskets']) / na
+        mb = sum(grp_b['baskets']) / nb
+        va = sum((x - ma) ** 2 for x in grp_a['baskets']) / max(1, na - 1)
+        vb = sum((x - mb) ** 2 for x in grp_b['baskets']) / max(1, nb - 1)
+        se = math.sqrt((va / na) + (vb / nb))
+        if se > 0:
+            z = abs(mb - ma) / se
+            # Normal CDF approximation via erf
+            p_two = max(0.0, min(1.0, math.erfc(z / math.sqrt(2.0))))
+            confidence_pct = int(round((1.0 - p_two) * 100))
+    elif (na + nb) >= 4:
+        confidence_pct = min(75, (na + nb) * 8)
+
+    if na < 2 or nb < 2:
+        verdict = 'Collecting Data'
+    elif b_stats['revenue'] > a_stats['revenue'] * 1.05 or b_stats['avg_order_value'] > a_stats['avg_order_value'] * 1.05:
+        verdict = 'Variant B Winning'
+    elif a_stats['revenue'] > b_stats['revenue'] * 1.05 and a_stats['avg_order_value'] >= b_stats['avg_order_value']:
+        verdict = 'Control A Winning'
+    else:
+        verdict = 'Inconclusive / Tie'
+
+    return {
+        'id': ab.id,
+        'name': ab.name,
+        'target_type': ab.target_type or 'test',
+        'target_name': ab.target_name,
+        'control_discount_pct': float(ab.control_discount_pct or 0.0),
+        'control_fraction_discount': float(ab.control_fraction_discount or 0.0),
+        'variant_discount_pct': float(ab.variant_discount_pct or 0.0),
+        'variant_fraction_discount': float(ab.variant_fraction_discount or 0.0),
+        'start_date': ab.start_date,
+        'end_date': ab.end_date or '',
+        'status': ab.status or 'running',
+        'notes': ab.notes or '',
+        'created_by': ab.created_by or '',
+        'created_at': utc_to_cairo(ab.created_at).strftime('%Y-%m-%d %H:%M') if ab.created_at else '',
+        'control': a_stats,
+        'variant': b_stats,
+        'aov_lift_pct': aov_lift,
+        'revenue_lift_pct': rev_lift,
+        'orders_lift_pct': orders_lift,
+        'confidence_pct': confidence_pct,
+        'verdict': verdict,
+    }
+
+
+@app.route('/api/financial/recommendations', methods=['GET'])
+@require_permission('financial-overview')
+def get_financial_recommendations():
+    """Data-driven pricing, discount, bundle, physician outreach, and A/B testing
+    recommendations computed from real patient transactions, test catalog, and referrals."""
+    range_key = (request.args.get('range') or '90d').strip().lower()
+    if range_key not in ('7d', '30d', '90d', 'ytd', 'all'):
+        range_key = '90d'
+
+    today = now_cairo().date()
+    today_str = today.isoformat()
+    if range_key == '7d':
+        start_date = today - timedelta(days=6)
+        window_days = 7
+    elif range_key == '30d':
+        start_date = today - timedelta(days=29)
+        window_days = 30
+    elif range_key == '90d':
+        start_date = today - timedelta(days=89)
+        window_days = 90
+    elif range_key == 'ytd':
+        start_date = today.replace(month=1, day=1)
+        window_days = max(1, (today - start_date).days + 1)
+    else:
+        start_date = None
+        window_days = 180
+
+    start_str = start_date.isoformat() if start_date else None
+    monthly_factor = 30.0 / max(7.0, float(window_days))
+
+    all_txns = TransactionList.query.all()
+    all_tests = LabTest.query.order_by(LabTest.name.asc()).all()
+    all_visits = PatientVisit.query.all()
+    all_ab = FinancialABTest.query.order_by(FinancialABTest.id.desc()).all()
+
+    visit_by_tid = {v.visit_id: v for v in all_visits if v.visit_id}
+
+    line_rows = (
+        db.session.query(
+            TransactionLineItem.transaction_id,
+            LabTest.name,
+            TransactionLineItem.price_at_sale,
+        )
+        .join(LabTest, TransactionLineItem.lab_test_id == LabTest.id)
+        .all()
+    )
+    items_by_txn = {}
+    for tid, tname, price in line_rows:
+        items_by_txn.setdefault(tid, []).append((tname, float(price or 0.0)))
+
+    catalog_by_name = {t.name: float(t.price or 0.0) for t in all_tests}
+
+    # Filter transactions inside selected range
+    scoped_txns = []
+    for t in all_txns:
+        d = (t.date or '')[:10]
+        if start_str is None or (start_str <= d <= today_str):
+            scoped_txns.append(t)
+
+    # Split point for physician trend comparison (recent half vs prior half of window)
+    if start_date:
+        mid_date_str = (start_date + timedelta(days=max(1, window_days // 2))).isoformat()
+    else:
+        mid_date_str = (today - timedelta(days=45)).isoformat()
+
+    # Global A/B comparison: Control (full price) vs Variant (discounted)
+    ctrl_orders = 0
+    ctrl_rev = 0.0
+    ctrl_tests = 0
+    ctrl_patient_visits = {}
+    var_orders = 0
+    var_rev = 0.0
+    var_tests = 0
+    var_patient_visits = {}
+    total_fraction_discounts = 0.0
+
+    # Per-test stats & co-occurrence pairs
+    test_stats = {}
+    for lt in all_tests:
+        test_stats[lt.name] = {
+            'test_name': lt.name,
+            'catalog_price': float(lt.price or 0.0),
+            'orders': 0,
+            'patients': set(),
+            'revenue': 0.0,
+            'gross_revenue': 0.0,
+            'disc_orders': 0,
+            'full_orders': 0,
+            'disc_basket_sum': 0.0,
+            'full_basket_sum': 0.0,
+            'disc_pct_sum': 0.0,
+        }
+
+    pair_counts = {}
+    physician_stats = {}
+
+    for t in scoped_txns:
+        d = (t.date or '')[:10]
+        net_val = float(t.final_payment or 0.0)
+        gross_val = float(t.total_price if t.total_price is not None else net_val)
+        disc_pct = float(t.discount_percentage or 0.0)
+        frac_disc = float(t.fraction_discount or 0.0)
+        total_fraction_discounts += frac_disc
+        disc_val = max(0.0, gross_val - net_val)
+        is_discounted = (disc_pct > 0.01) or (frac_disc > 0.01) or (disc_val > 0.01)
+        eff_disc_pct = (disc_val / gross_val * 100.0) if gross_val > 0 else disc_pct
+
+        t_items = items_by_txn.get(t.id, [])
+        n_tests = max(1, len(t_items))
+
+        if is_discounted:
+            var_orders += 1
+            var_rev += net_val
+            var_tests += n_tests
+            if t.patient_id:
+                var_patient_visits[t.patient_id] = var_patient_visits.get(t.patient_id, 0) + 1
+        else:
+            ctrl_orders += 1
+            ctrl_rev += net_val
+            ctrl_tests += n_tests
+            if t.patient_id:
+                ctrl_patient_visits[t.patient_id] = ctrl_patient_visits.get(t.patient_id, 0) + 1
+
+        # Distribute net revenue proportionally across line items
+        line_sum = sum(p for _, p in t_items) or 0.0
+        unique_names_in_txn = []
+        for tname, p in t_items:
+            if tname not in unique_names_in_txn:
+                unique_names_in_txn.append(tname)
+            st = test_stats.setdefault(tname, {
+                'test_name': tname,
+                'catalog_price': catalog_by_name.get(tname, p),
+                'orders': 0,
+                'patients': set(),
+                'revenue': 0.0,
+                'gross_revenue': 0.0,
+                'disc_orders': 0,
+                'full_orders': 0,
+                'disc_basket_sum': 0.0,
+                'full_basket_sum': 0.0,
+                'disc_pct_sum': 0.0,
+            })
+            share_net = (net_val * (p / line_sum)) if line_sum > 0 else (net_val / n_tests)
+            st['orders'] += 1
+            if t.patient_id:
+                st['patients'].add(t.patient_id)
+            st['revenue'] += share_net
+            st['gross_revenue'] += p
+            if is_discounted:
+                st['disc_orders'] += 1
+                st['disc_basket_sum'] += net_val
+                st['disc_pct_sum'] += eff_disc_pct
+            else:
+                st['full_orders'] += 1
+                st['full_basket_sum'] += net_val
+
+        # Track co-occurring pairs for bundle campaigns
+        if len(unique_names_in_txn) >= 2:
+            sorted_names = sorted(unique_names_in_txn)
+            for idx_i in range(len(sorted_names)):
+                for idx_j in range(idx_i + 1, len(sorted_names)):
+                    pair_key = (sorted_names[idx_i], sorted_names[idx_j])
+                    pair_counts[pair_key] = pair_counts.get(pair_key, 0) + 1
+
+        # Track physician referrals
+        visit = visit_by_tid.get(t.transaction_id)
+        ref = ((visit.referred_by if visit else '') or '').strip()
+        if ref and ref.lower() not in ('self', 'walk-in', 'none', '-'):
+            ps = physician_stats.setdefault(ref, {
+                'physician': ref,
+                'visits': 0,
+                'patients': set(),
+                'revenue': 0.0,
+                'recent_visits': 0,
+                'prior_visits': 0,
+                'test_counts': {},
+            })
+            ps['visits'] += 1
+            if t.patient_id:
+                ps['patients'].add(t.patient_id)
+            ps['revenue'] += net_val
+            if d >= mid_date_str:
+                ps['recent_visits'] += 1
+            else:
+                ps['prior_visits'] += 1
+            for tname in unique_names_in_txn:
+                ps['test_counts'][tname] = ps['test_counts'].get(tname, 0) + 1
+
+    # --- 1. Global A/B Insight ---
+    ctrl_aov = round(ctrl_rev / ctrl_orders, 2) if ctrl_orders else 0.0
+    var_aov = round(var_rev / var_orders, 2) if var_orders else 0.0
+    ctrl_tpo = round(ctrl_tests / ctrl_orders, 2) if ctrl_orders else 0.0
+    var_tpo = round(var_tests / var_orders, 2) if var_orders else 0.0
+    ctrl_repeat = round((sum(1 for c in ctrl_patient_visits.values() if c >= 2) / len(ctrl_patient_visits)) * 100.0, 1) if ctrl_patient_visits else 0.0
+    var_repeat = round((sum(1 for c in var_patient_visits.values() if c >= 2) / len(var_patient_visits)) * 100.0, 1) if var_patient_visits else 0.0
+    aov_lift_pct = round(((var_aov - ctrl_aov) / ctrl_aov) * 100.0, 1) if ctrl_aov > 0 else 0.0
+    tpo_lift_pct = round(((var_tpo - ctrl_tpo) / ctrl_tpo) * 100.0, 1) if ctrl_tpo > 0 else 0.0
+    repeat_lift_pct = round(var_repeat - ctrl_repeat, 1)
+
+    if var_orders < 3 or ctrl_orders < 3:
+        global_verdict = 'Need more discounted & full-price orders for high-confidence comparison — run an A/B test below.'
+    elif var_aov >= ctrl_aov and var_tpo > ctrl_tpo:
+        global_verdict = f'Discounts are driving larger baskets (+{aov_lift_pct}% AOV, {var_tpo} vs {ctrl_tpo} tests/order) — targeted promos have strong upside!'
+    elif var_tpo > ctrl_tpo:
+        global_verdict = f'Discounted visits add more tests per order ({var_tpo} vs {ctrl_tpo}) — bundle discounts can grow total ticket size.'
+    else:
+        global_verdict = 'Full-price baskets currently average higher AOV — prefer targeted flat fraction discounts or bundles over blanket % discounts.'
+
+    global_ab_insight = {
+        'control': {
+            'label': 'Full Price (Control A)',
+            'orders': ctrl_orders,
+            'unique_patients': len(ctrl_patient_visits),
+            'repeat_rate_pct': ctrl_repeat,
+            'avg_order_value': ctrl_aov,
+            'avg_tests_per_order': ctrl_tpo,
+            'total_revenue': round(ctrl_rev, 2),
+        },
+        'variant': {
+            'label': 'Discounted (Variant B)',
+            'orders': var_orders,
+            'unique_patients': len(var_patient_visits),
+            'repeat_rate_pct': var_repeat,
+            'avg_order_value': var_aov,
+            'avg_tests_per_order': var_tpo,
+            'total_revenue': round(var_rev, 2),
+        },
+        'aov_lift_pct': aov_lift_pct,
+        'tests_per_order_lift_pct': tpo_lift_pct,
+        'repeat_rate_lift_pct': repeat_lift_pct,
+        'verdict': global_verdict,
+    }
+
+    # --- 2. Test Discount Opportunities ---
+    prices_nonzero = sorted([st['catalog_price'] for st in test_stats.values() if st['catalog_price'] > 0])
+    median_price = prices_nonzero[len(prices_nonzero) // 2] if prices_nonzero else 150.0
+    orders_nonzero = sorted([st['orders'] for st in test_stats.values() if st['orders'] > 0])
+    median_orders = orders_nonzero[len(orders_nonzero) // 2] if orders_nonzero else 5
+
+    discount_candidates = []
+    for st in test_stats.values():
+        price = float(st['catalog_price'] or 0.0)
+        if price <= 0 and st['orders'] == 0:
+            continue
+        orders = st['orders']
+        avg_disc_basket = (st['disc_basket_sum'] / st['disc_orders']) if st['disc_orders'] > 0 else 0.0
+        avg_full_basket = (st['full_basket_sum'] / st['full_orders']) if st['full_orders'] > 0 else 0.0
+        basket_lift = round(((avg_disc_basket - avg_full_basket) / avg_full_basket) * 100.0, 1) if (avg_full_basket > 0 and avg_disc_basket > 0) else 0.0
+        avg_disc_pct = round(st['disc_pct_sum'] / st['disc_orders'], 1) if st['disc_orders'] > 0 else 0.0
+
+        # Score & classify opportunity
+        score = 45
+        if basket_lift >= 15 and st['disc_orders'] >= 2:
+            rec_pct = 10 if price >= median_price else 15
+            tag = 'High-Elasticity Lift'
+            score = min(98, int(72 + min(26, basket_lift * 0.6)))
+            est_lift_ratio = 0.28
+            reason = (
+                f"When discounted, orders containing {st['test_name']} average {avg_disc_basket:.0f} EGP vs "
+                f"{avg_full_basket:.0f} EGP at full price (+{basket_lift}% basket lift). A {rec_pct}% promo can expand multi-test orders."
+            )
+        elif orders == 0 and price >= median_price:
+            rec_pct = 15
+            tag = 'Dormant High-Value Test'
+            score = min(84, int(58 + min(26, (price / max(1.0, median_price)) * 12)))
+            est_lift_ratio = 0.0
+            reason = (
+                f"Listed at {price:.0f} EGP with 0 orders in this period. Launch an introductory {rec_pct}% or "
+                f"flat {round(price * 0.15 / 5) * 5:.0f} EGP fraction-discount campaign to activate demand."
+            )
+        elif 0 < orders <= median_orders and price >= median_price:
+            rec_pct = 15 if price >= median_price * 1.4 else 10
+            tag = 'Under-Booked High Margin'
+            score = min(92, int(65 + min(25, (price / max(1.0, median_price)) * 10)))
+            est_lift_ratio = 0.30
+            reason = (
+                f"High unit price ({price:.0f} EGP) with below-median demand ({orders} orders). "
+                f"A targeted {rec_pct}% discount (or flat fraction discount) can unlock price-sensitive patients."
+            )
+        elif orders > median_orders and st['disc_orders'] == 0:
+            rec_pct = 10
+            tag = 'Traffic Magnet / Bundle Anchor'
+            score = min(86, int(62 + min(22, orders * 1.2)))
+            est_lift_ratio = 0.22
+            reason = (
+                f"Popular test ({orders} orders, 0% discounts used). Offer a small {rec_pct}% or flat fraction discount "
+                f"when paired with a second test to boost average bill value."
+            )
+        else:
+            rec_pct = 10
+            tag = 'Volume Booster'
+            score = min(76, int(50 + min(20, orders * 1.5)))
+            est_lift_ratio = 0.20
+            reason = (
+                f"Steady demand ({orders} orders, {st['revenue']:.0f} EGP). Test a {rec_pct}% promotional campaign "
+                f"via A/B testing to measure patient volume elasticity."
+            )
+
+        rec_fraction_egp = max(5.0, float(round((price * (rec_pct / 100.0)) / 5.0) * 5))
+        break_even_lift = round((rec_pct / (100.0 - rec_pct)) * 100.0, 1)
+        if orders > 0:
+            cur_monthly_rev = st['revenue'] * monthly_factor
+            projected_monthly_rev = cur_monthly_rev * (1.0 + est_lift_ratio) * (1.0 - rec_pct / 100.0)
+            uplift_egp = round(max(0.0, projected_monthly_rev - cur_monthly_rev), 2)
+        else:
+            # Conservative 3 activated orders/month for dormant catalog tests
+            uplift_egp = round(3.0 * price * (1.0 - rec_pct / 100.0), 2)
+
+        discount_candidates.append({
+            'test_name': st['test_name'],
+            'catalog_price': round(price, 2),
+            'orders': orders,
+            'unique_patients': len(st['patients']),
+            'revenue': round(st['revenue'], 2),
+            'gross_revenue': round(st['gross_revenue'], 2),
+            'discounted_orders': st['disc_orders'],
+            'full_price_orders': st['full_orders'],
+            'avg_discount_pct': avg_disc_pct,
+            'avg_basket_when_discounted': round(avg_disc_basket, 2),
+            'avg_basket_when_full_price': round(avg_full_basket, 2),
+            'observed_basket_lift_pct': basket_lift,
+            'recommended_discount_pct': rec_pct,
+            'recommended_fraction_egp': rec_fraction_egp,
+            'break_even_volume_lift_pct': break_even_lift,
+            'projected_monthly_uplift_egp': uplift_egp,
+            'opportunity_score': score,
+            'category_tag': tag,
+            'reason': reason,
+        })
+
+    discount_candidates.sort(key=lambda x: (x['opportunity_score'], x['projected_monthly_uplift_egp']), reverse=True)
+    discount_candidates = discount_candidates[:15]
+
+    # --- 3. Smart Bundle & Promotion Campaigns (Co-Occurrence Analysis) ---
+    bundle_campaigns = []
+    sorted_pairs = sorted(pair_counts.items(), key=lambda kv: kv[1], reverse=True)[:8]
+    for (t1, t2), co_count in sorted_pairs:
+        p1 = catalog_by_name.get(t1, 0.0) or (test_stats.get(t1, {}).get('catalog_price') or 0.0)
+        p2 = catalog_by_name.get(t2, 0.0) or (test_stats.get(t2, {}).get('catalog_price') or 0.0)
+        combined = round(p1 + p2, 2)
+        if combined <= 0:
+            continue
+        sug_disc = 12 if combined >= 300 else 10
+        bundle_price = round(combined * (1.0 - sug_disc / 100.0), 2)
+        single_only = max(0, (test_stats.get(t1, {}).get('orders', 0) + test_stats.get(t2, {}).get('orders', 0)) - 2 * co_count)
+        est_new_bundles = max(2, int(round(single_only * 0.15 * monthly_factor)))
+        uplift = round(est_new_bundles * bundle_price * 0.45, 2)
+        bundle_campaigns.append({
+            'bundle_name': f'{t1} + {t2}',
+            'tests': [t1, t2],
+            'co_occurrences': co_count,
+            'combined_price': combined,
+            'suggested_discount_pct': sug_disc,
+            'suggested_fraction_egp': round(combined - bundle_price, 2),
+            'bundle_price': bundle_price,
+            'est_additional_orders_monthly': est_new_bundles,
+            'projected_monthly_uplift_egp': uplift,
+            'reason': (
+                f"Ordered together {co_count} time(s) already while {single_only} visits ordered only one of them. "
+                f"A {sug_disc}% bundle promo ({bundle_price:.0f} EGP) converts single-test patients into higher-value panels."
+            ),
+        })
+
+    # If no co-occurrence pairs exist yet (e.g. small dataset), suggest high-synergy pairs from top + mid catalog tests
+    if not bundle_campaigns and len(discount_candidates) >= 2:
+        top_a = discount_candidates[0]
+        for cand_b in discount_candidates[1:4]:
+            combined = round(top_a['catalog_price'] + cand_b['catalog_price'], 2)
+            if combined <= 0:
+                continue
+            sug_disc = 12
+            bundle_price = round(combined * 0.88, 2)
+            bundle_campaigns.append({
+                'bundle_name': f"{top_a['test_name']} + {cand_b['test_name']}",
+                'tests': [top_a['test_name'], cand_b['test_name']],
+                'co_occurrences': 0,
+                'combined_price': combined,
+                'suggested_discount_pct': sug_disc,
+                'suggested_fraction_egp': round(combined - bundle_price, 2),
+                'bundle_price': bundle_price,
+                'est_additional_orders_monthly': 4,
+                'projected_monthly_uplift_egp': round(4 * bundle_price * 0.4, 2),
+                'reason': f"Pair high-interest {top_a['test_name']} with {cand_b['test_name']} at {sug_disc}% off to introduce patients to a broader panel.",
+            })
+
+    # --- 4. Physician Referral Growth & Outreach Opportunities ---
+    physician_opportunities = []
+    for ps in physician_stats.values():
+        visits = ps['visits']
+        rev = ps['revenue']
+        aov = round(rev / visits, 2) if visits else 0.0
+        rec_v = ps['recent_visits']
+        pri_v = ps['prior_visits']
+        if pri_v > 0:
+            trend_pct = round(((rec_v - pri_v) / pri_v) * 100.0, 1)
+        else:
+            trend_pct = 100.0 if rec_v > 0 else 0.0
+
+        top_tests = [
+            name for name, _ in sorted(ps['test_counts'].items(), key=lambda kv: kv[1], reverse=True)[:3]
+        ]
+        top_test_str = top_tests[0] if top_tests else 'key lab panels'
+
+        if pri_v >= 2 and trend_pct <= -25:
+            tier = 'Re-Engage (Cooling)'
+            campaign = (
+                f"Referrals dropped {abs(trend_pct):.0f}% ({pri_v} → {rec_v}). Schedule a quick follow-up & offer "
+                f"a 15% patient voucher on {top_test_str} to win back referral volume."
+            )
+            uplift = round(max(1, pri_v - rec_v) * aov * 0.85 * monthly_factor, 2)
+            priority = 95
+        elif visits >= 5 and trend_pct >= 0:
+            tier = 'Top Champion'
+            campaign = (
+                f"High-performing partner ({visits} referrals, {rev:.0f} EGP). Offer priority WhatsApp reporting & "
+                f"co-branded 10% wellness bundle around {top_test_str} to scale referrals."
+            )
+            uplift = round(visits * 0.25 * aov * monthly_factor, 2)
+            priority = 88
+        elif aov >= (ctrl_aov * 1.15 if ctrl_aov > 0 else 250):
+            tier = 'High-Value Rising Star'
+            campaign = (
+                f"High ticket value ({aov:.0f} EGP/patient). Provide custom referral pads with a flat fraction "
+                f"discount on {top_test_str} to grow patient count."
+            )
+            uplift = round(max(2, visits * 0.35) * aov * monthly_factor, 2)
+            priority = 82
+        else:
+            tier = 'Steady Partner'
+            campaign = (
+                f"Consistent partner ({visits} referrals). Share monthly seasonal test offers focused on {top_test_str}."
+            )
+            uplift = round(max(1, visits * 0.2) * aov * monthly_factor, 2)
+            priority = 70
+
+        physician_opportunities.append({
+            'physician': ps['physician'],
+            'visits': visits,
+            'unique_patients': len(ps['patients']),
+            'revenue': round(rev, 2),
+            'avg_order_value': aov,
+            'recent_visits': rec_v,
+            'prior_visits': pri_v,
+            'trend_pct': trend_pct,
+            'tier': tier,
+            'top_tests': top_tests,
+            'recommended_campaign': campaign,
+            'projected_monthly_uplift_egp': uplift,
+            'priority': priority,
+        })
+
+    physician_opportunities.sort(key=lambda x: (x['priority'], x['revenue']), reverse=True)
+    physician_opportunities = physician_opportunities[:12]
+
+    # --- 5. Live Evaluated A/B Tests ---
+    evaluated_ab_tests = [_evaluate_ab_test(ab, all_txns, items_by_txn, visit_by_tid) for ab in all_ab]
+    active_ab_count = sum(1 for a in evaluated_ab_tests if a['status'] == 'running')
+
+    est_monthly_uplift = round(
+        sum(c['projected_monthly_uplift_egp'] for c in discount_candidates[:5])
+        + sum(b['projected_monthly_uplift_egp'] for b in bundle_campaigns[:3])
+        + sum(p['projected_monthly_uplift_egp'] for p in physician_opportunities[:3]),
+        2,
+    )
+
+    return jsonify({
+        'range': range_key,
+        'today': today_str,
+        'summary': {
+            'total_recommendations': len(discount_candidates) + len(bundle_campaigns) + len(physician_opportunities),
+            'high_impact_discount_count': sum(1 for c in discount_candidates if c['opportunity_score'] >= 70),
+            'bundle_campaigns_count': len(bundle_campaigns),
+            'physician_opportunities_count': len(physician_opportunities),
+            'active_ab_tests_count': active_ab_count,
+            'estimated_monthly_revenue_uplift': est_monthly_uplift,
+            'total_fraction_discounts': round(total_fraction_discounts, 2),
+        },
+        'global_ab_insight': global_ab_insight,
+        'discount_candidates': discount_candidates,
+        'bundle_campaigns': bundle_campaigns,
+        'physician_opportunities': physician_opportunities,
+        'ab_tests': evaluated_ab_tests,
+        'catalog_tests': [{'name': t.name, 'price': float(t.price or 0.0)} for t in all_tests],
+    })
+
+
+@app.route('/api/financial/ab-tests', methods=['POST'])
+@require_permission('financial-overview')
+def create_financial_ab_test():
+    data = request.get_json(silent=True) or {}
+    name = (data.get('name') or '').strip()
+    target_name = (data.get('target_name') or '').strip()
+    if not name or not target_name:
+        return jsonify({'error': 'Experiment name and target test/campaign are required.'}), 400
+    target_type = (data.get('target_type') or 'test').strip().lower()
+    if target_type not in ('test', 'bundle', 'physician'):
+        target_type = 'test'
+    status = (data.get('status') or 'running').strip().lower()
+    if status not in ('draft', 'running', 'completed'):
+        status = 'running'
+
+    ab = FinancialABTest(
+        name=name[:200],
+        target_type=target_type,
+        target_name=target_name[:200],
+        control_discount_pct=max(0.0, min(100.0, float(data.get('control_discount_pct') or 0.0))),
+        control_fraction_discount=max(0.0, float(data.get('control_fraction_discount') or 0.0)),
+        variant_discount_pct=max(0.0, min(100.0, float(data.get('variant_discount_pct') or 15.0))),
+        variant_fraction_discount=max(0.0, float(data.get('variant_fraction_discount') or 0.0)),
+        start_date=(data.get('start_date') or now_cairo().date().isoformat())[:20],
+        end_date=(data.get('end_date') or '')[:20] or None,
+        status=status,
+        notes=(data.get('notes') or '').strip(),
+        created_by=session.get('username') or 'admin',
+    )
+    db.session.add(ab)
+    db.session.commit()
+    log_activity('create', resource='financial_ab_test', resource_id=ab.id, description=f"Created A/B test '{ab.name}' on {ab.target_name}")
+    return jsonify({'success': True, 'id': ab.id})
+
+
+@app.route('/api/financial/ab-tests/<int:ab_id>', methods=['PUT'])
+@require_permission('financial-overview')
+def update_financial_ab_test(ab_id):
+    ab = FinancialABTest.query.get(ab_id)
+    if not ab:
+        return jsonify({'error': 'A/B test not found'}), 404
+    data = request.get_json(silent=True) or {}
+    if 'name' in data and (data['name'] or '').strip():
+        ab.name = data['name'].strip()[:200]
+    if 'status' in data and data['status'] in ('draft', 'running', 'completed'):
+        ab.status = data['status']
+    if 'variant_discount_pct' in data:
+        ab.variant_discount_pct = max(0.0, min(100.0, float(data['variant_discount_pct'] or 0.0)))
+    if 'variant_fraction_discount' in data:
+        ab.variant_fraction_discount = max(0.0, float(data['variant_fraction_discount'] or 0.0))
+    if 'end_date' in data:
+        ab.end_date = (data['end_date'] or '')[:20] or None
+    if 'notes' in data:
+        ab.notes = (data['notes'] or '').strip()
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@app.route('/api/financial/ab-tests/<int:ab_id>', methods=['DELETE'])
+@require_permission('financial-overview')
+def delete_financial_ab_test(ab_id):
+    ab = FinancialABTest.query.get(ab_id)
+    if not ab:
+        return jsonify({'error': 'A/B test not found'}), 404
+    db.session.delete(ab)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
 @app.route('/api/dashboard/graph-prefs', methods=['GET'])
 @require_permission('dashboard')
 def get_dashboard_graph_prefs():
@@ -2735,7 +3975,6 @@ def save_dashboard_graph_prefs():
     config.custom_financial_charts = json.dumps(payload)
     db.session.commit()
     return jsonify({'success': True, **payload})
-
 
 # --- PAYMENTS (money OUT: bills, rent, ordered services) ---
 
@@ -3295,6 +4534,93 @@ def upload_report():
         return jsonify({"error": "Visit not found"}), 404
 
 
+def _fmt_wh_num(val):
+    """Format a warehouse float cleanly (e.g. 1000.0 -> '1000', 10.5 -> '10.5')."""
+    try:
+        f = round(float(val or 0), 4)
+    except (TypeError, ValueError):
+        return '0'
+    if f == int(f):
+        return str(int(f))
+    return f'{f:g}'
+
+
+def _singular_sub_unit(label):
+    raw = (label or '').strip()
+    if not raw:
+        return 'Unit'
+    low = raw.lower()
+    if low.endswith('ies') and len(raw) > 3:
+        return raw[:-3] + 'y'
+    if low.endswith('boxes'):
+        return raw[:-2]
+    if low.endswith('s') and len(raw) > 2 and not low.endswith('ss'):
+        return raw[:-1]
+    return raw
+
+
+def _parse_optional_float(val, default=0.0):
+    if val is None or val == '':
+        return default
+    try:
+        return max(0.0, float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_optional_int(val, default=0):
+    if val is None or val == '':
+        return default
+    try:
+        return max(0, int(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _serialize_sub_unit(su, item_amount_per_scan=0.0, today=None):
+    today = today or date.today()
+    step = float(item_amount_per_scan or 0.0)
+    rem = float(su.remaining_amount or 0.0)
+    tot = float(su.total_amount or 0.0)
+    scans_remaining_est = math.ceil(rem / step) if (step > 0 and rem > 0 and su.status == 'active') else 0
+    total_scans_est = math.ceil(tot / step) if (step > 0 and tot > 0) else 0
+    return {
+        'id': su.id,
+        'batch_id': su.batch_id,
+        'item_id': su.item_id,
+        'unit_index': su.unit_index,
+        'barcode': su.barcode,
+        'sub_unit_type': su.sub_unit_type or '',
+        'package_unit': su.package_unit or '',
+        'total_amount': tot,
+        'remaining_amount': rem,
+        'consumption_unit': su.consumption_unit or '',
+        'scans_count': su.scans_count or 0,
+        'amount_per_scan': step,
+        'scans_remaining_est': scans_remaining_est,
+        'total_scans_est': total_scans_est,
+        'status': su.status,
+        'is_expired': su.status == 'active' and su.expiry_date < today,
+        'expiry_date': su.expiry_date.isoformat() if su.expiry_date else '',
+        'last_scanned_by': su.last_scanned_by or '',
+        'last_scanned_at': utc_to_cairo(su.last_scanned_at).strftime('%Y-%m-%d %H:%M') if su.last_scanned_at else '',
+        'finished_at': utc_to_cairo(su.finished_at).strftime('%Y-%m-%d %H:%M') if su.finished_at else '',
+        'finished_memo': su.finished_memo or '',
+    }
+
+
+def _notify_warehouse_completion(memo, batch_id):
+    """Persist a warehouse completion memo so Admins, Master, and authorized Warehouse users
+    all receive it in their notification bell (permission='warehouse')."""
+    db.session.add(AdminNotification(
+        message=memo[:300],
+        type='warn',
+        target_tab='warehouse',
+        permission='warehouse',
+        action=f'open-batch:{batch_id}',
+    ))
+
+
 @app.route('/api/warehouse', methods=['GET'])
 @require_permission('warehouse')
 def get_warehouse():
@@ -3304,36 +4630,118 @@ def get_warehouse():
         b.item_id for b in WarehouseBatch.query.filter_by(status='active').all()
         if b.expiry_date < today
     }
-    return jsonify([{
-        'id': i.id, 'name': i.name, 'category': i.category,
-        'quantity': i.quantity, 'critical_level': i.critical_level, 'unit': i.unit,
-        'updated_at': utc_to_cairo(i.updated_at).strftime("%Y-%m-%d") if i.updated_at else "",
-        'has_expired_batch': i.id in expired_item_ids,
-    } for i in items])
+    result = []
+    for i in items:
+        tot_amt = float(i.sub_unit_total_amount or 0.0)
+        per_scan = float(i.amount_per_scan or 0.0)
+        calc_scans = math.ceil(tot_amt / per_scan) if (tot_amt > 0 and per_scan > 0) else 0
+        result.append({
+            'id': i.id, 'name': i.name, 'category': i.category,
+            'quantity': i.quantity, 'critical_level': i.critical_level, 'unit': i.unit,
+            'sub_unit_type': i.sub_unit_type or '',
+            'sub_units_per_box': int(i.sub_units_per_box or 1),
+            'package_unit': i.package_unit or '',
+            'sub_unit_total_amount': tot_amt,
+            'consumption_unit': i.consumption_unit or '',
+            'amount_per_scan': per_scan,
+            'calculated_scans_per_unit': calc_scans,
+            'updated_at': utc_to_cairo(i.updated_at).strftime("%Y-%m-%d") if i.updated_at else "",
+            'has_expired_batch': i.id in expired_item_ids,
+        })
+    return jsonify(result)
+
 
 @app.route('/api/warehouse', methods=['POST'])
 @require_permission('warehouse')
 def save_warehouse_item():
-    data = request.json
+    data = request.json or {}
     item_id = data.get('id')
+    sub_unit_type = (data.get('sub_unit_type') or '').strip()
+    sub_units_per_box = max(1, _parse_optional_int(data.get('sub_units_per_box'), 1))
+    package_unit = (data.get('package_unit') or '').strip()
+    sub_unit_total_amount = _parse_optional_float(data.get('sub_unit_total_amount'), 0.0)
+    consumption_unit = (data.get('consumption_unit') or '').strip()
+    amount_per_scan = _parse_optional_float(data.get('amount_per_scan'), 0.0)
 
     if item_id:
         item = WarehouseItem.query.get(item_id)
-        if not item: return jsonify({'error': 'Item not found'}), 404
+        if not item:
+            return jsonify({'error': 'Item not found'}), 404
+        old_per_scan = float(item.amount_per_scan or 0.0)
         item.name = data['name']
         item.category = data['category']
         item.quantity = int(data['quantity'])
         item.critical_level = int(data.get('critical_level', 5))
         item.unit = data.get('unit', '')
+        if 'sub_unit_type' in data:
+            item.sub_unit_type = sub_unit_type
+        if 'sub_units_per_box' in data:
+            item.sub_units_per_box = sub_units_per_box
+        if 'package_unit' in data:
+            item.package_unit = package_unit
+        if 'sub_unit_total_amount' in data:
+            item.sub_unit_total_amount = sub_unit_total_amount
+        if 'consumption_unit' in data:
+            item.consumption_unit = consumption_unit
+        # Amount per scan can be changed/edited anytime by Admin/Master
+        if 'amount_per_scan' in data:
+            if _is_admin_or_master():
+                item.amount_per_scan = amount_per_scan
+                if abs(amount_per_scan - old_per_scan) > 1e-6:
+                    log_activity(
+                        'update', resource='warehouse_item', resource_id=item.id,
+                        description=(
+                            f"Updated amount per scan for {item.name}: "
+                            f"{_fmt_wh_num(old_per_scan)} -> {_fmt_wh_num(amount_per_scan)} {item.consumption_unit or ''}"
+                        ).strip(),
+                    )
+            elif abs(amount_per_scan - old_per_scan) > 1e-6:
+                return jsonify({'error': 'Only Admin/Master can modify the per-scan consumption amount of an existing item.'}), 403
     else:
         item = WarehouseItem(
             name=data['name'], category=data['category'],
             quantity=int(data['quantity']), critical_level=int(data.get('critical_level', 5)),
-            unit=data.get('unit', '')
+            unit=data.get('unit', ''),
+            sub_unit_type=sub_unit_type,
+            sub_units_per_box=sub_units_per_box,
+            package_unit=package_unit,
+            sub_unit_total_amount=sub_unit_total_amount,
+            consumption_unit=consumption_unit,
+            amount_per_scan=amount_per_scan,
         )
         db.session.add(item)
     db.session.commit()
-    return jsonify({'success': True})
+    return jsonify({'success': True, 'id': item.id})
+
+
+@app.route('/api/warehouse/<int:item_id>/amount-per-scan', methods=['PUT'])
+@admin_required
+def update_item_amount_per_scan(item_id):
+    """Admin/Master shortcut to update the deducted amount per bottle/sub-unit barcode scan anytime."""
+    data = request.json or {}
+    item = WarehouseItem.query.get(item_id)
+    if not item:
+        return jsonify({'error': 'Item not found'}), 404
+    new_val = _parse_optional_float(data.get('amount_per_scan'), -1.0)
+    if new_val <= 0:
+        return jsonify({'error': 'Amount per scan must be greater than zero'}), 400
+    old_val = float(item.amount_per_scan or 0.0)
+    item.amount_per_scan = new_val
+    db.session.commit()
+    log_activity(
+        'update', resource='warehouse_item', resource_id=item.id,
+        description=(
+            f"Admin updated amount per scan for {item.name}: "
+            f"{_fmt_wh_num(old_val)} -> {_fmt_wh_num(new_val)} {item.consumption_unit or ''}"
+        ).strip(),
+    )
+    tot_amt = float(item.sub_unit_total_amount or 0.0)
+    return jsonify({
+        'success': True,
+        'item_id': item.id,
+        'amount_per_scan': new_val,
+        'calculated_scans_per_unit': math.ceil(tot_amt / new_val) if tot_amt > 0 else 0,
+    })
 
 @app.route('/api/warehouse/<int:item_id>', methods=['DELETE'])
 @require_permission('warehouse')
@@ -3362,14 +4770,25 @@ def get_warehouse_bills():
     received_bill_ids = {
         b.bill_id for b in WarehouseBatch.query.filter(WarehouseBatch.bill_id.isnot(None)).all()
     }
-    return jsonify([{
-        'id': b.id, 'order_id': b.order_id, 'item_id': b.item_id, 'item_name': b.item_name,
-        'present_stock': b.present_stock, 'ordered_stock': b.ordered_stock, 'unit': b.unit,
-        'price_per_unit': b.price_per_unit, 'total_price': b.total_price, 'category': b.category,
-        'user': b.user, 'date_time': b.date_time, 'status': b.status,
-        'work_order_id': b.work_order_id,
-        'received': b.id in received_bill_ids,
-    } for b in bills])
+    items_by_id = {i.id: i for i in WarehouseItem.query.all()}
+    result = []
+    for b in bills:
+        it = items_by_id.get(b.item_id)
+        result.append({
+            'id': b.id, 'order_id': b.order_id, 'item_id': b.item_id, 'item_name': b.item_name,
+            'present_stock': b.present_stock, 'ordered_stock': b.ordered_stock, 'unit': b.unit,
+            'price_per_unit': b.price_per_unit, 'total_price': b.total_price, 'category': b.category,
+            'user': b.user, 'date_time': b.date_time, 'status': b.status,
+            'work_order_id': b.work_order_id,
+            'received': b.id in received_bill_ids,
+            'item_sub_unit_type': (it.sub_unit_type or '') if it else '',
+            'item_sub_units_per_box': int(it.sub_units_per_box or 1) if it else 1,
+            'item_package_unit': (it.package_unit or '') if it else '',
+            'item_sub_unit_total_amount': float(it.sub_unit_total_amount or 0.0) if it else 0.0,
+            'item_consumption_unit': (it.consumption_unit or '') if it else '',
+            'item_amount_per_scan': float(it.amount_per_scan or 0.0) if it else 0.0,
+        })
+    return jsonify(result)
 
 @app.route('/api/warehouse/bills', methods=['POST'])
 @require_permission('warehouse')
@@ -3486,10 +4905,10 @@ def update_bulk_bill_status(bulk_bill_id):
 @app.route('/api/warehouse/bills/<int:bill_id>/receive', methods=['POST'])
 @require_permission('warehouse')
 def receive_warehouse_bill(bill_id):
-    """Logs a delivered bill into the warehouse as a dated batch: the technician enters the
-    expiry date once for the whole delivered quantity, a barcode is minted for that batch,
-    and only now does WarehouseItem.quantity actually increase — this replaces the old
-    auto-increment that used to fire the instant a bill was marked 'delivered'."""
+    """Logs a delivered bill into the warehouse as dated box/batch record(s).
+    When sub-unit packaging is provided (e.g. 12 bottles per box, 1 Litre / 1000 ml each),
+    mints a Box Barcode per box (each scan = 1 bottle taken, expires after N scans) AND
+    individual Bottle Barcodes for every sub-unit inside each box (each scan = item.amount_per_scan)."""
     data = request.json or {}
     bill = WarehouseBill.query.get(bill_id)
     if not bill:
@@ -3515,11 +4934,127 @@ def receive_warehouse_bill(bill_id):
     if not item:
         return jsonify({'error': 'Warehouse item not found'}), 404
 
+    sub_unit_type = (data.get('sub_unit_type') if 'sub_unit_type' in data else (item.sub_unit_type or '')).strip()
+    package_unit = (data.get('package_unit') if 'package_unit' in data else (item.package_unit or '')).strip()
+    consumption_unit = (data.get('consumption_unit') if 'consumption_unit' in data else (item.consumption_unit or '')).strip()
+    sub_unit_total_amount = _parse_optional_float(
+        data.get('sub_unit_total_amount') if 'sub_unit_total_amount' in data else item.sub_unit_total_amount,
+        0.0,
+    )
+    raw_count = data.get('sub_units_per_box') if 'sub_units_per_box' in data else item.sub_units_per_box
+    sub_units_per_box = _parse_optional_int(raw_count, 0)
+
+    has_sub_units = bool(
+        sub_units_per_box > 0 and (sub_unit_type or sub_units_per_box > 1 or sub_unit_total_amount > 0)
+    )
+
+    if has_sub_units:
+        if quantity_received > 50:
+            return jsonify({'error': 'Maximum 50 tracked boxes per single receive operation.'}), 400
+        if sub_units_per_box > 500:
+            return jsonify({'error': 'Maximum 500 sub-units (bottles) per box.'}), 400
+
+        # Persist packaging defaults back on item if they weren't filled yet
+        if not item.sub_unit_type and sub_unit_type:
+            item.sub_unit_type = sub_unit_type
+        if not item.package_unit and package_unit:
+            item.package_unit = package_unit
+        if not item.consumption_unit and consumption_unit:
+            item.consumption_unit = consumption_unit
+        if not item.sub_unit_total_amount and sub_unit_total_amount > 0:
+            item.sub_unit_total_amount = sub_unit_total_amount
+        if (item.sub_units_per_box or 1) <= 1 and sub_units_per_box > 1:
+            item.sub_units_per_box = sub_units_per_box
+
+        created_batches_payload = []
+        today = date.today()
+        item_step = float(item.amount_per_scan or 0.0)
+
+        for box_idx in range(1, quantity_received + 1):
+            box_label = f'Box {box_idx}/{quantity_received}' if quantity_received > 1 else 'Box 1/1'
+            batch = WarehouseBatch(
+                item_id=item.id, bill_id=bill.id, item_name=item.name, unit=item.unit, category=item.category,
+                barcode='PENDING', expiry_date=expiry_date,
+                quantity_received=1, quantity_remaining=1, status='active',
+                received_by=session.get('username'),
+                sub_unit_type=sub_unit_type or 'units',
+                package_unit=package_unit,
+                sub_unit_total_amount=sub_unit_total_amount,
+                consumption_unit=consumption_unit,
+                sub_units_total=sub_units_per_box,
+                sub_units_remaining=sub_units_per_box,
+                scans_count=0,
+                box_label=box_label,
+            )
+            db.session.add(batch)
+            db.session.flush()
+            batch.barcode = f"WB-{batch.id:06d}-{secrets.token_hex(3)}"
+
+            sub_unit_rows = []
+            for unit_idx in range(1, sub_units_per_box + 1):
+                su = WarehouseSubUnit(
+                    batch_id=batch.id,
+                    item_id=item.id,
+                    unit_index=unit_idx,
+                    barcode=f"WBU-{batch.id:06d}-{unit_idx:02d}-{secrets.token_hex(2)}",
+                    sub_unit_type=sub_unit_type or 'units',
+                    package_unit=package_unit,
+                    total_amount=sub_unit_total_amount,
+                    remaining_amount=sub_unit_total_amount,
+                    consumption_unit=consumption_unit,
+                    scans_count=0,
+                    status='active',
+                    expiry_date=expiry_date,
+                )
+                db.session.add(su)
+                sub_unit_rows.append(su)
+            db.session.flush()
+
+            created_batches_payload.append({
+                'batch_id': batch.id,
+                'barcode': batch.barcode,
+                'box_label': box_label,
+                'item_name': item.name,
+                'expiry_date': expiry_date.isoformat(),
+                'sub_unit_type': batch.sub_unit_type,
+                'package_unit': batch.package_unit,
+                'sub_unit_total_amount': batch.sub_unit_total_amount,
+                'consumption_unit': batch.consumption_unit,
+                'sub_units_total': batch.sub_units_total,
+                'sub_units_remaining': batch.sub_units_remaining,
+                'amount_per_scan': item_step,
+                'sub_units': [_serialize_sub_unit(su, item_step, today) for su in sub_unit_rows],
+            })
+
+        item.quantity += quantity_received
+        db.session.commit()
+
+        first = created_batches_payload[0]
+        return jsonify({
+            'success': True,
+            'batch_id': first['batch_id'],
+            'barcode': first['barcode'],
+            'item_name': item.name,
+            'expiry_date': expiry_date.isoformat(),
+            'quantity_received': quantity_received,
+            'has_sub_units': True,
+            'sub_unit_type': first['sub_unit_type'],
+            'package_unit': first['package_unit'],
+            'sub_unit_total_amount': first['sub_unit_total_amount'],
+            'consumption_unit': first['consumption_unit'],
+            'sub_units_total': first['sub_units_total'],
+            'amount_per_scan': item_step,
+            'sub_units': first['sub_units'],
+            'batches': created_batches_payload,
+        })
+
+    # Legacy simple batch (no box/sub-unit tracking configured)
     batch = WarehouseBatch(
         item_id=item.id, bill_id=bill.id, item_name=item.name, unit=item.unit, category=item.category,
         barcode='PENDING', expiry_date=expiry_date, quantity_received=quantity_received,
         quantity_remaining=quantity_received, status='active',
         received_by=session.get('username'),
+        sub_units_total=0, sub_units_remaining=0, scans_count=0,
     )
     db.session.add(batch)
     db.session.flush()  # populates batch.id for the barcode token
@@ -3532,7 +5067,11 @@ def receive_warehouse_bill(bill_id):
         'success': True, 'batch_id': batch.id, 'barcode': batch.barcode,
         'item_name': item.name, 'expiry_date': expiry_date.isoformat(),
         'quantity_received': quantity_received,
+        'has_sub_units': False,
+        'sub_units': [],
+        'batches': [],
     })
+
 
 @app.route('/api/warehouse/batches', methods=['GET'])
 @require_permission('warehouse')
@@ -3545,14 +5084,339 @@ def get_warehouse_batches():
         query = query.filter_by(status='active').filter(WarehouseBatch.expiry_date < date.today())
     batches = query.order_by(WarehouseBatch.expiry_date.asc()).all()
     today = date.today()
-    return jsonify([{
-        'id': b.id, 'item_id': b.item_id, 'item_name': b.item_name, 'unit': b.unit, 'category': b.category,
-        'barcode': b.barcode, 'expiry_date': b.expiry_date.isoformat(),
-        'quantity_received': b.quantity_received, 'quantity_remaining': b.quantity_remaining,
-        'status': b.status, 'is_expired': b.status == 'active' and b.expiry_date < today,
-        'received_by': b.received_by,
-        'received_at': utc_to_cairo(b.received_at).strftime('%Y-%m-%d %H:%M') if b.received_at else '',
-    } for b in batches])
+    batch_ids = [b.id for b in batches]
+    item_ids = {b.item_id for b in batches}
+    items_by_id = {i.id: i for i in WarehouseItem.query.filter(WarehouseItem.id.in_(item_ids)).all()} if item_ids else {}
+
+    sub_counts = {}
+    if batch_ids:
+        all_subs = WarehouseSubUnit.query.filter(WarehouseSubUnit.batch_id.in_(batch_ids)).all()
+        for su in all_subs:
+            entry = sub_counts.setdefault(su.batch_id, {'total': 0, 'active': 0, 'exhausted': 0})
+            entry['total'] += 1
+            if su.status == 'active':
+                entry['active'] += 1
+            elif su.status == 'exhausted':
+                entry['exhausted'] += 1
+
+    result = []
+    for b in batches:
+        it = items_by_id.get(b.item_id)
+        sc = sub_counts.get(b.id, {'total': 0, 'active': 0, 'exhausted': 0})
+        result.append({
+            'id': b.id, 'item_id': b.item_id, 'item_name': b.item_name, 'unit': b.unit, 'category': b.category,
+            'barcode': b.barcode, 'expiry_date': b.expiry_date.isoformat(),
+            'quantity_received': b.quantity_received, 'quantity_remaining': b.quantity_remaining,
+            'status': b.status, 'is_expired': b.status == 'active' and b.expiry_date < today,
+            'received_by': b.received_by,
+            'received_at': utc_to_cairo(b.received_at).strftime('%Y-%m-%d %H:%M') if b.received_at else '',
+            'sub_unit_type': b.sub_unit_type or '',
+            'package_unit': b.package_unit or '',
+            'sub_unit_total_amount': float(b.sub_unit_total_amount or 0.0),
+            'consumption_unit': b.consumption_unit or '',
+            'sub_units_total': int(b.sub_units_total or 0),
+            'sub_units_remaining': int(b.sub_units_remaining or 0),
+            'scans_count': int(b.scans_count or 0),
+            'box_label': b.box_label or '',
+            'finished_at': utc_to_cairo(b.finished_at).strftime('%Y-%m-%d %H:%M') if b.finished_at else '',
+            'finished_memo': b.finished_memo or '',
+            'sub_units_generated': sc['total'],
+            'sub_units_active': sc['active'],
+            'sub_units_exhausted': sc['exhausted'],
+            'item_amount_per_scan': float(it.amount_per_scan or 0.0) if it else 0.0,
+        })
+    return jsonify(result)
+
+
+@app.route('/api/warehouse/batches/<int:batch_id>/sub-units', methods=['GET'])
+@require_permission('warehouse')
+def get_batch_sub_units(batch_id):
+    batch = WarehouseBatch.query.get(batch_id)
+    if not batch:
+        return jsonify({'error': 'Batch not found'}), 404
+    item = WarehouseItem.query.get(batch.item_id)
+    step = float(item.amount_per_scan or 0.0) if item else 0.0
+    today = date.today()
+    subs = (
+        WarehouseSubUnit.query
+        .filter_by(batch_id=batch.id)
+        .order_by(WarehouseSubUnit.unit_index.asc())
+        .all()
+    )
+    return jsonify({
+        'batch_id': batch.id,
+        'item_id': batch.item_id,
+        'item_name': batch.item_name,
+        'barcode': batch.barcode,
+        'box_label': batch.box_label or '',
+        'expiry_date': batch.expiry_date.isoformat(),
+        'status': batch.status,
+        'is_expired': batch.status == 'active' and batch.expiry_date < today,
+        'sub_unit_type': batch.sub_unit_type or '',
+        'package_unit': batch.package_unit or '',
+        'sub_unit_total_amount': float(batch.sub_unit_total_amount or 0.0),
+        'consumption_unit': batch.consumption_unit or '',
+        'sub_units_total': int(batch.sub_units_total or 0),
+        'sub_units_remaining': int(batch.sub_units_remaining or 0),
+        'scans_count': int(batch.scans_count or 0),
+        'finished_memo': batch.finished_memo or '',
+        'amount_per_scan': step,
+        'sub_units': [_serialize_sub_unit(su, step, today) for su in subs],
+    })
+
+
+@app.route('/api/warehouse/scan-consume', methods=['POST'])
+@require_permission('warehouse')
+def scan_consume_warehouse_barcode():
+    """Unified barcode scanner for both Box Barcodes (WB-...) and Individual Bottle/Sub-Unit
+    Barcodes (WBU-...):
+    - Box barcode scan: deducts 1 bottle/sub-unit from the box. When all N bottles are taken,
+      marks box exhausted (barcode expires), returns a completion memo, and notifies Admins +
+      authorized Warehouse users.
+    - Bottle/sub-unit barcode scan: deducts the item's live `amount_per_scan` (e.g. 10 ml)
+      from that bottle's remaining amount. When remaining amount reaches 0, marks bottle
+      exhausted (barcode expires), returns a completion memo, and notifies Admins + authorized
+      Warehouse users."""
+    data = request.json or {}
+    barcode = (data.get('barcode') or '').strip()
+    confirm_override = bool(data.get('confirm_fefo_override'))
+    if not barcode:
+        return jsonify({'error': 'Barcode is required'}), 400
+
+    today = date.today()
+    username = session.get('username') or 'Unknown'
+
+    # 1. Check if it is a Box / Batch barcode (WB-...)
+    batch = WarehouseBatch.query.filter_by(barcode=barcode).first()
+    if batch:
+        if batch.status == 'exhausted':
+            return jsonify({
+                'error': batch.finished_memo or f'Box barcode expired — this box of {batch.item_name} is already finished.',
+                'expired_barcode': True,
+                'scan_type': 'box',
+                'finished_memo': batch.finished_memo or '',
+            }), 400
+        if batch.status != 'active':
+            return jsonify({'error': f'This box is {batch.status} and cannot be scanned'}), 400
+        if batch.expiry_date < today:
+            return jsonify({'error': f'This box expired on {batch.expiry_date.isoformat()} — flagged for disposal review.'}), 400
+
+        older_available = WarehouseBatch.query.filter(
+            WarehouseBatch.item_id == batch.item_id,
+            WarehouseBatch.id != batch.id,
+            WarehouseBatch.status == 'active',
+            WarehouseBatch.quantity_remaining > 0,
+            WarehouseBatch.expiry_date >= today,
+            WarehouseBatch.expiry_date < batch.expiry_date,
+        ).first()
+        if older_available and not confirm_override:
+            return jsonify({
+                'fefo_warning': True,
+                'message': 'check shelf for older item of the same name please!',
+                'older_batch_expiry': older_available.expiry_date.isoformat(),
+                'older_batch_barcode': older_available.barcode,
+            }), 409
+
+        item = WarehouseItem.query.get(batch.item_id)
+        has_box_units = int(batch.sub_units_total or 0) > 0
+        unit_label = batch.sub_unit_type or batch.unit or 'units'
+        singular = _singular_sub_unit(unit_label)
+
+        if has_box_units:
+            batch.sub_units_remaining = max(0, int(batch.sub_units_remaining or 0) - 1)
+            batch.scans_count = int(batch.scans_count or 0) + 1
+            remaining = batch.sub_units_remaining
+            total = int(batch.sub_units_total or 0)
+            finished = remaining <= 0
+            memo = ''
+            if finished:
+                batch.status = 'exhausted'
+                batch.quantity_remaining = 0
+                batch.finished_at = datetime.utcnow()
+                if item:
+                    item.quantity = max(0, int(item.quantity or 0) - 1)
+                memo = (
+                    f"📦 {batch.item_name} ({batch.box_label or batch.barcode}) FINISHED — "
+                    f"all {total} {unit_label} taken ({batch.scans_count} scans). Box barcode {batch.barcode} is now expired."
+                )
+                batch.finished_memo = memo
+                _notify_warehouse_completion(memo, batch.id)
+                log_activity('update', resource='warehouse_batch', resource_id=batch.id, description=memo)
+            else:
+                log_activity(
+                    'update', resource='warehouse_batch', resource_id=batch.id,
+                    description=(
+                        f"Box scan ({batch.barcode}): 1 {singular} taken from {batch.item_name} "
+                        f"({remaining}/{total} {unit_label} left)"
+                    ),
+                )
+            db.session.commit()
+            return jsonify({
+                'success': True,
+                'scan_type': 'box',
+                'batch_id': batch.id,
+                'item_id': batch.item_id,
+                'item_name': batch.item_name,
+                'barcode': batch.barcode,
+                'box_label': batch.box_label or '',
+                'expiry_date': batch.expiry_date.isoformat(),
+                'unit_label': unit_label,
+                'singular_label': singular,
+                'sub_units_total': total,
+                'sub_units_remaining': remaining,
+                'scans_count': batch.scans_count,
+                'finished': finished,
+                'barcode_expired': finished,
+                'memo': memo,
+                'message': (
+                    memo if finished else
+                    f"1 {singular} taken from {batch.item_name} — {remaining} of {total} {unit_label} left in box (Scan {batch.scans_count}/{total})."
+                ),
+            })
+        else:
+            batch.quantity_remaining = max(0, int(batch.quantity_remaining or 0) - 1)
+            batch.scans_count = int(batch.scans_count or 0) + 1
+            if item:
+                item.quantity = max(0, int(item.quantity or 0) - 1)
+            finished = batch.quantity_remaining <= 0
+            memo = ''
+            if finished:
+                batch.status = 'exhausted'
+                batch.finished_at = datetime.utcnow()
+                memo = (
+                    f"📦 {batch.item_name} (Batch {batch.barcode}) FINISHED — "
+                    f"all {batch.quantity_received} {batch.unit or 'units'} taken. Barcode is now expired."
+                )
+                batch.finished_memo = memo
+                _notify_warehouse_completion(memo, batch.id)
+                log_activity('update', resource='warehouse_batch', resource_id=batch.id, description=memo)
+            db.session.commit()
+            return jsonify({
+                'success': True,
+                'scan_type': 'box',
+                'batch_id': batch.id,
+                'item_id': batch.item_id,
+                'item_name': batch.item_name,
+                'barcode': batch.barcode,
+                'expiry_date': batch.expiry_date.isoformat(),
+                'unit_label': batch.unit or 'units',
+                'singular_label': _singular_sub_unit(batch.unit or 'units'),
+                'sub_units_total': batch.quantity_received,
+                'sub_units_remaining': batch.quantity_remaining,
+                'scans_count': batch.scans_count,
+                'finished': finished,
+                'barcode_expired': finished,
+                'memo': memo,
+                'message': (
+                    memo if finished else
+                    f"1 {batch.unit or 'unit'} taken from {batch.item_name} — {batch.quantity_remaining}/{batch.quantity_received} left."
+                ),
+            })
+
+    # 2. Check if it is an individual Bottle / Sub-Unit barcode (WBU-...)
+    sub = WarehouseSubUnit.query.filter_by(barcode=barcode).first()
+    if sub:
+        item = WarehouseItem.query.get(sub.item_id)
+        parent_batch = WarehouseBatch.query.get(sub.batch_id)
+        singular = _singular_sub_unit(sub.sub_unit_type or (item.sub_unit_type if item else '') or 'Unit')
+        cons_unit = sub.consumption_unit or (item.consumption_unit if item else '') or ''
+
+        if sub.status == 'exhausted':
+            return jsonify({
+                'error': sub.finished_memo or f'{singular} #{sub.unit_index} barcode expired — this {singular.lower()} is already finished.',
+                'expired_barcode': True,
+                'scan_type': 'sub_unit',
+                'finished_memo': sub.finished_memo or '',
+            }), 400
+        if sub.status != 'active' or (parent_batch and parent_batch.status == 'disposed'):
+            return jsonify({'error': f'This {singular.lower()} is {sub.status} and cannot be used.'}), 400
+        if sub.expiry_date < today:
+            return jsonify({'error': f'This {singular.lower()} expired on {sub.expiry_date.isoformat()} — cannot be used.'}), 400
+
+        step = float((item.amount_per_scan if item else 0.0) or 0.0)
+        if step <= 0:
+            return jsonify({
+                'error': f'No per-scan consumption amount configured for "{item.name if item else "item"}". Please ask an Admin to set "Amount per Scan" on the item.',
+            }), 400
+
+        before_rem = float(sub.remaining_amount or 0.0)
+        if before_rem <= 0:
+            sub.status = 'exhausted'
+            db.session.commit()
+            return jsonify({'error': f'{singular} #{sub.unit_index} is already empty and expired.', 'expired_barcode': True}), 400
+
+        deducted = min(before_rem, step)
+        after_rem = max(0.0, round(before_rem - step, 4))
+        sub.remaining_amount = after_rem
+        sub.scans_count = int(sub.scans_count or 0) + 1
+        sub.last_amount_per_scan = step
+        sub.last_scanned_by = username
+        sub.last_scanned_at = datetime.utcnow()
+
+        finished = after_rem <= 0.0
+        memo = ''
+        item_name = item.name if item else (parent_batch.item_name if parent_batch else 'Item')
+        total_units_in_box = int(parent_batch.sub_units_total or 0) if parent_batch else 0
+        unit_pos = f"#{sub.unit_index}/{total_units_in_box}" if total_units_in_box else f"#{sub.unit_index}"
+
+        if finished:
+            sub.status = 'exhausted'
+            sub.finished_at = datetime.utcnow()
+            memo = (
+                f"🧪 {item_name} — {singular} {unit_pos} ({sub.barcode}) FINISHED! "
+                f"Full {_fmt_wh_num(sub.total_amount)} {cons_unit} consumed across {sub.scans_count} scan(s). "
+                f"Bottle barcode is now expired."
+            )
+            sub.finished_memo = memo
+            _notify_warehouse_completion(memo, sub.batch_id)
+            log_activity('update', resource='warehouse_sub_unit', resource_id=sub.id, description=memo)
+        else:
+            log_activity(
+                'update', resource='warehouse_sub_unit', resource_id=sub.id,
+                description=(
+                    f"Bottle scan ({sub.barcode}): deducted {_fmt_wh_num(deducted)} {cons_unit} from "
+                    f"{item_name} {singular} {unit_pos} ({_fmt_wh_num(after_rem)}/{_fmt_wh_num(sub.total_amount)} {cons_unit} left)"
+                ),
+            )
+
+        db.session.commit()
+        scans_remaining_est = math.ceil(after_rem / step) if (not finished and step > 0) else 0
+        total_scans_est = math.ceil(float(sub.total_amount or 0.0) / step) if step > 0 else sub.scans_count
+
+        return jsonify({
+            'success': True,
+            'scan_type': 'sub_unit',
+            'sub_unit_id': sub.id,
+            'batch_id': sub.batch_id,
+            'item_id': sub.item_id,
+            'item_name': item_name,
+            'barcode': sub.barcode,
+            'box_barcode': parent_batch.barcode if parent_batch else '',
+            'unit_index': sub.unit_index,
+            'sub_units_total': total_units_in_box,
+            'singular_label': singular,
+            'package_unit': sub.package_unit or '',
+            'consumption_unit': cons_unit,
+            'deducted_amount': deducted,
+            'amount_per_scan': step,
+            'total_amount': float(sub.total_amount or 0.0),
+            'remaining_amount': after_rem,
+            'scans_count': sub.scans_count,
+            'scans_remaining_est': scans_remaining_est,
+            'total_scans_est': total_scans_est,
+            'expiry_date': sub.expiry_date.isoformat(),
+            'finished': finished,
+            'barcode_expired': finished,
+            'memo': memo,
+            'message': (
+                memo if finished else
+                f"Deducted {_fmt_wh_num(deducted)} {cons_unit} from {item_name} {singular} {unit_pos} — "
+                f"{_fmt_wh_num(after_rem)} / {_fmt_wh_num(sub.total_amount)} {cons_unit} left (Scan {sub.scans_count}, ~{scans_remaining_est} left)."
+            ),
+        })
+
+    return jsonify({'error': 'Unknown barcode — no matching box or bottle found in warehouse.'}), 404
+
 
 @app.route('/api/warehouse/batches/<int:batch_id>/dispose', methods=['POST'])
 @admin_required
@@ -3575,13 +5439,17 @@ def dispose_warehouse_batch(batch_id):
     item = WarehouseItem.query.get(batch.item_id)
     disposed_qty = batch.quantity_remaining
     if item:
-        item.quantity -= disposed_qty
+        item.quantity = max(0, (item.quantity or 0) - disposed_qty)
 
     batch.status = 'disposed'
     batch.quantity_remaining = 0
+    batch.sub_units_remaining = 0
     batch.disposed_by = session.get('username')
     batch.disposed_at = datetime.utcnow()
     batch.disposal_reason = reason
+    WarehouseSubUnit.query.filter_by(batch_id=batch.id, status='active').update(
+        {'status': 'disposed'}, synchronize_session=False
+    )
     db.session.commit()
 
     log_activity(
@@ -3729,11 +5597,40 @@ def scan_work_order_batch(work_order_id):
         }), 409
 
     item = WarehouseItem.query.get(batch.item_id)
-    batch.quantity_remaining -= 1
-    if batch.quantity_remaining <= 0:
-        batch.status = 'exhausted'
-    if item:
-        item.quantity -= 1
+    box_finished = False
+    box_memo = ''
+    if int(batch.sub_units_total or 0) > 0:
+        batch.sub_units_remaining = max(0, int(batch.sub_units_remaining or 0) - 1)
+        batch.scans_count = int(batch.scans_count or 0) + 1
+        if batch.sub_units_remaining <= 0:
+            batch.status = 'exhausted'
+            batch.quantity_remaining = 0
+            batch.finished_at = datetime.utcnow()
+            if item:
+                item.quantity = max(0, int(item.quantity or 0) - 1)
+            box_finished = True
+            box_memo = (
+                f"📦 {batch.item_name} ({batch.box_label or batch.barcode}) FINISHED — "
+                f"all {batch.sub_units_total} {batch.sub_unit_type or 'units'} taken ({batch.scans_count} scans). "
+                f"Box barcode {batch.barcode} is now expired."
+            )
+            batch.finished_memo = box_memo
+            _notify_warehouse_completion(box_memo, batch.id)
+    else:
+        batch.quantity_remaining -= 1
+        batch.scans_count = int(batch.scans_count or 0) + 1
+        if batch.quantity_remaining <= 0:
+            batch.status = 'exhausted'
+            batch.finished_at = datetime.utcnow()
+            box_finished = True
+            box_memo = (
+                f"📦 {batch.item_name} (Batch {batch.barcode}) FINISHED — "
+                f"all {batch.quantity_received} {batch.unit or 'units'} taken. Barcode is now expired."
+            )
+            batch.finished_memo = box_memo
+            _notify_warehouse_completion(box_memo, batch.id)
+        if item:
+            item.quantity = max(0, int(item.quantity or 0) - 1)
     line.quantity_fulfilled += 1
     line_complete = line.quantity_fulfilled >= line.quantity
     if line_complete:
@@ -3747,9 +5644,11 @@ def scan_work_order_batch(work_order_id):
 
     return jsonify({
         'success': True, 'item_name': batch.item_name,
-        'quantity_remaining_in_batch': batch.quantity_remaining,
+        'quantity_remaining_in_batch': batch.sub_units_remaining if int(batch.sub_units_total or 0) > 0 else batch.quantity_remaining,
         'line_fulfilled': line.quantity_fulfilled, 'line_requested': line.quantity,
         'line_complete': line_complete,
+        'box_finished': box_finished,
+        'memo': box_memo,
     })
 
 @app.route('/api/hr/employees', methods=['GET'])
