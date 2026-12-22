@@ -257,6 +257,15 @@ function describeOfflineQueueEntry(entry) {
         const vid = decodeURIComponent(base.replace(/^\/api\/visits\//, '').replace(/\/collect$/, ''));
         return { icon: '🧫', title: 'Collect Sample', detail: `Visit #${vid}` };
     }
+    if (method === 'POST' && /^\/api\/visits\/.+\/results$/.test(base)) {
+        const count = Array.isArray(b.results) ? b.results.length : 0;
+        const who = b._patient_name || `Visit #${base.split('/')[3]}`;
+        return {
+            icon: '🧪',
+            title: 'Save Lab Results (Auto-Send on Reconnect)',
+            detail: `${who}${b._visit_code ? ` (${b._visit_code})` : ''} · ${count} parameter(s) entered`,
+        };
+    }
     if (method === 'POST' && base === '/api/visits/approve') {
         const cnt = Array.isArray(b.visit_ids) ? b.visit_ids.length : 1;
         return { icon: '✅', title: 'Approve Lab Results', detail: `${cnt} visit(s) approved — WhatsApp delivery suspended until online` };
@@ -944,14 +953,44 @@ async function syncOfflineData(force = false) {
                 const response = await fetch(resolvedUrl, fetchOpts);
                 if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 401 && response.status !== 429)) {
                     // Capture real server ID so dependent queued operations remap cleanly
-                    if (response.ok && entry.tempId) {
+                    let respData = null;
+                    if (response.ok) {
+                        try { respData = await response.clone().json(); } catch {}
+                    }
+                    if (response.ok && entry.tempId && respData) {
+                        const realId = respData?.id ?? respData?.client?.id ?? respData?.visit?.id ?? respData?.visit_id ?? respData?.physician?.id ?? respData?.test?.id ?? respData?.item?.id ?? respData?.camera?.id;
+                        if (realId !== undefined && realId !== null) {
+                            tempIdMap.set(entry.tempId, realId);
+                        }
+                    }
+                    // If this synced item was an offline-entered Lab Results submission that completed
+                    // the visit and has messaging enabled, automatically deliver the patient's report now!
+                    if (
+                        response.ok &&
+                        respData &&
+                        /^\/api\/visits\/.+\/results$/.test(resolvedUrl.split('?')[0]) &&
+                        respData.is_complete &&
+                        respData.messaging &&
+                        respData.messaging.enabled &&
+                        respData.report_url &&
+                        typeof sendResultsReadyMessage === 'function'
+                    ) {
                         try {
-                            const data = await response.clone().json();
-                            const realId = data?.id ?? data?.client?.id ?? data?.visit?.id ?? data?.physician?.id ?? data?.test?.id ?? data?.item?.id ?? data?.camera?.id;
-                            if (realId !== undefined && realId !== null) {
-                                tempIdMap.set(entry.tempId, realId);
-                            }
-                        } catch {}
+                            await sendResultsReadyMessage({
+                                visitId: respData.messaging.visit_db_id,
+                                phone: respData.messaging.phone,
+                                patientName: respData.messaging.patient_name,
+                                patientId: respData.messaging.patient_id,
+                                reportUrls: [respData.report_url],
+                                method: respData.messaging.method,
+                                publicBaseUrl: respData.messaging.public_base_url,
+                                messageTemplate: respData.messaging.message_template,
+                                labName: respData.messaging.lab_name,
+                                labPhone: respData.messaging.lab_phone,
+                            });
+                        } catch (msgErr) {
+                            console.warn('Auto-send after synced results failed (handled by messaging retry queue):', msgErr);
+                        }
                     }
                     await new Promise((resolve) => {
                         const delTx = db.transaction('sync-outbox', 'readwrite');
@@ -1269,6 +1308,64 @@ async function _applyOptimisticCacheUpdate(ep, method, payload, tempId) {
                 return;
             }
 
+            // 2b. Save Lab Results offline -> update cached visit status & preserve entered values in cached schema
+            const saveResMatch = base.match(/^\/api\/visits\/([^/]+)\/results$/);
+            if (saveResMatch) {
+                const targetVid = decodeURIComponent(saveResMatch[1]);
+                const enteredList = Array.isArray(body.results) ? body.results : [];
+                const enteredTestNames = [...new Set(enteredList.map((r) => r.test_name).filter(Boolean))];
+                const bootCached = await offlineCacheGet('/api/offline/results-bootstrap');
+                const requiresApproval = Boolean(bootCached?.data?.require_results_approval);
+
+                const cachedVisits = await offlineCacheGet('/api/visits');
+                if (cachedVisits && Array.isArray(cachedVisits.data)) {
+                    const updated = cachedVisits.data.map((v) => {
+                        const match =
+                            String(v.id) === String(targetVid) ||
+                            (body._visit_code && String(v.visit_id) === String(body._visit_code));
+                        if (!match) return v;
+                        const allT = Array.isArray(v.tests) ? v.tests.filter((x) => x && x !== 'None') : [];
+                        const isComplete = allT.length > 0 && allT.every((tn) => enteredTestNames.includes(tn));
+                        const nextStatus = isComplete
+                            ? (requiresApproval ? 'awaiting_approval' : 'suspended_delivery')
+                            : 'partially_delivered';
+                        return Object.assign({}, v, {
+                            status: nextStatus,
+                            completed_tests: enteredTestNames,
+                            last_activity_at: nowStr,
+                            has_newer_activity: Boolean(v.date && v.date !== nowStr),
+                            offline_queued: true,
+                        });
+                    });
+                    await offlineCachePut('/api/visits', updated, 200);
+                }
+
+                // Also persist the entered values into the visit's cached results-schema so re-opening
+                // Enter Results while still offline shows the technician's saved values!
+                try {
+                    const schemaObj = await buildOfflineResultsSchema(targetVid, body._visit_code || '');
+                    if (schemaObj && Array.isArray(schemaObj.tests)) {
+                        const valMap = new Map();
+                        enteredList.forEach((r) => {
+                            valMap.set(`${r.lab_test_id}:${r.name}`, r);
+                        });
+                        schemaObj.tests.forEach((tRow) => {
+                            if (body.comments && body.comments[tRow.lab_test_id] !== undefined) {
+                                tRow.comment = body.comments[tRow.lab_test_id];
+                            }
+                            (tRow.parameters || []).forEach((p) => {
+                                const hit = valMap.get(`${tRow.lab_test_id}:${p.name}`);
+                                p.result_value = hit ? hit.result_value : '';
+                                p.absolute_count = hit ? (hit.absolute_count || '') : '';
+                            });
+                        });
+                        schemaObj.completed_tests = enteredTestNames;
+                        await offlineCachePut(`/api/visits/${targetVid}/results-schema`, schemaObj, 200);
+                    }
+                } catch {}
+                return;
+            }
+
             // 3. Partial payment completion
             const payMatch = base.match(/^\/api\/transactions\/(-?\d+)\/payment$/);
             if (payMatch) {
@@ -1403,6 +1500,16 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
             }
         }
         const cached = await offlineCacheGet(ep);
+        if (!cached && /^\/api\/visits\/[^/]+\/results-schema$/.test(base)) {
+            const vid = decodeURIComponent(base.split('/')[3] || '');
+            const rebuilt = await buildOfflineResultsSchema(vid);
+            if (rebuilt) {
+                return new Response(JSON.stringify(rebuilt), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json', 'X-Offline-Cache': 'reconstructed' },
+                });
+            }
+        }
         const bodyData = cached ? cached.data : _buildOfflineGetFallback(ep);
         return new Response(JSON.stringify(bodyData), {
             status: 200,
@@ -1621,7 +1728,7 @@ async function main() {
         // Pre-warm IndexedDB offline cache in the background while online (respecting user permissions
         // so restricted roles never trigger 403 noise) so switching tabs offline works seamlessly.
         setTimeout(() => {
-            if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+            if (_offlineModeActive || (!isLocalHostOrLan() && typeof navigator !== 'undefined' && navigator.onLine === false)) return;
             const isM = isMasterUser();
             const perms = new Set(
                 currentUser?.permissions
@@ -1631,6 +1738,7 @@ async function main() {
             const prewarmList = [
                 ['/api/lab-tests', null],
                 ['/api/test-panels', null],
+                ['/api/offline/results-bootstrap', null],
                 ['/api/physicians', null],
                 ['/api/physicians/directory', 'physicians'],
                 ['/api/lab/settings', 'settings'],
@@ -1645,12 +1753,217 @@ async function main() {
                     apiFetch(ep).catch(() => {});
                 }
             });
+            // Pre-cache standalone Enter Results HTML + JS into localStorage so opening
+            // Action -> Enter Results while offline on plain HTTP servers works instantly
+            // from cache with zero network requests!
+            _prewarmResultsEntryAssets();
         }, 800);
 
     } catch (error) {
         console.error('Initialization failed:', error);
     }
 }
+
+// ==========================================
+// OFFLINE-READY "ENTER RESULTS" CACHED PAGE
+// ==========================================
+const _RE_CACHE_HTML_KEY = 'lab_cached_results_entry_html';
+const _RE_CACHE_JS_KEY = 'lab_cached_results_entry_js';
+const _RE_CACHE_VER_KEY = 'lab_cached_results_entry_ver';
+const _RE_CACHE_CFG_KEY = 'lab_cached_results_entry_cfg';
+
+async function _prewarmResultsEntryAssets() {
+    if (_offlineModeActive || (!isLocalHostOrLan() && typeof navigator !== 'undefined' && navigator.onLine === false)) return;
+    try {
+        const fetches = [
+            [['/static/results_entry.html', '/results_entry.html'], _RE_CACHE_HTML_KEY],
+            [['/static/js/results_entry.js', '/js/results_entry.js'], _RE_CACHE_JS_KEY],
+            [['/static/js/version.js', '/js/version.js'], _RE_CACHE_VER_KEY],
+            [['/static/js/config.js', '/js/config.js'], _RE_CACHE_CFG_KEY],
+        ];
+        await Promise.allSettled(
+            fetches.map(async ([urls, key]) => {
+                for (const url of urls) {
+                    try {
+                        const res = await fetch(url, { credentials: 'include' });
+                        if (res && res.ok) {
+                            const txt = await res.text();
+                            // Ensure we cached the real asset (not an HTML redirect/login page for JS files)
+                            const isHtmlKey = key === _RE_CACHE_HTML_KEY;
+                            const looksValid = isHtmlKey
+                                ? txt.includes('re-content')
+                                : (txt.length > 20 && !txt.trim().startsWith('<!DOCTYPE'));
+                            if (looksValid) {
+                                localStorage.setItem(key, txt);
+                                break;
+                            }
+                        }
+                    } catch {}
+                }
+            })
+        );
+    } catch {}
+}
+
+async function buildOfflineResultsSchema(visitId, visitCodeHint = '') {
+    try {
+        // 1. Return previously cached exact schema if present
+        const exact = await offlineCacheGet(`/api/visits/${visitId}/results-schema`);
+        if (exact && exact.data && Array.isArray(exact.data.tests)) {
+            return Object.assign({}, exact.data, { offline_cached: true });
+        }
+
+        // 2. Otherwise reconstruct from cached visits + clients + results-bootstrap
+        const [visitsHit, clientsHit, bootHit] = await Promise.all([
+            offlineCacheGet('/api/visits'),
+            offlineCacheGet('/api/clients'),
+            offlineCacheGet('/api/offline/results-bootstrap'),
+        ]);
+        const visitsList = (visitsHit && Array.isArray(visitsHit.data)) ? visitsHit.data : (Array.isArray(allVisits) ? allVisits : []);
+        const clientsList = (clientsHit && Array.isArray(clientsHit.data)) ? clientsHit.data : (Array.isArray(clients) ? clients : []);
+        const boot = (bootHit && bootHit.data) ? bootHit.data : { tests: [], templates_by_test: {} };
+
+        const visit = visitsList.find(
+            (v) =>
+                String(v.id) === String(visitId) ||
+                (visitCodeHint && String(v.visit_id) === String(visitCodeHint)) ||
+                String(v.visit_id) === String(visitId)
+        );
+        if (!visit) return null;
+
+        const patient = clientsList.find((c) => Number(c.id) === Number(visit.patient_id));
+        const gender = String(patient?.gender || '').trim().toLowerCase();
+        const testsByName = new Map((boot.tests || []).map((lt) => [String(lt.name || '').trim().toLowerCase(), lt]));
+        const tplMap = boot.templates_by_test || {};
+        const names = Array.isArray(visit.tests) ? visit.tests.filter((n) => n && n !== 'None') : [];
+        const testIds = Array.isArray(visit.test_ids) ? visit.test_ids : [];
+
+        const builtTests = names.map((name, idx) => {
+            const matched = testsByName.get(String(name).trim().toLowerCase());
+            const labTestId = (testIds[idx] != null ? testIds[idx] : (matched ? matched.id : idx + 1));
+            const rawTpls = tplMap[String(labTestId)] || [];
+            const parameters = rawTpls.map((tpl) => {
+                let lo = tpl.ref_low;
+                let hi = tpl.ref_high;
+                let txt = tpl.reference_range_text;
+                if (gender === 'male' && (tpl.male_ref_low != null || tpl.male_ref_high != null)) {
+                    lo = tpl.male_ref_low;
+                    hi = tpl.male_ref_high;
+                    if (lo != null && hi != null) txt = `${lo} - ${hi}`;
+                } else if (gender === 'female' && (tpl.female_ref_low != null || tpl.female_ref_high != null)) {
+                    lo = tpl.female_ref_low;
+                    hi = tpl.female_ref_high;
+                    if (lo != null && hi != null) txt = `${lo} - ${hi}`;
+                }
+                return Object.assign({}, tpl, {
+                    ref_low: lo,
+                    ref_high: hi,
+                    reference_range_text: txt,
+                    result_value: '',
+                    absolute_count: '',
+                });
+            });
+            return {
+                lab_test_id: labTestId,
+                test_name: name,
+                comment: '',
+                parameters,
+            };
+        });
+
+        return {
+            visit_id: visit.id,
+            visit_code: visit.visit_id || visitCodeHint || String(visitId),
+            status: visit.status || 'collected',
+            patient_name: visit.patient_name || (patient ? `${patient.first_name} ${patient.last_name}` : 'Patient'),
+            referred_by: visit.physician_name || 'Self',
+            date: visit.date || '',
+            tests: builtTests,
+            all_tests: names,
+            completed_tests: Array.isArray(visit.completed_tests) ? visit.completed_tests : [],
+            offline_cached: true,
+        };
+    } catch (err) {
+        console.warn('buildOfflineResultsSchema error:', err);
+        return null;
+    }
+}
+window.buildOfflineResultsSchema = buildOfflineResultsSchema;
+
+function _buildInlineOfflineResultsHtml(visitId, visitCode) {
+    const cachedHtml = localStorage.getItem(_RE_CACHE_HTML_KEY) || '';
+    const cachedJs = localStorage.getItem(_RE_CACHE_JS_KEY) || '';
+    const cachedVer = localStorage.getItem(_RE_CACHE_VER_KEY) || '';
+    const cachedCfg = localStorage.getItem(_RE_CACHE_CFG_KEY) || '';
+    const safeScript = (code) => String(code || '').replace(/<\/script>/gi, '<\\/script>');
+    const bootTag = `<script>
+window.__OFFLINE_RESULTS_ENTRY_MODE__ = true;
+window.__OFFLINE_VISIT_ID__ = ${JSON.stringify(String(visitId))};
+window.__OFFLINE_VISIT_CODE__ = ${JSON.stringify(String(visitCode || ''))};
+</script>`;
+
+    if (cachedHtml && cachedJs) {
+        // Strip external script tags that would fail to load when offline and inline the cached scripts!
+        let doc = cachedHtml
+            .replace(/<script\s+src="\/js\/version\.js"\s*><\/script>/i, `<script>${safeScript(cachedVer)}</script>`)
+            .replace(/<script\s+src="\/js\/config\.js"\s*><\/script>/i, `<script>${safeScript(cachedCfg)}</script>`)
+            .replace(/<script\s+src="\/js\/results_entry\.js"\s*><\/script>/i, `${bootTag}\n<script>${safeScript(cachedJs)}</script>`);
+        return doc;
+    }
+
+    // Minimal self-contained fallback shell if user went offline before the first cache warm completed
+    return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Enter Results (Offline)</title>
+<style>body{margin:0;padding:28px;font-family:system-ui,sans-serif;background:#0a1d2e;color:#e6f1f7;max-width:960px;margin:0 auto;}
+.re-test-card{background:rgba(15,23,42,.7);border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:18px;margin-bottom:16px;}
+table{width:100%;border-collapse:collapse;}th,td{padding:8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.08);}
+input,textarea{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:rgba(0,0,0,.3);color:#fff;}
+.re-btn{padding:10px 16px;border-radius:8px;border:0;cursor:pointer;font-weight:700;margin-left:8px;}
+.re-btn-primary{background:#5cbdb9;color:#04121d;}.re-btn-ghost{background:rgba(255,255,255,.1);color:#fff;}</style>
+</head>
+<body>
+<div class="re-header"><h1>Enter Results (Offline)</h1><p id="re-subtitle">Loading cached visit...</p></div>
+<div id="re-content"></div>
+${bootTag}
+<script>${safeScript(cachedJs)}</script>
+</body></html>`;
+}
+
+function openResultsEntry(visitId, visitCode) {
+    const isOffline =
+        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        _offlineModeActive ||
+        Number(visitId) < 0;
+
+    if (!isOffline) {
+        // Online path: open live server page AND silently keep assets fresh
+        const w = window.open(`/results-entry/${visitId}`, 'EnterResults', 'width=1050,height=820,resizable=yes,scrollbars=yes');
+        if (!w) {
+            showAlert('Please allow popups in your browser to open Enter Results.', 'warn');
+        }
+        return;
+    }
+
+    // Offline path (works on plain HTTP remote servers with NO Service Worker required!):
+    // Opens a same-origin tab/window directly from localStorage/IndexedDB cache — ZERO network requests!
+    const popup = window.open('', `EnterResults_Offline_${visitId}`, 'width=1050,height=820,resizable=yes,scrollbars=yes');
+    if (!popup) {
+        showAlert('Please allow popups in your browser to open the offline Enter Results page.', 'warn');
+        return;
+    }
+    try {
+        const html = _buildInlineOfflineResultsHtml(visitId, visitCode || '');
+        popup.document.open();
+        popup.document.write(html);
+        popup.document.close();
+        popup.focus();
+    } catch (err) {
+        console.error('Failed to render offline Enter Results tab:', err);
+        showAlert('Could not open cached Enter Results page: ' + err.message, 'error');
+    }
+}
+window.openResultsEntry = openResultsEntry;
 
 // ==========================================
 // HR & EMPLOYEE MANAGEMENT (UPGRADED)
@@ -3679,7 +3992,7 @@ function renderVisitResultsModal(data) {
             <div class="card" style="display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-color: var(--warn);">
                 <span class="pill warn">${t('status_awaiting_approval', 'Waiting for Approval')}</span>
                 <div style="display: flex; gap: 10px;">
-                    <button class="btn ghost" onclick="window.open('/results-entry/${data.visit_id}', 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')">${t('btn_enter_results', '🧪 Enter Results')}</button>
+                    <button class="btn ghost" onclick="window.openResultsEntry(${data.visit_id})">${t('btn_enter_results', '🧪 Enter Results')}</button>
                     <button class="btn" style="background: var(--teal); color: #04121d;" onclick="approveVisitFromModal(${data.visit_id})">✅ ${t('results.approve_selected', 'Approve & Send')}</button>
                 </div>
             </div>

@@ -125,6 +125,7 @@ declare global {
     // drill-down rows call this on row click (matching buildAdminTableHTML's rowIsClickable
     // rule) instead of porting that modal.
     openVisitResultsModal: (visitId: number) => void;
+    openResultsEntry?: (visitId: number, visitCode?: string) => void;
     // script_lab.js:1147 — loads a client into the (still-vanilla) Add/Edit Patient form and
     // switches to that tab. DashboardTab's drill-down "Edit Patient" action calls this.
     quickEditPatient: (clientId: number) => void;

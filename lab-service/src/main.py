@@ -2335,7 +2335,13 @@ def save_transaction():
     sync_transaction_line_items(new_transaction, data['tests'], data.get('prices', []))
     db.session.commit()
 
-    return jsonify({'success': True, 'message': 'Transaction and Visit recorded successfully!'})
+    return jsonify({
+        'success': True,
+        'id': new_visit.id,
+        'visit_id': new_visit.id,
+        'visit_code': new_visit.visit_id,
+        'message': 'Transaction and Visit recorded successfully!',
+    })
     
 @app.route('/api/visits', methods=['GET'])
 def get_all_visits():

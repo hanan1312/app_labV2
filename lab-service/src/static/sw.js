@@ -1,9 +1,14 @@
-const CACHE_NAME = 'helix-lab-v2';
+const CACHE_NAME = 'helix-lab-v3';
 const ASSETS_TO_CACHE = [
     '/index_lab.html',
+    '/static/results_entry.html',
+    '/results_entry.html',
     '/css/style.css',
     '/js/version.js',
+    '/js/config.js',
     '/js/script_lab.js',
+    '/static/js/results_entry.js',
+    '/js/results_entry.js',
     '/react/lab-islands.js',
     '/translations.json',
     '/static/translations.json',
@@ -51,6 +56,10 @@ self.addEventListener('fetch', (event) => {
                 const cached = await caches.match(req);
                 if (cached) return cached;
                 if (req.mode === 'navigate') {
+                    if (url.pathname.startsWith('/results-entry/')) {
+                        const rePage = (await caches.match('/static/results_entry.html')) || (await caches.match('/results_entry.html'));
+                        if (rePage) return rePage;
+                    }
                     const shell = await caches.match('/index_lab.html');
                     if (shell) return shell;
                 }

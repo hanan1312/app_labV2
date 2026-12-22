@@ -337,6 +337,48 @@ def _effective_ref_range(template, gender):
     return template.ref_low, template.ref_high, template.reference_range_text
 
 
+@reports_bp.route('/offline/results-bootstrap', methods=['GET'])
+def get_offline_results_bootstrap():
+    """Lightweight catalog of all LabTests and their TestParameterTemplates so the
+    Enter Results page can reconstruct any visit's full parameter form 100% offline
+    (even on plain HTTP servers where Service Workers are inactive, or for visits
+    booked while offline)."""
+    tests = LabTest.query.order_by(LabTest.id).all()
+    templates = (
+        TestParameterTemplate.query
+        .order_by(TestParameterTemplate.lab_test_id, TestParameterTemplate.display_order, TestParameterTemplate.id)
+        .all()
+    )
+    templates_by_test = {}
+    for tpl in templates:
+        templates_by_test.setdefault(str(tpl.lab_test_id), []).append({
+            'template_id': tpl.id,
+            'name': tpl.name,
+            'unit': tpl.unit,
+            'method': tpl.method,
+            'ref_low': tpl.ref_low,
+            'ref_high': tpl.ref_high,
+            'reference_range_text': tpl.reference_range_text,
+            'gender_specific': bool(tpl.gender_specific),
+            'male_ref_low': tpl.ref_low_male if tpl.gender_specific else None,
+            'male_ref_high': tpl.ref_high_male if tpl.gender_specific else None,
+            'female_ref_low': tpl.ref_low_female if tpl.gender_specific else None,
+            'female_ref_high': tpl.ref_high_female if tpl.gender_specific else None,
+            'relation_formula': tpl.relation_formula,
+            'absolute_count_formula': tpl.absolute_count_formula,
+            'absolute_count_unit': tpl.absolute_count_unit,
+            'absolute_ref_low': tpl.absolute_ref_low,
+            'absolute_ref_high': tpl.absolute_ref_high,
+        })
+    config = LabConfig.get_config()
+    return jsonify({
+        'tests': [{'id': lt.id, 'name': lt.name} for lt in tests],
+        'templates_by_test': templates_by_test,
+        'lab_name': config.lab_name or '',
+        'require_results_approval': bool(config.require_results_approval),
+    }), 200
+
+
 @reports_bp.route('/visits/<int:visit_id>/results-schema', methods=['GET'])
 def get_results_schema(visit_id):
     visit = PatientVisit.query.get(visit_id)
@@ -399,15 +441,24 @@ def get_results_schema(visit_id):
     }), 200
 
 
-@reports_bp.route('/visits/<int:visit_id>/results', methods=['POST'])
+@reports_bp.route('/visits/<visit_id>/results', methods=['POST'])
 def save_results(visit_id):
-    visit = PatientVisit.query.get(visit_id)
+    data = request.json or {}
+    visit = None
+    raw_vid = str(visit_id or '').strip()
+    if raw_vid.lstrip('-').isdigit():
+        num_vid = int(raw_vid)
+        if num_vid > 0:
+            visit = PatientVisit.query.get(num_vid)
+    if not visit and raw_vid:
+        visit = PatientVisit.query.filter_by(visit_id=raw_vid).first()
+    if not visit and data.get('_visit_code'):
+        visit = PatientVisit.query.filter_by(visit_id=str(data.get('_visit_code')).strip()).first()
     if not visit:
         return jsonify({'error': 'Visit not found'}), 404
     patient = Client.query.get(visit.patient_id)
     gender = patient.gender if patient else None
 
-    data = request.json or {}
     entries = data.get('results', [])
 
     # The results-entry form always submits the visit's full schema, so a fresh save fully

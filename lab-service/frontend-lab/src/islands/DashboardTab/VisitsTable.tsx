@@ -76,7 +76,9 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
             <button
               onClick={() =>
-                window.open(`/results-entry/${row.id}`, 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')
+                typeof window.openResultsEntry === 'function'
+                  ? window.openResultsEntry(row.id as number, row.visit_id)
+                  : window.open(`/results-entry/${row.id}`, 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')
               }
             >
               {t('alerts.btn_enter_results', '🧪 Enter Results')}
@@ -124,7 +126,9 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.printPDFReport(row.visit_id)}>{t('alerts.btn_print_report', '🖨️ Print Report')}</button>
             <button
               onClick={() =>
-                window.open(`/results-entry/${row.id}`, 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')
+                typeof window.openResultsEntry === 'function'
+                  ? window.openResultsEntry(row.id as number, row.visit_id)
+                  : window.open(`/results-entry/${row.id}`, 'EnterResults', 'width=1000,height=800,resizable=yes,scrollbars=yes')
               }
             >
               {t('alerts.btn_enter_results', '🧪 Enter Results')}

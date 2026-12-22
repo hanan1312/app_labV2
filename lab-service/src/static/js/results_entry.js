@@ -17,16 +17,140 @@ function t(key, fallback, vars) {
 // Standalone page (opened in a new window from the pending-samples "Enter Results" action).
 // Deliberately not part of script_lab.js's SPA — no shared state needed beyond the visit id.
 
-const visitId = window.location.pathname.split('/').filter(Boolean).pop();
+const visitId = (typeof window.__OFFLINE_VISIT_ID__ !== 'undefined' && window.__OFFLINE_VISIT_ID__ !== null)
+    ? String(window.__OFFLINE_VISIT_ID__)
+    : window.location.pathname.split('/').filter(Boolean).pop();
+const offlineVisitCodeHint = (typeof window.__OFFLINE_VISIT_CODE__ === 'string' && window.__OFFLINE_VISIT_CODE__)
+    ? window.__OFFLINE_VISIT_CODE__
+    : '';
 let schema = null;
+let isOfflinePageMode = Boolean(window.__OFFLINE_RESULTS_ENTRY_MODE__);
+
+function _isLikelyOffline() {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    try {
+        if (window.opener && !window.opener.closed && window.opener._offlineModeActive) return true;
+    } catch {}
+    return false;
+}
 
 async function apiFetch(url, options = {}) {
     options.headers = options.headers || {};
-    options.headers['X-App-Mode'] = 'lab';
+    options.headers['X-App-Mode'] = localStorage.getItem('app_workspace') || 'lab';
     if (options.body && !options.headers['Content-Type']) {
         options.headers['Content-Type'] = 'application/json';
     }
+
+    // Prefer the main app's offline-aware apiFetch when opened from the main dashboard/table
+    // so GET caching, IndexedDB sync-outbox queueing, optimistic updates, and Pending Sync all stay unified!
+    try {
+        if (window.opener && !window.opener.closed && typeof window.opener.apiFetch === 'function') {
+            return await window.opener.apiFetch(url, options);
+        }
+    } catch {}
+
+    // Standalone fallback (e.g. opened directly via Service Worker cache without opener)
+    if (_isLikelyOffline() && (!options.method || options.method.toUpperCase() === 'GET')) {
+        throw new TypeError('Offline');
+    }
     return fetch(url, options);
+}
+
+function _renderOfflineBanner(show, customText) {
+    let el = document.getElementById('re-offline-banner');
+    if (!show) {
+        if (el) el.remove();
+        return;
+    }
+    if (!el) {
+        el = document.createElement('div');
+        el.id = 're-offline-banner';
+        el.style.cssText = [
+            'margin: 0 0 18px',
+            'padding: 12px 16px',
+            'border-radius: 10px',
+            'background: rgba(245, 158, 11, 0.16)',
+            'border: 1px solid rgba(245, 158, 11, 0.5)',
+            'color: #fde68a',
+            'font-size: 13px',
+            'line-height: 1.5',
+            'display: flex',
+            'align-items: center',
+            'gap: 10px',
+        ].join(';');
+        const header = document.querySelector('.re-header');
+        if (header && header.parentNode) {
+            header.parentNode.insertBefore(el, header.nextSibling);
+        }
+    }
+    el.innerHTML = `<span style="font-size:18px;">📡</span><div><strong>Offline Cached Page</strong> — ${escapeHtml(
+        customText || 'Internet is currently unavailable. Enter and save results normally — they are stored locally and will automatically sync to the server and send to the patient as soon as internet returns.'
+    )}</div>`;
+}
+
+// Standalone IndexedDB helper in case this tab was opened without window.opener
+async function _standaloneLoadCachedSchema() {
+    try {
+        const ws = localStorage.getItem('app_workspace') || 'lab';
+        const db = await new Promise((resolve, reject) => {
+            const req = indexedDB.open('HelixOfflineDB', 2);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+        const readKey = (k) => new Promise((resolve) => {
+            try {
+                const tx = db.transaction('api-cache', 'readonly');
+                const r = tx.objectStore('api-cache').get(`${ws}:${k}`);
+                r.onsuccess = () => resolve(r.result ? r.result.data : null);
+                r.onerror = () => resolve(null);
+            } catch { resolve(null); }
+        });
+        const cachedSchema = await readKey(`/api/visits/${visitId}/results-schema`);
+        if (cachedSchema && cachedSchema.tests) return cachedSchema;
+
+        const visits = (await readKey('/api/visits')) || [];
+        const clients = (await readKey('/api/clients')) || [];
+        const boot = await readKey('/api/offline/results-bootstrap');
+        const visit = visits.find(v => String(v.id) === String(visitId) || (offlineVisitCodeHint && String(v.visit_id) === String(offlineVisitCodeHint)));
+        if (!visit) return null;
+        const patient = clients.find(c => Number(c.id) === Number(visit.patient_id));
+        const gender = (patient?.gender || '').toLowerCase();
+        const testsByName = new Map(((boot && boot.tests) || []).map(lt => [String(lt.name || '').toLowerCase(), lt]));
+        const tplMap = (boot && boot.templates_by_test) || {};
+        const names = Array.isArray(visit.tests) ? visit.tests : [];
+        const ids = Array.isArray(visit.test_ids) ? visit.test_ids : [];
+        const builtTests = names.filter(n => n && n !== 'None').map((name, idx) => {
+            const matched = testsByName.get(String(name).toLowerCase());
+            const labTestId = ids[idx] ?? (matched ? matched.id : idx + 1);
+            const rawTpls = tplMap[String(labTestId)] || [];
+            const params = rawTpls.map(tpl => {
+                let lo = tpl.ref_low, hi = tpl.ref_high, txt = tpl.reference_range_text;
+                if (gender === 'male' && (tpl.male_ref_low != null || tpl.male_ref_high != null)) {
+                    lo = tpl.male_ref_low; hi = tpl.male_ref_high;
+                    if (lo != null && hi != null) txt = `${lo} - ${hi}`;
+                } else if (gender === 'female' && (tpl.female_ref_low != null || tpl.female_ref_high != null)) {
+                    lo = tpl.female_ref_low; hi = tpl.female_ref_high;
+                    if (lo != null && hi != null) txt = `${lo} - ${hi}`;
+                }
+                return Object.assign({}, tpl, { ref_low: lo, ref_high: hi, reference_range_text: txt, result_value: '', absolute_count: '' });
+            });
+            return { lab_test_id: labTestId, test_name: name, comment: '', parameters: params };
+        });
+        return {
+            visit_id: visit.id,
+            visit_code: visit.visit_id || offlineVisitCodeHint || String(visitId),
+            status: visit.status || 'collected',
+            patient_name: visit.patient_name || (patient ? `${patient.first_name} ${patient.last_name}` : 'Patient'),
+            referred_by: visit.physician_name || 'Self',
+            date: visit.date || '',
+            tests: builtTests,
+            all_tests: names,
+            completed_tests: Array.isArray(visit.completed_tests) ? visit.completed_tests : [],
+            offline_cached: true,
+        };
+    } catch {
+        return null;
+    }
 }
 
 function escapeAttr(value) {
@@ -63,15 +187,59 @@ function absoluteRefRangeText(param) {
 }
 
 async function loadSchema() {
+    const loadFromOfflineCache = async () => {
+        try {
+            if (window.opener && !window.opener.closed && typeof window.opener.buildOfflineResultsSchema === 'function') {
+                const built = await window.opener.buildOfflineResultsSchema(visitId, offlineVisitCodeHint);
+                if (built) return built;
+            }
+        } catch {}
+        return await _standaloneLoadCachedSchema();
+    };
+
     try {
+        if (isOfflinePageMode || _isLikelyOffline() || Number(visitId) < 0) {
+            const cached = await loadFromOfflineCache();
+            if (cached) {
+                isOfflinePageMode = true;
+                schema = cached;
+                _renderOfflineBanner(true);
+                render();
+                return;
+            }
+        }
         const response = await apiFetch(`/api/visits/${visitId}/results-schema`);
-        if (!response.ok) {
-            document.getElementById('re-subtitle').textContent = 'Visit not found.';
+        if (response.ok) {
+            const json = await response.json();
+            if (json && Array.isArray(json.tests)) {
+                schema = json;
+                if (json.offline_cached || response.headers.get('X-Offline-Cache')) {
+                    isOfflinePageMode = true;
+                    _renderOfflineBanner(true);
+                }
+                render();
+                return;
+            }
+        }
+        // Fallback to offline schema builder if server/cache returned non-schema fallback
+        const fallback = await loadFromOfflineCache();
+        if (fallback) {
+            isOfflinePageMode = true;
+            schema = fallback;
+            _renderOfflineBanner(true);
+            render();
             return;
         }
-        schema = await response.json();
-        render();
+        document.getElementById('re-subtitle').textContent = 'Visit not found in server or offline cache.';
     } catch (error) {
+        const fallback = await loadFromOfflineCache();
+        if (fallback) {
+            isOfflinePageMode = true;
+            schema = fallback;
+            _renderOfflineBanner(true);
+            render();
+            return;
+        }
         document.getElementById('re-subtitle').textContent = 'Error loading visit: ' + error.message;
     }
 }
@@ -371,20 +539,114 @@ function collectFormData() {
 // immediately (see saveLayout() below).
 let currentPreviewBlobUrl = null;
 
+function _buildOfflineReportPreviewHtml(payload, isSaved) {
+    const byTest = new Map();
+    (payload.results || []).forEach((r) => {
+        const list = byTest.get(r.test_name) || [];
+        list.push(r);
+        byTest.set(r.test_name, list);
+    });
+    const sectionsHtml = (schema.tests || []).map((tItem) => {
+        const rows = byTest.get(tItem.test_name) || [];
+        if (!rows.length) return '';
+        const trs = rows.map((r) => `
+            <tr>
+                <td style="padding:8px 10px; border-bottom:1px solid #e2e8f0; font-weight:600;">${escapeHtml(r.name)}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid #e2e8f0; font-weight:700; color:#0f172a;">${escapeHtml(r.result_value)}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid #e2e8f0; color:#475569;">${escapeHtml(r.unit || '-')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid #e2e8f0; color:#475569;">${escapeHtml(r.reference_range_text || '-')}</td>
+                <td style="padding:8px 10px; border-bottom:1px solid #e2e8f0; color:#475569;">${escapeHtml(r.absolute_count || '-')}</td>
+            </tr>
+        `).join('');
+        const comment = (payload.comments || {})[tItem.lab_test_id] || '';
+        return `
+            <div style="margin-bottom:18px;">
+                <h4 style="margin:0 0 8px; padding:6px 10px; background:#0f172a; color:#5cbdb9; border-radius:6px; font-size:13px; text-transform:uppercase;">${escapeHtml(tItem.test_name)}</h4>
+                <table style="width:100%; border-collapse:collapse; font-size:13px;">
+                    <thead>
+                        <tr style="background:#f1f5f9; color:#334155; text-align:left;">
+                            <th style="padding:7px 10px;">Parameter</th>
+                            <th style="padding:7px 10px;">Result</th>
+                            <th style="padding:7px 10px;">Unit</th>
+                            <th style="padding:7px 10px;">Ref. Range</th>
+                            <th style="padding:7px 10px;">Absolute Count</th>
+                        </tr>
+                    </thead>
+                    <tbody>${trs}</tbody>
+                </table>
+                ${comment ? `<div style="margin-top:8px; padding:8px 10px; background:#f8fafc; border-left:3px solid #5cbdb9; font-size:12px; color:#334155;"><strong>Comment:</strong> ${escapeHtml(comment)}</div>` : ''}
+            </div>
+        `;
+    }).join('');
+
+    return `
+        <div id="re-offline-report-sheet" style="background:#ffffff; color:#0f172a; border-radius:12px; padding:24px; box-shadow:0 8px 28px rgba(0,0,0,0.35);">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #0f172a; padding-bottom:12px; margin-bottom:16px; flex-wrap:wrap; gap:10px;">
+                <div>
+                    <div style="font-size:18px; font-weight:800; color:#0f172a;">Laboratory Report ${isSaved ? '(Cached — Pending Sync)' : '(Offline Preview)'}</div>
+                    <div style="font-size:13px; color:#475569; margin-top:4px;">
+                        <strong>Patient:</strong> ${escapeHtml(schema.patient_name)} &nbsp;|&nbsp;
+                        <strong>Visit:</strong> ${escapeHtml(schema.visit_code)} &nbsp;|&nbsp;
+                        <strong>Date:</strong> ${escapeHtml(formatCairoDateTime(schema.date, false))}
+                    </div>
+                </div>
+                <span style="padding:4px 10px; border-radius:99px; background:#fef3c7; color:#92400e; font-size:11px; font-weight:700;">
+                    ${isSaved ? '⏳ Saved Offline · Auto-sends when online' : '👁️ Offline Preview'}
+                </span>
+            </div>
+            ${sectionsHtml || '<p style="color:#64748b; text-align:center; padding:20px;">Enter at least one result value to preview.</p>'}
+        </div>
+    `;
+}
+
+function printOfflinePreview() {
+    const sheet = document.getElementById('re-offline-report-sheet');
+    if (!sheet) { window.print(); return; }
+    const w = window.open('', '_blank', 'width=900,height=750');
+    if (!w) { window.print(); return; }
+    w.document.open();
+    w.document.write(`<!DOCTYPE html><html><head><title>Lab Report Preview</title><style>body{font-family:system-ui,sans-serif;padding:24px;margin:0;}</style></head><body>${sheet.outerHTML}</body></html>`);
+    w.document.close();
+    setTimeout(() => { try { w.focus(); w.print(); } catch {} }, 150);
+}
+
 async function previewReport() {
     const panel = document.getElementById('re-preview-panel');
     if (!panel) return;
+    const payload = collectFormData();
+
+    if (isOfflinePageMode || _isLikelyOffline() || Number(visitId) < 0) {
+        panel.innerHTML = `
+            <div class="re-preview-bar">
+                <strong style="color: var(--teal);">👁️ Offline Report Preview — not saved yet</strong>
+                <div style="display:flex; gap:8px;">
+                    <button class="re-btn re-btn-primary" onclick="printOfflinePreview()">🖨️ Print Preview</button>
+                    <button class="re-btn re-btn-ghost" onclick="closePreview()">✕ Close Preview</button>
+                </div>
+            </div>
+            ${_buildOfflineReportPreviewHtml(payload, false)}
+        `;
+        return;
+    }
+
     panel.innerHTML = '<p class="re-empty" style="padding: 10px 0;">Generating preview…</p>';
 
     try {
-        const payload = collectFormData();
         const response = await apiFetch(`/api/visits/${visitId}/results/preview`, {
             method: 'POST',
             body: JSON.stringify(payload),
         });
-        if (!response.ok) {
-            const body = await response.json().catch(() => ({}));
-            panel.innerHTML = `<p class="re-empty" style="padding: 10px 0;">Could not generate preview: ${escapeHtml(body.error || 'unknown error')}</p>`;
+        if (!response.ok || response.headers.get('X-Offline-Queued')) {
+            panel.innerHTML = `
+                <div class="re-preview-bar">
+                    <strong style="color: var(--teal);">👁️ Offline Report Preview — not saved yet</strong>
+                    <div style="display:flex; gap:8px;">
+                        <button class="re-btn re-btn-primary" onclick="printOfflinePreview()">🖨️ Print Preview</button>
+                        <button class="re-btn re-btn-ghost" onclick="closePreview()">✕ Close Preview</button>
+                    </div>
+                </div>
+                ${_buildOfflineReportPreviewHtml(payload, false)}
+            `;
             return;
         }
         const blob = await response.blob();
@@ -404,7 +666,16 @@ async function previewReport() {
             <iframe class="re-preview-frame" src="${currentPreviewBlobUrl}"></iframe>
         `;
     } catch (error) {
-        panel.innerHTML = `<p class="re-empty" style="padding: 10px 0;">Error generating preview: ${escapeHtml(error.message)}</p>`;
+        panel.innerHTML = `
+            <div class="re-preview-bar">
+                <strong style="color: var(--teal);">👁️ Offline Report Preview — not saved yet</strong>
+                <div style="display:flex; gap:8px;">
+                    <button class="re-btn re-btn-primary" onclick="printOfflinePreview()">🖨️ Print Preview</button>
+                    <button class="re-btn re-btn-ghost" onclick="closePreview()">✕ Close Preview</button>
+                </div>
+            </div>
+            ${_buildOfflineReportPreviewHtml(payload, false)}
+        `;
     }
 }
 
@@ -417,15 +688,83 @@ function closePreview() {
     if (panel) panel.innerHTML = '';
 }
 
+async function _standaloneQueueOfflineResults(payload) {
+    const ws = localStorage.getItem('app_workspace') || 'lab';
+    const db = await new Promise((resolve, reject) => {
+        const req = indexedDB.open('HelixOfflineDB', 2);
+        req.onupgradeneeded = (ev) => {
+            const d = ev.target.result;
+            if (!d.objectStoreNames.contains('sync-outbox')) d.createObjectStore('sync-outbox', { autoIncrement: true });
+            if (!d.objectStoreNames.contains('api-cache')) d.createObjectStore('api-cache', { keyPath: 'key' });
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+    });
+    await new Promise((resolve, reject) => {
+        const tx = db.transaction('sync-outbox', 'readwrite');
+        tx.objectStore('sync-outbox').add({
+            url: `/api/visits/${visitId}/results`,
+            method: 'POST',
+            body: payload,
+            workspace: ws,
+            timestamp: Date.now(),
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+    });
+}
+
+function showOfflineQueuedSuccess(payload) {
+    _renderOfflineBanner(
+        true,
+        'Results are safely cached offline! As soon as internet returns, they will automatically upload to the server, generate the official PDF, and send to the patient.'
+    );
+    document.getElementById('re-subtitle').textContent =
+        `⏳ Results saved in offline cache (${(payload.results || []).length} parameter(s)) — waiting for internet to sync & send.`;
+
+    const content = document.getElementById('re-content');
+    content.innerHTML = `
+        <div class="re-preview-bar" style="flex-wrap:wrap;">
+            <a class="re-btn re-btn-ghost" href="/" onclick="returnToDashboard(event)">&larr; Back to Dashboard</a>
+            <div style="display:flex; gap:10px; flex-wrap:wrap;">
+                <button class="re-btn re-btn-ghost" onclick="loadSchema()">✏️ Edit Cached Results</button>
+                <button class="re-btn re-btn-primary" onclick="printOfflinePreview()">🖨️ Print Offline Copy</button>
+            </div>
+        </div>
+        ${_buildOfflineReportPreviewHtml(payload, true)}
+    `;
+}
+
 async function saveResults() {
     const { results, comments } = collectFormData();
+    const requestPayload = {
+        results,
+        comments,
+        _visit_code: schema?.visit_code || offlineVisitCodeHint || '',
+        _patient_name: schema?.patient_name || '',
+    };
 
     try {
         const response = await apiFetch(`/api/visits/${visitId}/results`, {
             method: 'POST',
-            body: JSON.stringify({ results, comments }),
+            body: JSON.stringify(requestPayload),
         });
         const body = await response.json();
+        if (body && body.offline_queued) {
+            if (window.opener && !window.opener.closed) {
+                if (typeof window.opener.refreshAfterResultsEntry === 'function') {
+                    window.opener.refreshAfterResultsEntry();
+                }
+                if (typeof window.opener.showAlert === 'function') {
+                    window.opener.showAlert(
+                        `🧪 Results for ${schema?.patient_name || 'Patient'} saved in offline cache — will sync & send automatically when internet returns!`,
+                        'warn'
+                    );
+                }
+            }
+            showOfflineQueuedSuccess(requestPayload);
+            return;
+        }
         if (!response.ok || !body.success) {
             alert(t('re_save_failed', 'Failed to save results: {msg}', {msg: body.error || t('hr_unknown_error', 'unknown error')}));
             return;
@@ -457,6 +796,12 @@ async function saveResults() {
 
         showSuccess(body, messagingResult);
     } catch (error) {
+        // Standalone network failure fallback -> queue directly in HelixOfflineDB!
+        try {
+            await _standaloneQueueOfflineResults(requestPayload);
+            showOfflineQueuedSuccess(requestPayload);
+            return;
+        } catch {}
         alert(t('re_save_error', 'Error saving results: {msg}', {msg: error.message}));
     }
 }
