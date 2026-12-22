@@ -7,6 +7,7 @@ const ASSETS_TO_CACHE = [
     '/js/version.js',
     '/js/config.js',
     '/js/script_lab.js',
+    '/static/js/ar_ui_translator.js',
     '/static/js/results_entry.js',
     '/js/results_entry.js',
     '/react/lab-islands.js',

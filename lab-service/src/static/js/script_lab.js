@@ -731,11 +731,19 @@ function changeLanguage(lang) {
     currentLang = lang;
     localStorage.setItem('app_lang', lang); // Save preference
     applyTranslations(lang);
+    try {
+        window.dispatchEvent(new CustomEvent('lab:language-changed', { detail: { lang } }));
+    } catch {}
 }
 
 // 3. The Engine: Swap the text in the DOM
 function applyTranslations(lang) {
-    if (!translations[lang]) return;
+    if (!translations[lang]) {
+        if (typeof window.applyArabicUiTranslations === 'function') {
+            window.applyArabicUiTranslations(lang);
+        }
+        return;
+    }
 
     // Set Right-to-Left for Arabic, Left-to-Right for English
     document.body.dir = lang === 'AR' ? 'rtl' : 'ltr';
@@ -771,6 +779,10 @@ function applyTranslations(lang) {
             }
         }
     });
+
+    if (typeof window.applyArabicUiTranslations === 'function') {
+        window.applyArabicUiTranslations(lang);
+    }
 }
 
 // --- Dynamic (runtime-composed) string translations — toast/alert/confirm messages built

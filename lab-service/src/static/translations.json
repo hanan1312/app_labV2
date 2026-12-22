@@ -67,7 +67,17 @@
       "latest_clients": "Latest Registered Clients",
       "most_demanded_tests": "Most Demanded Tests",
       "click_for_financials": "Click for Financials ➔",
-      "unfinished_reports_only": "Unfinished Reports Only"
+      "unfinished_reports_only": "Unfinished Reports Only",
+      "builtin_fin_graphs": "Financial Intelligence Graphs",
+      "create_new_in_fin": "Create Custom Graph in Financials ➔",
+      "custom_fin_graphs": "Your Custom Financial Graphs",
+      "customize_graphs": "Customize Graphs",
+      "customize_graphs_sub": "Choose which Financial graphs (built-in or custom) appear on the Main Dashboard, or hide/restore the default chart.",
+      "customize_graphs_title": "Customize Main Dashboard Graphs",
+      "default_chart_section": "Default Dashboard Chart",
+      "open_financials": "Financials ➔",
+      "pinned_range": "Time Range for Pinned Financial Graphs",
+      "restore_default_graph": "Restore Default Graph"
     },
     "patients": {
       "title": "Patient Directory",
@@ -107,7 +117,8 @@
       "patient": "Patient",
       "date": "Date",
       "amount": "Amount",
-      "actions": "Actions"
+      "actions": "Actions",
+      "latest_activity": "Latest Activity"
     },
     "status": {
       "registered": "Registered",
@@ -118,7 +129,9 @@
       "finished_send_failed": "Finished (Failed to Send)",
       "collected": "Sample Collected",
       "collected_short": "Collected",
-      "awaiting_approval": "Waiting for Approval"
+      "awaiting_approval": "Waiting for Approval",
+      "delivered_link": "Delivered (Link)",
+      "partially_delivered": "Partially Delivered"
     },
     "actions": {
       "view_details": "View Details",
@@ -145,7 +158,16 @@
       "upload": "Upload",
       "back": "Back",
       "search": "Search",
-      "edit": "Edit"
+      "edit": "Edit",
+      "close": "Close",
+      "discard": "Discard",
+      "done": "Done",
+      "refresh": "Refresh",
+      "resend": "Resend",
+      "resend_results_hint": "Resend results notification to patient via WhatsApp/SMS",
+      "retry_send": "Retry Send",
+      "retry_send_hint": "Retry sending WhatsApp/SMS notification",
+      "save_test_and_params": "Save Test & Parameters"
     },
     "forms": {
       "test_name": "Test Name",
@@ -308,7 +330,8 @@
       "theme_arctic_desc": "Crisp clinical alabaster & frosted white cards with sapphire-teal depth.",
       "theme_ivory_name": "Champagne Ivory",
       "theme_ivory_desc": "Warm porcelain & linen tones accented with burgundy rose and burnished bronze.",
-      "save_permissions": "Save Permissions"
+      "save_permissions": "Save Permissions",
+      "lab_identity_desc": "Live preview of your laboratory name, description, logo, and page background as they appear across the app and login screen."
     },
     "modals": {
       "add_test": "Add New Test",
@@ -400,12 +423,32 @@
       "tab_unpaid": "Unpaid",
       "no_unpaid": "Zero unpaid balances in this period!",
       "add_custom_graph": "+ Custom Graph",
-      "restore_defaults": "Restore Defaults"
+      "restore_defaults": "Restore Defaults",
+      "add_first_graph": "+ Add Your First Graph",
+      "add_first_graph_hint": "Choose any financial relation, chart type, and custom axis labels — preview it right inside this frame, then confirm to add it.",
+      "configure_new_graph": "+ Configure New Graph",
+      "configure_new_graph_hint": "Build a new custom graph and preview it right here before confirming it into your graphs.",
+      "confirm_add_graph": "Confirm & Add to Graphs",
+      "graph_confirmed_added": "Graph confirmed and added to your Financial graphs!",
+      "graph_staged_preview": "Graph ready in preview frame — review it and click Confirm to add to your graphs!",
+      "load_more_graphs": "Load More Graphs",
+      "pinned_to_dashboard": "Graph pinned to Main Dashboard!",
+      "preview_confirm_badge": "Preview · Click Confirm to Add",
+      "section_add_graph": "Add & Configure New Graph",
+      "section_add_graph_sub": "Build a custom graph by choosing any financial relation, chart type, and axis labels — preview it here before confirming.",
+      "section_cards": "Financial Summary & KPI Cards",
+      "section_cards_sub": "Headline daily, monthly, and yearly revenue alongside key performance metrics for the selected period",
+      "section_configured_graphs": "Configured Graphs",
+      "section_configured_graphs_sub": "Displays 5 graphs per batch to keep memory usage low. Click Load More below to render additional graphs.",
+      "show_less_graphs": "Show Less (Back to 5)",
+      "staged_preview_desc": "Review your configured graph below. Click Confirm to add it to your Financial graphs, or Edit to adjust relations & axes.",
+      "unpinned_from_dashboard": "Graph removed from Main Dashboard."
     },
     "tests": {
       "title": "Test Directory",
       "subtitle": "Manage available laboratory tests and pricing",
-      "search_placeholder": "Search tests by name or sample type..."
+      "search_placeholder": "Search tests by name or sample type...",
+      "panel_search_placeholder": "Search tests by name or sample type..."
     },
     "results": {
       "title": "Delivered Results History",
@@ -851,7 +894,13 @@
       "visits_delete_partial": "Deleted {ok}; {failed} failed: {msg}",
       "tests_imported_with_params": "Successfully imported {count} tests and {paramCount} parameter(s)!",
       "tests_delete_partial": "Deleted {ok} test(s); {failed} failed: {msg}",
-      "skin_config_screens_disabled": "skins.json: {list} — auto-disabled because something they depend on is missing. Check the file if this is unexpected."
+      "skin_config_screens_disabled": "skins.json: {list} — auto-disabled because something they depend on is missing. Check the file if this is unexpected.",
+      "awaiting_admin_confirm_short": "Needs confirmation first",
+      "awaiting_bill_confirmation_title": "Waiting for Admin or an authorized user to confirm this bill before it can be marked Delivered.",
+      "awaiting_confirm_suffix": " (confirm first)",
+      "confirm_auth_only_suffix": " (authorized only)",
+      "confirm_warehouse_bills_permission": "Confirm Warehouse Bills (Approve Requested Bills)",
+      "test_and_params_saved": "Test & {count} parameter(s) saved to database!"
     },
     "price_check": {
       "title": "Check Tests Total Price",
@@ -1030,7 +1079,12 @@
       "message_preview": "Live Message Preview",
       "show_msg_in_pairing_toggle": "Show custom client message in the Pairing window for authorized users",
       "show_msg_in_pairing_hint": "Master control: when enabled, users who have WhatsApp Pairing permission can also view and edit this client message inside the topbar pairing window.",
-      "message_saved": "Custom client message saved!"
+      "message_saved": "Custom client message saved!",
+      "api_key_v1": "X-API-Key (Live Key)",
+      "api_mode": "WhatsApp Service API Mode",
+      "gateway_base_url": "WhatsApp Gateway Base URL",
+      "pairing_url": "External QR Pairing Page URL (Optional)",
+      "sender_paired_note": "Messages are sent automatically from the WhatsApp account paired in your WhatsApp service — no separate sender phone number is needed."
     },
     "cameras": {
       "topbar_btn": "Cameras",
@@ -1182,7 +1236,8 @@
       "relock_btn": "Lock Shift",
       "submitted_ok": "Shift closed & locked! Summary and variance comparison are now visible below.",
       "updated_ok": "Shift close updated and re-locked!",
-      "comment_added": "Feedback comment saved!"
+      "comment_added": "Feedback comment saved!",
+      "edit_requested_ok": "Edit request sent to Admin. Once approved, the Edit button will unlock."
     }
   },
   "AR": {
@@ -1253,7 +1308,17 @@
       "latest_clients": "أحدث العملاء المسجلين",
       "most_demanded_tests": "أكثر التحاليل طلباً",
       "click_for_financials": "اضغط للانتقال للماليات ➔",
-      "unfinished_reports_only": "التقارير غير المكتملة فقط"
+      "unfinished_reports_only": "التقارير غير المكتملة فقط",
+      "builtin_fin_graphs": "رسوم التحليلات المالية",
+      "create_new_in_fin": "إنشاء رسم بياني مخصص في المالية ⬅",
+      "custom_fin_graphs": "رسومك البيانية المالية المخصصة",
+      "customize_graphs": "تخصيص الرسوم البيانية",
+      "customize_graphs_sub": "اختر الرسوم البيانية المالية (الافتراضية أو المخصصة) التي تظهر في لوحة التحكم الرئيسية، أو أخفِ/استعد الرسم الافتراضي.",
+      "customize_graphs_title": "تخصيص رسوم لوحة التحكم الرئيسية",
+      "default_chart_section": "الرسم البياني الافتراضي للوحة التحكم",
+      "open_financials": "المالية ⬅",
+      "pinned_range": "الفترة الزمنية للرسوم المالية المثبّتة",
+      "restore_default_graph": "استعادة الرسم الافتراضي"
     },
     "patients": {
       "title": "ملف المرضى",
@@ -1293,7 +1358,8 @@
       "patient": "المريض",
       "date": "التاريخ",
       "amount": "المبلغ",
-      "actions": "الإجراءات"
+      "actions": "الإجراءات",
+      "latest_activity": "آخر نشاط"
     },
     "status": {
       "registered": "مسجل",
@@ -1304,7 +1370,9 @@
       "finished_send_failed": "مكتمل (فشل الإرسال)",
       "collected": "تم سحب العينة",
       "collected_short": "تم السحب",
-      "awaiting_approval": "بانتظار الموافقة"
+      "awaiting_approval": "بانتظار الموافقة",
+      "delivered_link": "تم التسليم (رابط)",
+      "partially_delivered": "تم التسليم جزئياً"
     },
     "actions": {
       "view_details": "عرض التفاصيل",
@@ -1331,7 +1399,16 @@
       "upload": "رفع",
       "back": "رجوع",
       "search": "بحث",
-      "edit": "تعديل"
+      "edit": "تعديل",
+      "close": "إغلاق",
+      "discard": "تجاهل",
+      "done": "تم",
+      "refresh": "تحديث",
+      "resend": "إعادة إرسال",
+      "resend_results_hint": "إعادة إرسال إشعار النتائج للمريض عبر واتساب/رسالة نصية",
+      "retry_send": "إعادة محاولة الإرسال",
+      "retry_send_hint": "إعادة محاولة إرسال إشعار واتساب/رسالة نصية",
+      "save_test_and_params": "حفظ التحليل والمعايير"
     },
     "forms": {
       "test_name": "اسم التحليل",
@@ -1494,7 +1571,8 @@
       "theme_arctic_desc": "واجهة نهارية ناصعة ببطاقات بيضاء مصقولة وألوان تركوازية واضحة.",
       "theme_ivory_name": "العاجي الدافئ والبرونز (فاتح)",
       "theme_ivory_desc": "خلفية عاجية دافئة وبطاقات بورسلين ناعمة بلمسات عنابية وبرونزية راقية.",
-      "save_permissions": "حفظ الصلاحيات"
+      "save_permissions": "حفظ الصلاحيات",
+      "lab_identity_desc": "معاينة مباشرة لاسم المعمل والوصف والشعار وخلفية الصفحة كما تظهر في التطبيق وشاشة تسجيل الدخول."
     },
     "modals": {
       "add_test": "إضافة تحليل جديد",
@@ -1586,12 +1664,32 @@
       "tab_unpaid": "المتبقي",
       "no_unpaid": "لا توجد أي مبالغ متبقية في هذه الفترة!",
       "add_custom_graph": "+ رسم بياني مخصص",
-      "restore_defaults": "استعادة الافتراضي"
+      "restore_defaults": "استعادة الافتراضي",
+      "add_first_graph": "+ أضف أول رسم بياني لك",
+      "add_first_graph_hint": "اختر أي علاقة مالية ونوع الرسم وتسميات المحاور — عاينه داخل هذا الإطار ثم اضغط تأكيد لإضافته.",
+      "configure_new_graph": "+ إعداد رسم بياني جديد",
+      "configure_new_graph_hint": "أنشئ رسماً بيانياً مخصصاً وعاينه هنا قبل تأكيد إضافته إلى رسومك.",
+      "confirm_add_graph": "تأكيد وإضافة إلى الرسوم",
+      "graph_confirmed_added": "تم تأكيد الرسم البياني وإضافته إلى الرسوم المالية!",
+      "graph_staged_preview": "الرسم جاهز للمعاينة داخل الإطار — راجعه واضغط تأكيد لإضافته!",
+      "load_more_graphs": "تحميل المزيد من الرسوم",
+      "pinned_to_dashboard": "تم تثبيت الرسم البياني في لوحة التحكم الرئيسية!",
+      "preview_confirm_badge": "معاينة · اضغط تأكيد للإضافة",
+      "section_add_graph": "إضافة وإعداد رسم بياني جديد",
+      "section_add_graph_sub": "أنشئ رسماً بيانياً مخصصاً باختيار أي علاقة مالية ونوع رسم وتسميات محاور — عاينه هنا قبل التأكيد.",
+      "section_cards": "ملخص الأداء وبطاقات المؤشرات المالية",
+      "section_cards_sub": "ملخص الإيرادات اليومية والشهرية والسنوية إلى جانب مؤشرات الأداء الرئيسية للفترة المحددة",
+      "section_configured_graphs": "الرسوم البيانية المهيأة",
+      "section_configured_graphs_sub": "يعرض 5 رسوم بيانية في كل دفعة لتوفير الذاكرة. اضغط تحميل المزيد بالأسفل لعرض رسوم إضافية.",
+      "show_less_graphs": "عرض أقل (العودة إلى 5)",
+      "staged_preview_desc": "راجع الرسم المهيأ أدناه. اضغط تأكيد لإضافته إلى الرسوم المالية، أو تعديل لتغيير العلاقات والمحاور.",
+      "unpinned_from_dashboard": "تمت إزالة الرسم البياني من لوحة التحكم الرئيسية."
     },
     "tests": {
       "title": "فسم التحاليل",
       "subtitle": "إدارة التحالبل الطبية: تعديل و إضافة جديد و تحديد الأسعار",
-      "search_placeholder": "ابحث عن التحاليل بالاسم أو نوع العينة..."
+      "search_placeholder": "ابحث عن التحاليل بالاسم أو نوع العينة...",
+      "panel_search_placeholder": "ابحث في التحاليل بالاسم أو نوع العينة..."
     },
     "results": {
       "title": "ملف التقارير الطبية المرسلة",
@@ -2037,7 +2135,13 @@
       "visits_delete_partial": "تم حذف {ok}؛ فشل حذف {failed}: {msg}",
       "tests_imported_with_params": "تم استيراد {count} تحليل و {paramCount} معيار بنجاح!",
       "tests_delete_partial": "تم حذف {ok} تحليل؛ فشل حذف {failed}: {msg}",
-      "skin_config_screens_disabled": "skins.json: {list} — تم تعطيلها تلقائيًا بسبب فقدان عنصر تعتمد عليه. راجع الملف إذا لم يكن هذا مقصودًا."
+      "skin_config_screens_disabled": "skins.json: {list} — تم تعطيلها تلقائيًا بسبب فقدان عنصر تعتمد عليه. راجع الملف إذا لم يكن هذا مقصودًا.",
+      "awaiting_admin_confirm_short": "بانتظار التأكيد أولاً",
+      "awaiting_bill_confirmation_title": "بانتظار قيام المدير أو مستخدم مخوّل بتأكيد هذه الفاتورة قبل تحديدها كـ «تم التسليم».",
+      "awaiting_confirm_suffix": " (يلزم التأكيد أولاً)",
+      "confirm_auth_only_suffix": " (للمخوّلين فقط)",
+      "confirm_warehouse_bills_permission": "تأكيد فواتير المخزن (اعتماد الفواتير المطلوبة)",
+      "test_and_params_saved": "تم حفظ التحليل وعدد {count} معيار في قاعدة البيانات!"
     },
     "price_check": {
       "title": "حساب إجمالي سعر التحاليل",
@@ -2216,7 +2320,12 @@
       "message_preview": "معاينة الرسالة",
       "show_msg_in_pairing_toggle": "إظهار رسالة العملاء المخصصة في نافذة ربط الجهاز للمستخدمين المصرح لهم",
       "show_msg_in_pairing_hint": "تحكم الماستر: عند التفعيل يمكن للمستخدمين المصرح لهم بربط واتساب عرض وتعديل رسالة العملاء من داخل نافذة الربط.",
-      "message_saved": "تم حفظ رسالة العملاء المخصصة!"
+      "message_saved": "تم حفظ رسالة العملاء المخصصة!",
+      "api_key_v1": "مفتاح API المباشر (X-API-Key)",
+      "api_mode": "وضع واجهة خدمة واتساب (API)",
+      "gateway_base_url": "رابط بوابة واتساب الأساسي",
+      "pairing_url": "رابط صفحة ربط QR الخارجية (اختياري)",
+      "sender_paired_note": "يتم إرسال الرسائل تلقائياً من حساب واتساب المرتبط في خدمتك — لا حاجة لإدخال رقم مرسل منفصل."
     },
     "cameras": {
       "topbar_btn": "الكاميرات",
@@ -2368,7 +2477,8 @@
       "relock_btn": "إعادة قفل الشفت",
       "submitted_ok": "تم تقفيل الشفت بنجاح! يظهر الآن ملخص النظام والموظف والفروقات بالأسفل.",
       "updated_ok": "تم تحديث تقفيل الشفت وإعادة قفله بنجاح!",
-      "comment_added": "تم حفظ التعليق بنجاح!"
+      "comment_added": "تم حفظ التعليق بنجاح!",
+      "edit_requested_ok": "تم إرسال طلب التعديل إلى المدير. فور الموافقة سيتم فتح زر التعديل."
     }
   }
 }

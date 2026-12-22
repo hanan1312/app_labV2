@@ -42,18 +42,30 @@ export function useTranslations() {
   }, []);
 
   useEffect(() => {
-    // #language-selector lives in the still-vanilla page shell and calls the vanilla
-    // changeLanguage(), which only updates localStorage + re-runs applyTranslations() over
-    // [data-i18n] elements — it has no notion of React islands. Listening for the same
-    // change event is how an island picks up a language switch without a page reload.
     const select = document.getElementById('language-selector');
     const onChange = () => setLang(readLang());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'app_lang') setLang(readLang());
+    };
     select?.addEventListener('change', onChange);
-    return () => select?.removeEventListener('change', onChange);
+    window.addEventListener('lab:language-changed', onChange);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      select?.removeEventListener('change', onChange);
+      window.removeEventListener('lab:language-changed', onChange);
+      window.removeEventListener('storage', onStorage);
+    };
   }, []);
 
   function t(path: string, fallback: string, vars?: Record<string, string | number>): string {
-    let template = lookup(translations?.[lang], path) ?? fallback;
+    const found = lookup(translations?.[lang], path);
+    let template = found ?? fallback;
+    if (!found && lang === 'AR') {
+      const tr = (window as unknown as { translateUiPhraseToAr?: (s: string) => string }).translateUiPhraseToAr;
+      if (typeof tr === 'function') {
+        template = tr(template);
+      }
+    }
     if (vars) {
       for (const key of Object.keys(vars)) {
         template = template.split(`{${key}}`).join(String(vars[key]));
