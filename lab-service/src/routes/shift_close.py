@@ -1,10 +1,16 @@
 import json
+import re
+import threading
+import time
 from flask import Blueprint, current_app, jsonify, request, session
 from sqlalchemy import or_
 
-from src.models.shift_close import ShiftClose
-from src.models.user import AdminNotification, Payment, TransactionList, db
-from src.models.junctions import UserPermission
+from src.models.shift_close import ShiftClose, DayCloseRecord
+from src.models.user import (
+    AdminNotification, Payment, TransactionList, PatientVisit, LabReferral, LabTest, db,
+)
+from src.models.lab_config import LabConfig
+from src.models.junctions import UserPermission, VisitTest
 from src.utils.access_control import is_session_master
 from src.utils.audit import log_activity
 from src.utils.timezone import now_cairo, utc_to_cairo
@@ -156,17 +162,35 @@ def list_shift_closes():
     current_user = session.get('username') or ''
     is_admin = _is_admin_or_master()
 
+    # Only show ACTIVE (unclosed) shifts in the upper section — once Admin/System closes the day,
+    # shifts move into the archived DayCloseRecord expandable card and the upper section resets!
     shifts = (
-        ShiftClose.query.filter_by(shift_date=shift_date)
+        ShiftClose.query.filter(
+            ShiftClose.day_close_id.is_(None),
+            ShiftClose.shift_date == shift_date,
+        )
         .order_by(ShiftClose.shift_number.asc(), ShiftClose.id.asc())
         .all()
     )
 
-    # Determine start time for the next open shift on this date
-    last_closed_at = shifts[-1].closed_at if shifts else f'{shift_date} 00:00:00'
+    # Also check the last DayCloseRecord closed on this date so the next shift window starts after it
+    last_day_close = (
+        DayCloseRecord.query.filter_by(close_date=shift_date)
+        .order_by(DayCloseRecord.id.desc())
+        .first()
+    )
+
+    if shifts:
+        last_closed_at = shifts[-1].closed_at
+    elif last_day_close and last_day_close.closed_at:
+        last_closed_at = last_day_close.closed_at
+    else:
+        last_closed_at = f'{shift_date} 00:00:00'
+
     now_str = now_cairo().strftime('%Y-%m-%d %H:%M:%S')
     live_end = now_str if shift_date == today_str else f'{shift_date} 23:59:59'
     live_totals = _compute_shift_system_totals(shift_date, last_closed_at, live_end, shift_username=current_user)
+    cfg = LabConfig.get_config()
 
     return jsonify({
         'date': shift_date,
@@ -177,6 +201,7 @@ def list_shift_closes():
         'next_shift_number': (shifts[-1].shift_number + 1) if shifts else 1,
         'next_shift_started_at': last_closed_at,
         'live_preview': live_totals,
+        'auto_day_close_time': cfg.auto_day_close_time or '',
         'shifts': [s.to_dict() for s in shifts],
     })
 
@@ -194,12 +219,25 @@ def submit_shift_close():
     closed_at = now_c.strftime('%Y-%m-%d %H:%M:%S') if shift_date == today_str else f'{shift_date} 23:59:59'
 
     existing = (
-        ShiftClose.query.filter_by(shift_date=shift_date)
+        ShiftClose.query.filter(
+            ShiftClose.day_close_id.is_(None),
+            ShiftClose.shift_date == shift_date,
+        )
         .order_by(ShiftClose.shift_number.desc(), ShiftClose.id.desc())
         .first()
     )
+    last_day_close = (
+        DayCloseRecord.query.filter_by(close_date=shift_date)
+        .order_by(DayCloseRecord.id.desc())
+        .first()
+    )
     shift_number = (existing.shift_number + 1) if existing else 1
-    shift_started_at = existing.closed_at if existing and existing.closed_at else f'{shift_date} 00:00:00'
+    if existing and existing.closed_at:
+        shift_started_at = existing.closed_at
+    elif last_day_close and last_day_close.closed_at:
+        shift_started_at = last_day_close.closed_at
+    else:
+        shift_started_at = f'{shift_date} 00:00:00'
 
     username = session.get('username') or 'user'
     user_role = 'master' if is_session_master() else (session.get('role') or 'user')
@@ -443,3 +481,236 @@ def add_shift_comment(shift_id):
     row.comments_json = json.dumps(comments, ensure_ascii=False)
     db.session.commit()
     return jsonify({'success': True, 'shift': row.to_dict()})
+
+
+# ==========================================
+# CONSOLIDATED DAY CLOSE & AUTO-CLOSE SCHEDULER
+# ==========================================
+
+def perform_day_close(close_date=None, closed_by='admin', is_auto=False):
+    """Consolidate all currently open ShiftClose rows into a DayCloseRecord,
+    compute system vs shifts totals, tests done, referrals, and delivered lab-to-lab,
+    and link the shifts to the new DayCloseRecord so the upper shifts section resets."""
+    now_c = now_cairo()
+    today_str = now_c.strftime('%Y-%m-%d')
+    target_date = (close_date or today_str).strip()[:10]
+    closed_at_str = now_c.strftime('%Y-%m-%d %H:%M:%S')
+
+    # Gather all currently unclosed shifts (resetting everything in the active shifts list)
+    open_shifts = (
+        ShiftClose.query.filter(ShiftClose.day_close_id.is_(None))
+        .order_by(ShiftClose.shift_date.asc(), ShiftClose.shift_number.asc(), ShiftClose.id.asc())
+        .all()
+    )
+
+    last_dc = DayCloseRecord.query.order_by(DayCloseRecord.id.desc()).first()
+    if open_shifts and open_shifts[0].shift_started_at:
+        window_start = open_shifts[0].shift_started_at
+    elif last_dc and last_dc.close_date == target_date and last_dc.closed_at:
+        window_start = last_dc.closed_at
+    else:
+        window_start = f'{target_date} 00:00:00'
+    window_end = closed_at_str
+
+    # 1. Sum user-entered shift totals across all open shifts
+    sh_cash = round(sum(float(s.entered_cash or 0.0) for s in open_shifts), 2)
+    sh_visa = round(sum(float(s.entered_visa or 0.0) for s in open_shifts), 2)
+    sh_wallet = round(sum(float(s.entered_wallet or 0.0) for s in open_shifts), 2)
+    sh_unpaid = round(sum(float(s.entered_unpaid or 0.0) for s in open_shifts), 2)
+    sh_pay = round(sum(float(s.entered_shift_payments or 0.0) for s in open_shifts), 2)
+    sh_rev = round(sh_cash + sh_visa + sh_wallet, 2)
+    sh_rem = round(sh_rev - sh_pay, 2)
+
+    # 2. Compute system totals across [window_start, window_end]
+    # Support spans across dates if an open shift was from an earlier date
+    dates_in_scope = sorted({target_date} | {s.shift_date for s in open_shifts if s.shift_date})
+    sys_cash = sys_visa = sys_wallet = sys_other = sys_unpaid = sys_billed = sys_pay = 0.0
+    for d_str in dates_in_scope:
+        w_s = window_start if d_str == dates_in_scope[0] else f'{d_str} 00:00:00'
+        w_e = window_end if d_str == dates_in_scope[-1] else f'{d_str} 23:59:59'
+        part = _compute_shift_system_totals(d_str, w_s, w_e)
+        sys_cash += part['cash']
+        sys_visa += part['visa']
+        sys_wallet += part['wallet']
+        sys_other += part['other']
+        sys_unpaid += part['unpaid']
+        sys_billed += part['total_billed']
+        sys_pay += part['shift_payments']
+
+    sys_rev = round(sys_cash + sys_visa + sys_wallet + sys_other, 2)
+    sys_rem = round(sys_rev - sys_pay, 2)
+
+    # 3. Count visits & tests done in the window
+    all_visits = PatientVisit.query.filter(
+        or_(*[PatientVisit.date.like(f'{d}%') for d in dates_in_scope])
+    ).all()
+    window_visits = []
+    for v in all_visits:
+        vd = (v.date or '').strip()
+        vcmp = vd if len(vd) >= 19 else f'{vd[:10]} 00:00:00'
+        if window_start and vcmp < window_start:
+            continue
+        if window_end and vcmp > window_end:
+            continue
+        window_visits.append(v)
+
+    visit_ids = [v.id for v in window_visits]
+    tests_done_count = VisitTest.query.filter(VisitTest.visit_id.in_(visit_ids)).count() if visit_ids else 0
+
+    # 4. Referrals sent & Delivered lab-to-lab received on dates in scope
+    tests_by_id = {t.id: t.name for t in LabTest.query.all()}
+    visits_by_id = {v.id: v for v in PatientVisit.query.all()}
+
+    sent_refs = LabReferral.query.filter(LabReferral.sent_date.in_(dates_in_scope)).all()
+    received_refs = LabReferral.query.filter(
+        LabReferral.status == 'received',
+        or_(LabReferral.received_date.in_(dates_in_scope), LabReferral.sent_date.in_(dates_in_scope)),
+    ).all()
+
+    def _ref_snap(r):
+        v = visits_by_id.get(r.visit_id)
+        return {
+            'id': r.id,
+            'patient_name': v.patient_name if v else '',
+            'visit_code': v.visit_id if v else '',
+            'test_name': tests_by_id.get(r.lab_test_id, ''),
+            'external_lab_name': r.external_lab_name or '',
+            'sent_date': r.sent_date or '',
+            'received_date': r.received_date or '',
+            'status': r.status or '',
+            'fee': float(r.fee) if r.fee is not None else None,
+            'fee_payment_status': r.fee_payment_status or 'unpaid',
+        }
+
+    referrals_snap = [_ref_snap(r) for r in sent_refs]
+    delivered_l2l_snap = [_ref_snap(r) for r in received_refs]
+    shifts_snap = [s.to_dict() for s in open_shifts]
+
+    record = DayCloseRecord(
+        close_date=target_date,
+        closed_at=closed_at_str,
+        closed_by=closed_by,
+        is_auto=bool(is_auto),
+        window_start=window_start,
+        window_end=window_end,
+        shifts_count=len(open_shifts),
+        shifts_cash=sh_cash,
+        shifts_visa=sh_visa,
+        shifts_wallet=sh_wallet,
+        shifts_unpaid=sh_unpaid,
+        shifts_payments=sh_pay,
+        shifts_total_revenue=sh_rev,
+        shifts_total_remaining=sh_rem,
+        system_cash=round(sys_cash, 2),
+        system_visa=round(sys_visa, 2),
+        system_wallet=round(sys_wallet, 2),
+        system_other=round(sys_other, 2),
+        system_unpaid=round(sys_unpaid, 2),
+        system_payments=round(sys_pay, 2),
+        system_total_billed=round(sys_billed, 2),
+        system_total_revenue=sys_rev,
+        system_total_remaining=sys_rem,
+        tests_done_count=int(tests_done_count),
+        visits_count=len(window_visits),
+        referrals_count=len(referrals_snap),
+        delivered_lab_to_lab_count=len(delivered_l2l_snap),
+        referrals_json=json.dumps(referrals_snap, ensure_ascii=False),
+        delivered_lab_to_lab_json=json.dumps(delivered_l2l_snap, ensure_ascii=False),
+        shifts_snapshot_json=json.dumps(shifts_snap, ensure_ascii=False),
+    )
+    db.session.add(record)
+    db.session.flush()
+
+    # Link all open shifts to this DayCloseRecord -> immediately resets upper active shifts list!
+    for s in open_shifts:
+        s.day_close_id = record.id
+
+    db.session.commit()
+    try:
+        log_activity(
+            'create', 'day_close', str(record.id),
+            details=f"Day Close ({closed_at_str}) by {closed_by}: {len(open_shifts)} shift(s), {tests_done_count} test(s), shifts_rem={sh_rem:.2f}, sys_rem={sys_rem:.2f}",
+        )
+    except Exception:
+        pass
+    return record
+
+
+@shift_close_bp.route('/day-records', methods=['GET'])
+def list_day_close_records():
+    _bind_lab()
+    if not _user_can_access_day_close():
+        return jsonify({'error': 'Permission denied'}), 403
+    cfg = LabConfig.get_config()
+    records = DayCloseRecord.query.order_by(DayCloseRecord.id.desc()).limit(60).all()
+    return jsonify({
+        'auto_day_close_time': cfg.auto_day_close_time or '',
+        'records': [r.to_dict() for r in records],
+    })
+
+
+@shift_close_bp.route('/close-day', methods=['POST'])
+def trigger_manual_day_close():
+    _bind_lab()
+    if not _is_admin_or_master():
+        return jsonify({'error': 'Admin authorization required to close the day.'}), 403
+    data = request.get_json(silent=True) or {}
+    actor = session.get('username') or 'admin'
+    record = perform_day_close(
+        close_date=data.get('date'),
+        closed_by=actor,
+        is_auto=False,
+    )
+    return jsonify({'success': True, 'record': record.to_dict()}), 201
+
+
+@shift_close_bp.route('/auto-close-time', methods=['PUT'])
+def set_auto_day_close_time():
+    _bind_lab()
+    if not _is_admin_or_master():
+        return jsonify({'error': 'Admin authorization required to configure automatic day close time.'}), 403
+    data = request.get_json(silent=True) or {}
+    val = str(data.get('auto_day_close_time') or '').strip()
+    if val and not re.match(r'^([01]\d|2[0-3]):[0-5]\d$', val):
+        return jsonify({'error': 'Please enter a valid 24-hour time in HH:MM format (e.g. 23:55).'}), 400
+    cfg = LabConfig.get_config()
+    cfg.auto_day_close_time = val
+    db.session.commit()
+    return jsonify({'success': True, 'auto_day_close_time': cfg.auto_day_close_time or ''})
+
+
+_auto_dc_lock = threading.Lock()
+_auto_dc_started = False
+
+
+def start_auto_day_close_scheduler(flask_app, check_interval_seconds=30):
+    """Daemon thread that checks LabConfig.auto_day_close_time (Cairo HH:MM) and automatically
+    runs Day Close once per day when the configured closing time arrives."""
+    global _auto_dc_started
+    with _auto_dc_lock:
+        if _auto_dc_started:
+            return
+        _auto_dc_started = True
+
+    def _loop():
+        time.sleep(20)
+        while True:
+            try:
+                with flask_app.app_context():
+                    db.session.bind = flask_app.lab_engine
+                    cfg = LabConfig.get_config()
+                    target_hhmm = (cfg.auto_day_close_time or '').strip()
+                    if target_hhmm and re.match(r'^([01]\d|2[0-3]):[0-5]\d$', target_hhmm):
+                        now_c = now_cairo()
+                        today_str = now_c.strftime('%Y-%m-%d')
+                        now_hhmm = now_c.strftime('%H:%M')
+                        if now_hhmm >= target_hhmm and (cfg.last_auto_day_close_date or '') != today_str:
+                            cfg.last_auto_day_close_date = today_str
+                            db.session.commit()
+                            perform_day_close(close_date=today_str, closed_by='System (Auto)', is_auto=True)
+            except Exception as exc:
+                print(f"[AutoDayClose] scheduler tick error: {exc}")
+            time.sleep(check_interval_seconds)
+
+    t = threading.Thread(target=_loop, name='auto-day-close-scheduler', daemon=True)
+    t.start()

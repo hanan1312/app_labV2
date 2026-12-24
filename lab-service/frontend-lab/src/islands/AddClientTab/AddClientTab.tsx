@@ -139,12 +139,16 @@ export default function AddClientTab() {
         setEditingId(null);
         setFields(EMPTY_FORM);
 
-        // Uses skins.json -> flows.afterAddClient / flows.afterEditClient
-        const flowName = wasEditing ? 'afterEditClient' : 'afterAddClient';
-        if (typeof (window as any).runSkinFlow === 'function') {
-          (window as any).runSkinFlow(flowName, 'clients');
+        // Auto-redirect workflow: Add/Save Patient -> Dashboard "All Patients"
+        if (typeof window.navigateToDashboardCard === 'function') {
+          window.navigateToDashboardCard('total');
         } else {
-          window.showTab('clients');
+          const flowName = wasEditing ? 'afterEditClient' : 'afterAddClient';
+          if (typeof (window as any).runSkinFlow === 'function') {
+            (window as any).runSkinFlow(flowName, 'dashboard');
+          } else {
+            window.showTab('dashboard');
+          }
         }
       } else {
         const body = await res.json().catch(() => ({}));

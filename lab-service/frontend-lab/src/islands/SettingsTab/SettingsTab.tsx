@@ -324,8 +324,14 @@ export default function SettingsTab() {
   const [camerasDirty, setCamerasDirty] = useState(false);
   const [camerasResetTick, setCamerasResetTick] = useState(0);
 
-  const isMaster = settings.is_master || hookIsMaster;
-  const canEdit = !user || isMaster || user.role === 'admin' || user.permissions.includes('settings');
+  const isMaster = user ? hookIsMaster : settings.is_master;
+  const canEdit = isMaster;
+
+  useEffect(() => {
+    if (!isMaster && activeSubTab !== 'appearance') {
+      setActiveSubTab('appearance');
+    }
+  }, [isMaster, activeSubTab]);
 
   useEffect(() => {
     savedSnapshotRef.current = savedSnapshot;
@@ -363,12 +369,12 @@ export default function SettingsTab() {
     const onSubTab = (e: Event) => {
       const detail = (e as CustomEvent<{ tabName?: string; subtab?: string }>).detail;
       if (detail?.tabName === 'settings' && detail.subtab && VALID_SETTINGS_SUBTABS.has(detail.subtab as SettingsSubTab)) {
-        setActiveSubTab(detail.subtab as SettingsSubTab);
+        setActiveSubTab(isMaster ? (detail.subtab as SettingsSubTab) : 'appearance');
       }
     };
     window.addEventListener('lab:subtab-changed', onSubTab);
     return () => window.removeEventListener('lab:subtab-changed', onSubTab);
-  }, []);
+  }, [isMaster]);
 
   // Automatically discard unsaved settings edits & theme previews whenever user leaves the Settings tab
   useEffect(() => {
@@ -495,6 +501,20 @@ export default function SettingsTab() {
     if (tab === 'master-ip' && !isMaster) return;
     if (!isSubTabDirty(tab)) {
       window.showAlert(t('settings.no_changes_to_save', 'No new edits to save in this tab.'), 'info');
+      return;
+    }
+
+    // Any logged-in user can save their personal Appearance theme from the gear -> Appearance screen
+    if (tab === 'appearance' && !canEdit) {
+      setSavingTab(tab);
+      try {
+        localStorage.setItem('theme', settings.theme);
+        window.applyThemeToDOM?.(settings.theme);
+        setSavedSnapshot((prev) => ({ ...prev, theme: settings.theme }));
+        window.showAlert(t('alerts.appearance_saved_personal', 'Appearance preference saved!'), 'success');
+      } finally {
+        setSavingTab(null);
+      }
       return;
     }
 
@@ -684,24 +704,25 @@ export default function SettingsTab() {
     return <p style={{ color: 'var(--warn)', padding: 20 }}>Could not connect to database.</p>;
   }
 
-  const tabs: Array<{ id: SettingsSubTab; icon: string; label: string }> = [
-    { id: 'appearance', icon: '🎨', label: t('settings.subtab_appearance', 'Appearance') },
-    { id: 'identity', icon: '🏥', label: t('settings.subtab_identity', 'Lab Identity') },
-    { id: 'report-branding', icon: '📄', label: t('settings.subtab_report_branding', 'Report Branding') },
-    { id: 'results', icon: '✅', label: t('settings.subtab_results', 'Results Workflow') },
-    { id: 'clock-in-out', icon: '👆', label: t('settings.subtab_clock_in_out', 'Clock In / Out') },
-    { id: 'cameras', icon: '📹', label: t('settings.subtab_cameras', 'Cameras') },
-    { id: 'email', icon: '📧', label: t('settings.subtab_email', 'Email (SMTP)') },
-    { id: 'backup', icon: '☁️', label: t('settings.subtab_backup', 'Database Backup') },
-    ...(isMaster
-      ? [{ id: 'master-ip' as const, icon: '🛡️', label: t('settings.subtab_master_ip', 'Master IP Lock') }]
-      : []),
-  ];
+  // Only Master sees the full Settings sub-tabs; Admins and all other users see Appearance only
+  const tabs: Array<{ id: SettingsSubTab; icon: string; label: string }> = isMaster
+    ? [
+        { id: 'appearance', icon: '🎨', label: t('settings.subtab_appearance', 'Appearance') },
+        { id: 'identity', icon: '🏥', label: t('settings.subtab_identity', 'Lab Identity') },
+        { id: 'report-branding', icon: '📄', label: t('settings.subtab_report_branding', 'Report Branding') },
+        { id: 'results', icon: '✅', label: t('settings.subtab_results', 'Results Workflow') },
+        { id: 'clock-in-out', icon: '👆', label: t('settings.subtab_clock_in_out', 'Clock In / Out') },
+        { id: 'cameras', icon: '📹', label: t('settings.subtab_cameras', 'Cameras') },
+        { id: 'email', icon: '📧', label: t('settings.subtab_email', 'Email (SMTP)') },
+        { id: 'backup', icon: '☁️', label: t('settings.subtab_backup', 'Database Backup') },
+        { id: 'master-ip', icon: '🛡️', label: t('settings.subtab_master_ip', 'Master IP Lock') },
+      ]
+    : [{ id: 'appearance', icon: '🎨', label: t('settings.subtab_appearance', 'Appearance') }];
 
   function renderSubTabSaveBar(tab: SettingsSubTab, saveLabel: string) {
     const dirty = dirtyMap[tab];
     const isSaving = savingTab === tab;
-    const allowed = tab === 'master-ip' ? isMaster : canEdit;
+    const allowed = tab === 'appearance' ? true : isMaster;
     return (
       <div className="settings-save-bar">
         <div style={{ fontSize: 12.5 }}>

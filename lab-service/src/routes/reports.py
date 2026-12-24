@@ -5,7 +5,7 @@ import re
 from datetime import datetime
 from io import BytesIO
 
-from flask import Blueprint, request, jsonify, current_app, Response
+from flask import Blueprint, request, jsonify, current_app, Response, session
 
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
@@ -176,10 +176,24 @@ def get_test_parameters(lab_test_id):
     return jsonify([r.to_dict() for r in rows]), 200
 
 
+def _test_params_locked_for_caller(lab_test):
+    """Non-admin users cannot mutate parameters of a locked test unless Admin approved edit."""
+    if not lab_test:
+        return False
+    from src.utils.access_control import is_session_master
+    if is_session_master() or str(session.get('role') or '').strip().lower() == 'admin':
+        return False
+    is_locked = True if lab_test.is_locked is None else bool(lab_test.is_locked)
+    return is_locked and not bool(lab_test.edit_approved)
+
+
 @reports_bp.route('/lab-tests/<int:lab_test_id>/parameters', methods=['POST'])
 def create_test_parameter(lab_test_id):
-    if not LabTest.query.get(lab_test_id):
+    lab_test = LabTest.query.get(lab_test_id)
+    if not lab_test:
         return jsonify({'error': 'Lab test not found'}), 404
+    if _test_params_locked_for_caller(lab_test):
+        return jsonify({'error': 'Parameters are frozen on this test. Request Admin approval before editing.', 'locked': True}), 403
 
     data = request.json or {}
     if not data.get('name'):
@@ -228,6 +242,8 @@ def update_test_parameter(param_id):
     row = TestParameterTemplate.query.get(param_id)
     if not row:
         return jsonify({'error': 'Parameter not found'}), 404
+    if _test_params_locked_for_caller(LabTest.query.get(row.lab_test_id)):
+        return jsonify({'error': 'Parameters are frozen on this test. Request Admin approval before editing.', 'locked': True}), 403
 
     data = request.json or {}
 
@@ -271,6 +287,8 @@ def delete_test_parameter(param_id):
     row = TestParameterTemplate.query.get(param_id)
     if not row:
         return jsonify({'error': 'Parameter not found'}), 404
+    if _test_params_locked_for_caller(LabTest.query.get(row.lab_test_id)):
+        return jsonify({'error': 'Parameters are frozen on this test. Request Admin approval before editing.', 'locked': True}), 403
 
     # Note: any child parameter's parent_parameter_id pointing at this row needs no cleanup
     # here — it's a real FK with ON DELETE SET NULL (see the model), so the DB demotes the

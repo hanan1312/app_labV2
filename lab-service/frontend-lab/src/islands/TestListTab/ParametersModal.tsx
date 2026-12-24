@@ -559,11 +559,23 @@ export default function ParametersModal({
   open,
   testId,
   testName,
+  locked = false,
+  editRequested = false,
+  isAdmin = false,
+  onRequestApproval,
+  onApproveEdit,
+  onAfterSave,
   onClose,
 }: {
   open: boolean;
   testId: number | null;
   testName: string;
+  locked?: boolean;
+  editRequested?: boolean;
+  isAdmin?: boolean;
+  onRequestApproval?: () => void;
+  onApproveEdit?: () => void;
+  onAfterSave?: () => void;
   onClose: () => void;
 }) {
   const { t } = useTranslations();
@@ -577,10 +589,11 @@ export default function ParametersModal({
   }, [open, testId]);
 
   async function handleSave() {
-    if (testId == null) return;
+    if (testId == null || locked) return;
     try {
       await saveParametersForTest(testId, rows, deletedIdsRef.current, t);
       window.showAlert(t('alerts.parameters_saved', 'Parameters saved!'), 'success');
+      onAfterSave?.();
       onClose();
     } catch (err) {
       window.showAlert(
@@ -600,23 +613,72 @@ export default function ParametersModal({
         </span>
         <h2 style={{ marginBottom: 5, color: 'var(--text)' }}>{t('modals.parameters_title', 'Result Parameters')}</h2>
         <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 15 }}>{testName}</p>
+        {locked && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: 13, color: '#fde68a' }}>
+              🔒 Parameters are frozen after initial save.{editRequested ? ' Approval request pending.' : ' Ask Admin approval first to edit.'}
+            </span>
+            {!editRequested && onRequestApproval && (
+              <button type="button" className="btn" style={{ background: '#f59e0b', color: '#04121d', fontWeight: 700, padding: '6px 12px', fontSize: 12 }} onClick={onRequestApproval}>
+                📩 Request Admin Approval
+              </button>
+            )}
+          </div>
+        )}
+        {isAdmin && editRequested && onApproveEdit && (
+          <div
+            style={{
+              marginBottom: 14,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'rgba(92, 189, 185, 0.14)',
+              border: '1px solid rgba(92, 189, 185, 0.5)',
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <span style={{ fontSize: 13, color: 'var(--teal)' }}>📩 A user requested approval to edit parameters for this test.</span>
+            <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700, padding: '6px 12px', fontSize: 12 }} onClick={onApproveEdit}>
+              🔓 Approve Edit
+            </button>
+          </div>
+        )}
         <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>
           {t('modals.parameters_hint', 'These rows appear as the results-entry table for this test on every visit that books it.')}
         </p>
 
-        <ParametersTableEditor
-          rows={rows}
-          onChangeRows={setRows}
-          onDeleteExistingId={(id) => deletedIdsRef.current.push(id)}
-        />
+        <div style={locked ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
+          <ParametersTableEditor
+            rows={rows}
+            onChangeRows={setRows}
+            onDeleteExistingId={(id) => deletedIdsRef.current.push(id)}
+          />
+        </div>
 
         <div style={{ textAlign: 'right', marginTop: 20 }}>
           <button type="button" className="btn ghost" onClick={onClose}>
             {t('actions.cancel', 'Cancel')}
           </button>
-          <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', marginLeft: 10 }} onClick={handleSave}>
-            {t('actions.save', 'Save')}
-          </button>
+          {!locked && (
+            <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', marginLeft: 10 }} onClick={handleSave}>
+              {t('actions.save', 'Save')}
+            </button>
+          )}
         </div>
       </div>
     </div>

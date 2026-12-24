@@ -147,6 +147,10 @@ class LabConfig(db.Model):
     cameras_refresh_ms = db.Column(db.Integer, default=1500)
     cameras_show_timestamps = db.Column(db.Boolean, default=True)
 
+    # Automatic end-of-day Close Day schedule (HH:MM in Cairo time, empty = manual only)
+    auto_day_close_time = db.Column(db.String(10), default='')
+    last_auto_day_close_date = db.Column(db.String(20), default='')
+
     @staticmethod
     def get_config():
         """Get or create the lab configuration."""
@@ -251,6 +255,8 @@ class LabConfig(db.Model):
             'cameras_default_layout': self.cameras_default_layout or 'auto',
             'cameras_refresh_ms': int(self.cameras_refresh_ms or 1500),
             'cameras_show_timestamps': True if self.cameras_show_timestamps is None else bool(self.cameras_show_timestamps),
+            'auto_day_close_time': self.auto_day_close_time or '',
+            'last_auto_day_close_date': self.last_auto_day_close_date or '',
         }
 
     def _compute_next_gdrive_backup(self):

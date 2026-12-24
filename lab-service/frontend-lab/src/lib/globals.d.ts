@@ -35,8 +35,12 @@ declare global {
       id: number | string;
       username: string;
       role: string;
+      roles?: string[];
       permissions: string[];
+      dashboard_cards?: string[];
+      organization_id?: number | null;
     } | null;
+    navigateToDashboardCard?: (cardView: 'total' | 'pending' | 'collected' | 'finished_results' | 'delivered_results' | 'default') => void;
     // script_lab.js:4416-4433 — still runs on its own DOMContentLoaded listener and stays the
     // one thing populating the vanilla-scope `availableTests` array that the not-yet-migrated
     // Book Test modal and Excel import/export engine read directly (Test Panels and the

@@ -26,8 +26,18 @@ const offlineVisitCodeHint = (typeof window.__OFFLINE_VISIT_CODE__ === 'string' 
 let schema = null;
 let isOfflinePageMode = Boolean(window.__OFFLINE_RESULTS_ENTRY_MODE__);
 
+function _isLocalHostOrLan() {
+    try {
+        const h = (window.location.hostname || '').toLowerCase();
+        if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+        if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+    } catch {}
+    return false;
+}
+
 function _isLikelyOffline() {
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    if (window.__OFFLINE_RESULTS_ENTRY_MODE__) return true;
+    if (!_isLocalHostOrLan() && typeof navigator !== 'undefined' && navigator.onLine === false) return true;
     try {
         if (window.opener && !window.opener.closed && window.opener._offlineModeActive) return true;
     } catch {}
@@ -615,6 +625,11 @@ async function previewReport() {
     if (!panel) return;
     const payload = collectFormData();
 
+    if (!payload.results || payload.results.length === 0) {
+        panel.innerHTML = '<p class="re-empty" style="padding: 10px 0;">Enter at least one result value before previewing.</p>';
+        return;
+    }
+
     if (isOfflinePageMode || _isLikelyOffline() || Number(visitId) < 0) {
         panel.innerHTML = `
             <div class="re-preview-bar">
@@ -636,7 +651,11 @@ async function previewReport() {
             method: 'POST',
             body: JSON.stringify(payload),
         });
-        if (!response.ok || response.headers.get('X-Offline-Queued')) {
+        if (
+            response.headers.get('X-Offline-Preview') ||
+            response.headers.get('X-Offline-Queued') ||
+            response.status === 503
+        ) {
             panel.innerHTML = `
                 <div class="re-preview-bar">
                     <strong style="color: var(--teal);">👁️ Offline Report Preview — not saved yet</strong>
@@ -647,6 +666,15 @@ async function previewReport() {
                 </div>
                 ${_buildOfflineReportPreviewHtml(payload, false)}
             `;
+            return;
+        }
+        if (!response.ok) {
+            let errMsg = 'Unable to generate report preview.';
+            try {
+                const errJson = await response.json();
+                if (errJson && errJson.error) errMsg = errJson.error;
+            } catch {}
+            panel.innerHTML = `<p class="re-empty" style="padding: 10px 0;">${escapeHtml(errMsg)}</p>`;
             return;
         }
         const blob = await response.blob();

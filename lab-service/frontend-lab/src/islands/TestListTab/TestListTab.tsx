@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 import ParametersModal, {
   BLANK_PARAMETER_ROW,
   ParametersTableEditor,
@@ -16,6 +17,12 @@ interface LabTest {
   name: string;
   sample_type?: string;
   price: number | string;
+  is_locked?: boolean;
+  edit_requested?: boolean;
+  edit_requested_by?: string;
+  edit_request_reason?: string;
+  edit_approved?: boolean;
+  edit_approved_by?: string;
 }
 
 interface ModalState {
@@ -71,6 +78,7 @@ function pickNextPanelColor(existingPanels: Panel[]): string {
 
 export default function TestListTab() {
   const { t } = useTranslations();
+  const { isAdmin } = useCurrentUser();
   const [tests, setTests] = useState<LabTest[]>([]);
   const [loadError, setLoadError] = useState(false);
   const [search, setSearch] = useState('');
@@ -99,6 +107,52 @@ export default function TestListTab() {
     testName: '',
   });
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
+
+  const editingTestObj = useMemo(
+    () => (modal.editingId != null ? tests.find((x) => x.id === modal.editingId) || null : null),
+    [modal.editingId, tests]
+  );
+  const isModalPriceAndParamsFrozen = Boolean(
+    modal.editingId != null &&
+      !isAdmin &&
+      (editingTestObj ? editingTestObj.is_locked !== false && !editingTestObj.edit_approved : true)
+  );
+
+  async function handleRequestTestEditApproval(testId: number, testName: string) {
+    const reason = window.prompt(
+      `Request Admin approval to edit price/parameters for "${testName}". Optional reason:`,
+      ''
+    );
+    if (reason === null) return;
+    try {
+      const res = await apiFetch(`/api/tests/${testId}/request-edit`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      if (!res.ok) throw new Error('Request failed');
+      window.showAlert(`Approval request sent to Admin for "${testName}".`, 'success');
+      await refetch();
+    } catch {
+      window.showAlert('Failed to send approval request.', 'error');
+    }
+  }
+
+  async function handleApproveTestEdit(testId: number, approve: boolean) {
+    try {
+      const res = await apiFetch(`/api/tests/${testId}/approve-edit`, {
+        method: 'POST',
+        body: JSON.stringify({ approve }),
+      });
+      if (!res.ok) throw new Error('Approval failed');
+      window.showAlert(
+        approve ? 'Test unlocked for user editing (will re-freeze after save).' : 'Test price & parameters re-frozen.',
+        'success'
+      );
+      await refetch();
+    } catch {
+      window.showAlert('Failed to update test approval state.', 'error');
+    }
+  }
 
   async function refetch() {
     try {
@@ -402,29 +456,44 @@ export default function TestListTab() {
       duplicate = findDuplicateTestName(name, modal.editingId);
     }
 
-    const payload: Record<string, unknown> = { name, sample_type: modal.sampleType, price: modal.price };
+    const payload: Record<string, unknown> = {
+      name,
+      sample_type: modal.sampleType,
+      price: isModalPriceAndParamsFrozen && editingTestObj ? editingTestObj.price : modal.price,
+      pending_params_setup: true,
+    };
     if (modal.editingId) payload.id = modal.editingId;
 
     setSavingTest(true);
     try {
       const res = await apiFetch('/api/tests', { method: 'POST', body: JSON.stringify(payload) });
-      if (!res.ok) throw new Error('Server rejected save request');
       const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showAlert(body.error || 'Server rejected save request', 'error');
+        return;
+      }
       const savedTestId: number | null = body.id ?? modal.editingId ?? null;
 
       const hasNonBlankParams = modalParams.some((r) => r.name.trim() !== '');
       const hasDeletedParams = modalDeletedParamIdsRef.current.length > 0;
       let savedParamsCount = 0;
-      if (savedTestId != null && (hasNonBlankParams || hasDeletedParams)) {
+      if (!isModalPriceAndParamsFrozen && savedTestId != null && (hasNonBlankParams || hasDeletedParams)) {
         savedParamsCount = await saveParametersForTest(savedTestId, modalParams, modalDeletedParamIdsRef.current, t);
+      }
+
+      // Freeze price & parameters immediately after initial creation or approved non-admin edit
+      if (savedTestId != null && (!modal.editingId || (!isAdmin && editingTestObj?.edit_approved))) {
+        await apiFetch(`/api/tests/${savedTestId}/lock`, { method: 'POST' }).catch(() => {});
       }
 
       closeModal();
       await refetchEverywhere();
       window.showAlert(
-        savedParamsCount > 0
-          ? t('alerts.test_and_params_saved', 'Test & {count} parameter(s) saved to database!', { count: savedParamsCount })
-          : t('alerts.test_saved_db', 'Test saved to database!'),
+        !modal.editingId
+          ? 'Test saved! Price & parameters are now frozen (Admin approval required for future edits).'
+          : savedParamsCount > 0
+            ? t('alerts.test_and_params_saved', 'Test & {count} parameter(s) saved to database!', { count: savedParamsCount })
+            : t('alerts.test_saved_db', 'Test saved to database!'),
         'success'
       );
     } catch (err) {
@@ -732,8 +801,45 @@ export default function TestListTab() {
                     )}
                   </td>
                   <td style={{ color: 'var(--muted)' }}>{test.sample_type || 'Unspecified'}</td>
-                  <td style={{ color: 'var(--ok)', fontWeight: 600 }}>{Number(test.price).toFixed(2)} EGP</td>
-                  <td style={{ textAlign: 'right' }}>
+                  <td style={{ color: 'var(--ok)', fontWeight: 600 }}>
+                    {Number(test.price).toFixed(2)} EGP
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 }}>
+                      {test.edit_requested ? (
+                        <span className="pill warn" style={{ fontSize: 10 }} title={test.edit_request_reason || `Requested by ${test.edit_requested_by}`}>
+                          📩 Edit Requested
+                        </span>
+                      ) : test.edit_approved ? (
+                        <span className="pill ok" style={{ fontSize: 10 }}>
+                          🔓 Edit Approved
+                        </span>
+                      ) : test.is_locked !== false ? (
+                        <span className="pill ghost" style={{ fontSize: 10 }} title="Price & parameters frozen for non-admin users">
+                          🔒 Frozen
+                        </span>
+                      ) : null}
+                    </div>
+                  </td>
+                  <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {isAdmin && test.edit_requested && (
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: '6px 10px', fontSize: 11.5, background: 'var(--teal)', color: '#04121d', fontWeight: 700, marginRight: 6 }}
+                        onClick={() => handleApproveTestEdit(test.id, true)}
+                      >
+                        🔓 Approve Edit
+                      </button>
+                    )}
+                    {isAdmin && test.edit_approved && (
+                      <button
+                        type="button"
+                        className="btn ghost"
+                        style={{ padding: '6px 10px', fontSize: 11.5, color: 'var(--warn)', marginRight: 6 }}
+                        onClick={() => handleApproveTestEdit(test.id, false)}
+                      >
+                        🔒 Re-lock
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn ghost"
@@ -745,7 +851,7 @@ export default function TestListTab() {
                     <button
                       type="button"
                       className="btn ghost"
-                      style={{ padding: '6px 12px', fontSize: 12, border: '1px solid var(--border)' }}
+                      style={{ padding: '6px 12px', fontSize: 12, border: '1px solid var(--border)', marginLeft: 4 }}
                       onClick={() => openEditModal(test)}
                     >
                       Edit
@@ -791,6 +897,70 @@ export default function TestListTab() {
             </span>
           </div>
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+            {isModalPriceAndParamsFrozen && editingTestObj && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  padding: '10px 14px',
+                  borderRadius: 10,
+                  background: 'rgba(245, 158, 11, 0.14)',
+                  border: '1px solid rgba(245, 158, 11, 0.45)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ fontSize: 13, color: '#fde68a' }}>
+                  🔒 <strong>Price &amp; Parameters are frozen</strong> after initial creation.
+                  {editingTestObj.edit_requested
+                    ? ' Your edit approval request is pending Admin review.'
+                    : ' Request Admin approval first to edit price or parameters.'}
+                </div>
+                {!editingTestObj.edit_requested && (
+                  <button
+                    type="button"
+                    className="btn"
+                    style={{ background: '#f59e0b', color: '#04121d', fontWeight: 700, padding: '7px 14px', fontSize: 12.5 }}
+                    onClick={() => handleRequestTestEditApproval(editingTestObj.id, editingTestObj.name)}
+                  >
+                    📩 Request Admin Approval
+                  </button>
+                )}
+              </div>
+            )}
+            {isAdmin && editingTestObj?.edit_requested && (
+              <div
+                style={{
+                  marginBottom: 14,
+                  padding: '10px 14px',
+                  borderRadius: 10,
+                  background: 'rgba(92, 189, 185, 0.14)',
+                  border: '1px solid rgba(92, 189, 185, 0.5)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ fontSize: 13, color: 'var(--teal)' }}>
+                  📩 <strong>{editingTestObj.edit_requested_by || 'User'}</strong> requested approval to edit price/parameters
+                  {editingTestObj.edit_request_reason ? `: "${editingTestObj.edit_request_reason}"` : '.'}
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700, padding: '7px 14px', fontSize: 12.5 }}
+                  onClick={() => handleApproveTestEdit(editingTestObj.id, true)}
+                >
+                  🔓 Approve Edit for User
+                </button>
+              </div>
+            )}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14, marginBottom: 14, flexShrink: 0 }}>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
@@ -820,14 +990,15 @@ export default function TestListTab() {
               </div>
               <div>
                 <label style={{ color: 'var(--muted)', fontSize: 12, textTransform: 'uppercase' }}>
-                  {t('forms.price', 'Price (EGP)')}
+                  {t('forms.price', 'Price (EGP)')} {isModalPriceAndParamsFrozen && <span style={{ color: '#f59e0b' }}>🔒 Frozen</span>}
                 </label>
                 <input
                   type="number"
                   step="0.01"
                   required
+                  disabled={isModalPriceAndParamsFrozen}
                   placeholder="0.00"
-                  style={{ width: '100%', marginTop: 5 }}
+                  style={{ width: '100%', marginTop: 5, opacity: isModalPriceAndParamsFrozen ? 0.6 : 1 }}
                   value={modal.price}
                   onChange={(e) => setModal((m) => ({ ...m, price: e.target.value }))}
                 />
@@ -855,12 +1026,14 @@ export default function TestListTab() {
               {loadingModalParams ? (
                 <div style={{ padding: 20, textAlign: 'center', color: 'var(--muted)' }}>Loading parameters…</div>
               ) : (
-                <ParametersTableEditor
-                  rows={modalParams}
-                  onChangeRows={setModalParams}
-                  onDeleteExistingId={(id) => modalDeletedParamIdsRef.current.push(id)}
-                  compactHints
-                />
+                <div style={isModalPriceAndParamsFrozen ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
+                  <ParametersTableEditor
+                    rows={modalParams}
+                    onChangeRows={setModalParams}
+                    onDeleteExistingId={(id) => modalDeletedParamIdsRef.current.push(id)}
+                    compactHints
+                  />
+                </div>
               )}
             </div>
 
@@ -1137,12 +1310,30 @@ export default function TestListTab() {
         </div>
       </div>
 
-      <ParametersModal
-        open={paramsModal.open}
-        testId={paramsModal.testId}
-        testName={paramsModal.testName}
-        onClose={() => setParamsModal({ open: false, testId: null, testName: '' })}
-      />
+      {(() => {
+        const pmTest = paramsModal.testId != null ? tests.find((x) => x.id === paramsModal.testId) || null : null;
+        const pmLocked = Boolean(pmTest && !isAdmin && pmTest.is_locked !== false && !pmTest.edit_approved);
+        return (
+          <ParametersModal
+            open={paramsModal.open}
+            testId={paramsModal.testId}
+            testName={paramsModal.testName}
+            locked={pmLocked}
+            editRequested={Boolean(pmTest?.edit_requested)}
+            isAdmin={isAdmin}
+            onRequestApproval={pmTest ? () => handleRequestTestEditApproval(pmTest.id, pmTest.name) : undefined}
+            onApproveEdit={pmTest ? () => handleApproveTestEdit(pmTest.id, true) : undefined}
+            onAfterSave={() => {
+              if (pmTest && !isAdmin && pmTest.edit_approved) {
+                apiFetch(`/api/tests/${pmTest.id}/lock`, { method: 'POST' }).then(() => refetch()).catch(() => {});
+              } else {
+                refetch();
+              }
+            }}
+            onClose={() => setParamsModal({ open: false, testId: null, testName: '' })}
+          />
+        );
+      })()}
       <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );

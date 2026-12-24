@@ -77,6 +77,10 @@ export default function TechScreenTab() {
       if (!res.ok) throw new Error('Failed to update sample status.');
       window.showAlert(t('alerts.sample_collected', 'Sample marked as collected!'), 'success');
       setRefreshTick((n) => n + 1);
+      window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+      if (typeof window.navigateToDashboardCard === 'function') {
+        window.navigateToDashboardCard('collected');
+      }
     } catch {
       window.showAlert(t('alerts.sample_db_error', 'Database error while updating sample.'), 'error');
     }

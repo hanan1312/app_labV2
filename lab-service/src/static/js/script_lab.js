@@ -63,6 +63,7 @@ window.isLocalHostOrLan = isLocalHostOrLan;
 
 let _offlineBannerShown = false;
 let _offlineModeActive = false;
+window._offlineModeActive = false;
 
 function _getWorkspaceKey() {
     return (typeof currentWorkspace !== 'undefined' && currentWorkspace)
@@ -425,6 +426,7 @@ window.triggerManualOfflineSync = triggerManualOfflineSync;
 function markOfflineState(isOffline) {
     const prev = _offlineModeActive;
     _offlineModeActive = Boolean(isOffline);
+    window._offlineModeActive = _offlineModeActive;
     if (isOffline && !prev && !_offlineBannerShown) {
         _offlineBannerShown = true;
         if (typeof showAlert === 'function') {
@@ -652,11 +654,8 @@ async function initializeTopbar() {
         const data = await response.json();
         
         const workspaceSelector = document.getElementById('workspace-selector');
-        
-        // Hide the selector if user is not an admin
-        if (data.is_admin) {
-            workspaceSelector.style.display = 'block'; // Or 'inline-block'
-        } else {
+        // Workspace dropdown is intentionally hidden for now
+        if (workspaceSelector) {
             workspaceSelector.style.display = 'none';
         }
     } catch (error) {
@@ -1592,6 +1591,18 @@ async function handleOfflineApiRequest(endpoint, options = {}) {
             headers: { 'Content-Type': 'application/json' },
         });
     }
+    // Never queue ephemeral report previews into sync-outbox — results_entry.js renders a local offline preview instead
+    if (/^\/api\/visits\/[^/]+\/results\/preview$/.test(base)) {
+        return new Response(
+            JSON.stringify({
+                success: false,
+                offline: true,
+                preview_offline: true,
+                error: 'Offline mode active — rendering local report preview.',
+            }),
+            { status: 503, headers: { 'Content-Type': 'application/json', 'X-Offline-Preview': '1' } }
+        );
+    }
 
     // 4. All normal Lab data writes (POST / PUT / DELETE) -> queue in IndexedDB outbox + live optimistic cache update + refresh React islands!
     let payload = null;
@@ -1782,7 +1793,7 @@ async function main() {
 const _RE_CACHE_HTML_KEY = 'lab_cached_results_entry_html';
 const _RE_CACHE_JS_KEY = 'lab_cached_results_entry_js';
 const _RE_CACHE_VER_KEY = 'lab_cached_results_entry_ver';
-const _RE_CACHE_CFG_KEY = 'lab_cached_results_entry_cfg';
+const _RE_CACHE_AR_KEY = 'lab_cached_results_entry_ar';
 
 async function _prewarmResultsEntryAssets() {
     if (_offlineModeActive || (!isLocalHostOrLan() && typeof navigator !== 'undefined' && navigator.onLine === false)) return;
@@ -1791,7 +1802,7 @@ async function _prewarmResultsEntryAssets() {
             [['/static/results_entry.html', '/results_entry.html'], _RE_CACHE_HTML_KEY],
             [['/static/js/results_entry.js', '/js/results_entry.js'], _RE_CACHE_JS_KEY],
             [['/static/js/version.js', '/js/version.js'], _RE_CACHE_VER_KEY],
-            [['/static/js/config.js', '/js/config.js'], _RE_CACHE_CFG_KEY],
+            [['/static/js/ar_ui_translator.js', '/js/ar_ui_translator.js'], _RE_CACHE_AR_KEY],
         ];
         await Promise.allSettled(
             fetches.map(async ([urls, key]) => {
@@ -1906,27 +1917,41 @@ function _buildInlineOfflineResultsHtml(visitId, visitCode) {
     const cachedHtml = localStorage.getItem(_RE_CACHE_HTML_KEY) || '';
     const cachedJs = localStorage.getItem(_RE_CACHE_JS_KEY) || '';
     const cachedVer = localStorage.getItem(_RE_CACHE_VER_KEY) || '';
-    const cachedCfg = localStorage.getItem(_RE_CACHE_CFG_KEY) || '';
+    const cachedAr = localStorage.getItem(_RE_CACHE_AR_KEY) || '';
+    const runtimePorts = window.APP_PORTS || { backend: Number(window.location.port) || 9050 };
+    const inlineCfg = `window.APP_PORTS = ${JSON.stringify(runtimePorts)};`;
+    const originHref = `${String(window.location.origin || '').replace(/\/+$/, '')}/`;
+    const baseTag = `<base href="${originHref.replace(/"/g, '&quot;')}">`;
     const safeScript = (code) => String(code || '').replace(/<\/script>/gi, '<\\/script>');
     const bootTag = `<script>
 window.__OFFLINE_RESULTS_ENTRY_MODE__ = true;
 window.__OFFLINE_VISIT_ID__ = ${JSON.stringify(String(visitId))};
 window.__OFFLINE_VISIT_CODE__ = ${JSON.stringify(String(visitCode || ''))};
 </script>`;
+    const arTag = cachedAr ? `<script>${safeScript(cachedAr)}</script>` : '';
 
     if (cachedHtml && cachedJs) {
-        // Strip external script tags that would fail to load when offline and inline the cached scripts!
-        let doc = cachedHtml
-            .replace(/<script\s+src="\/js\/version\.js"\s*><\/script>/i, `<script>${safeScript(cachedVer)}</script>`)
-            .replace(/<script\s+src="\/js\/config\.js"\s*><\/script>/i, `<script>${safeScript(cachedCfg)}</script>`)
-            .replace(/<script\s+src="\/js\/results_entry\.js"\s*><\/script>/i, `${bootTag}\n<script>${safeScript(cachedJs)}</script>`);
+        // Inject <base>, inline all known scripts (including ar_ui_translator.js), and strip
+        // any remaining external <script src=...> tags so zero network requests fire offline!
+        let doc = cachedHtml;
+        if (!/<base\b/i.test(doc)) {
+            doc = doc.replace(/<head([^>]*)>/i, `<head$1>\n    ${baseTag}`);
+        }
+        doc = doc
+            .replace(/<script\b[^>]*\bsrc=["'](?:\/static)?\/js\/version\.js["'][^>]*>\s*<\/script>/i, `<script>${safeScript(cachedVer)}</script>`)
+            .replace(/<script\b[^>]*\bsrc=["'](?:\/static)?\/js\/config\.js["'][^>]*>\s*<\/script>/i, `<script>${safeScript(inlineCfg)}</script>`)
+            .replace(/<script\b[^>]*\bsrc=["'](?:\/static)?\/js\/results_entry\.js["'][^>]*>\s*<\/script>/i, `${bootTag}\n<script>${safeScript(cachedJs)}</script>`)
+            .replace(/<script\b[^>]*\bsrc=["'](?:\/static)?\/js\/ar_ui_translator\.js["'][^>]*>\s*<\/script>/i, arTag);
+        // Strip any remaining external script tags to guarantee 100% self-contained offline execution
+        doc = doc.replace(/<script\b[^>]*\bsrc\s*=\s*["'][^"']*["'][^>]*>\s*<\/script>/gi, '');
         return doc;
     }
 
-    // Minimal self-contained fallback shell if user went offline before the first cache warm completed
-    return `<!DOCTYPE html>
+    if (cachedJs) {
+        // Minimal self-contained shell if HTML wasn't cached yet but results_entry.js is cached
+        return `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="UTF-8"><title>Enter Results (Offline)</title>
+<head><meta charset="UTF-8">${baseTag}<title>Enter Results (Offline)</title>
 <style>body{margin:0;padding:28px;font-family:system-ui,sans-serif;background:#0a1d2e;color:#e6f1f7;max-width:960px;margin:0 auto;}
 .re-test-card{background:rgba(15,23,42,.7);border:1px solid rgba(255,255,255,.15);border-radius:12px;padding:18px;margin-bottom:16px;}
 table{width:100%;border-collapse:collapse;}th,td{padding:8px;text-align:left;border-bottom:1px solid rgba(255,255,255,.08);}
@@ -1937,43 +1962,120 @@ input,textarea{width:100%;padding:8px;border-radius:6px;border:1px solid rgba(25
 <body>
 <div class="re-header"><h1>Enter Results (Offline)</h1><p id="re-subtitle">Loading cached visit...</p></div>
 <div id="re-content"></div>
+<script>${safeScript(cachedVer)}</script>
+<script>${safeScript(inlineCfg)}</script>
 ${bootTag}
 <script>${safeScript(cachedJs)}</script>
+${arTag}
+</body></html>`;
+    }
+
+    // Clear fallback if the user went offline before results_entry.js finished caching (never hang silently)
+    const safeUrl = `/results-entry/${encodeURIComponent(String(visitId))}`;
+    return `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8">${baseTag}<title>Enter Results (Offline)</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;background:#0a1d2e;color:#e6f1f7;}
+.card{max-width:520px;width:100%;background:rgba(15,23,42,.85);border:1px solid rgba(245,158,11,.45);border-radius:16px;padding:28px;box-shadow:0 12px 32px rgba(0,0,0,.4);}
+h1{margin:0 0 10px;font-size:20px;color:#fde68a;}p{margin:0 0 18px;color:#cbd5e1;font-size:14px;line-height:1.55;}
+.actions{display:flex;gap:10px;justify-content:flex-end;flex-wrap:wrap;}
+.btn{padding:10px 18px;border-radius:10px;border:0;cursor:pointer;font-weight:700;font-size:13px;}
+.btn-primary{background:#5cbdb9;color:#04121d;}.btn-ghost{background:rgba(255,255,255,.1);color:#fff;}</style>
+</head>
+<body>
+<div class="card">
+<h1>📡 Offline Cache Not Ready Yet</h1>
+<p>The Enter Results offline bundle has not finished caching on this browser yet, and the server is currently unreachable. Reconnect to the internet briefly so the dashboard can cache it, then click Retry.</p>
+<div class="actions">
+<button class="btn btn-ghost" onclick="window.close()">Close</button>
+<button class="btn btn-primary" onclick="window.location.replace(${JSON.stringify(safeUrl)})">🔄 Retry Connection</button>
+</div>
+</div>
+${arTag}
 </body></html>`;
 }
 
+async function _probeServerReachable(timeoutMs = 2500) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => {
+        try { if (controller) controller.abort(); } catch {}
+    }, timeoutMs);
+    try {
+        const res = await fetch('/api/auth/current_user', {
+            method: 'HEAD',
+            credentials: 'include',
+            cache: 'no-store',
+            signal: controller ? controller.signal : undefined,
+        });
+        clearTimeout(timer);
+        return Boolean(res && res.status > 0 && res.status < 500);
+    } catch {
+        clearTimeout(timer);
+        return false;
+    }
+}
+
 function openResultsEntry(visitId, visitCode) {
-    const isOffline =
-        (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    // Open synchronously inside the click gesture so browser popup blockers never block it
+    const popupName = `EnterResults_${visitId}`;
+    const popup = window.open('', popupName, 'width=1050,height=820,resizable=yes,scrollbars=yes');
+    if (!popup) {
+        showAlert(t('allow_popups_results', 'Please allow popups in your browser to open Enter Results.'), 'warn');
+        return;
+    }
+
+    const writeOfflinePopup = () => {
+        try {
+            if (popup.closed) return;
+            const html = _buildInlineOfflineResultsHtml(visitId, visitCode || '');
+            popup.document.open();
+            popup.document.write(html);
+            popup.document.close();
+            popup.focus();
+        } catch (err) {
+            console.error('Failed to render offline Enter Results tab:', err);
+            showAlert('Could not open cached Enter Results page: ' + err.message, 'error');
+        }
+    };
+
+    const isDefinitelyOffline =
+        (!isLocalHostOrLan() && typeof navigator !== 'undefined' && navigator.onLine === false) ||
         _offlineModeActive ||
         Number(visitId) < 0;
 
-    if (!isOffline) {
-        // Online path: open live server page AND silently keep assets fresh
-        const w = window.open(`/results-entry/${visitId}`, 'EnterResults', 'width=1050,height=820,resizable=yes,scrollbars=yes');
-        if (!w) {
-            showAlert('Please allow popups in your browser to open Enter Results.', 'warn');
-        }
+    if (isDefinitelyOffline) {
+        writeOfflinePopup();
         return;
     }
 
-    // Offline path (works on plain HTTP remote servers with NO Service Worker required!):
-    // Opens a same-origin tab/window directly from localStorage/IndexedDB cache — ZERO network requests!
-    const popup = window.open('', `EnterResults_Offline_${visitId}`, 'width=1050,height=820,resizable=yes,scrollbars=yes');
-    if (!popup) {
-        showAlert('Please allow popups in your browser to open the offline Enter Results page.', 'warn');
-        return;
-    }
+    // Show instant loading screen while probing real server reachability (handles dead ISP links where navigator.onLine stays true)
     try {
-        const html = _buildInlineOfflineResultsHtml(visitId, visitCode || '');
         popup.document.open();
-        popup.document.write(html);
+        popup.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>Enter Results</title>
+<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,-apple-system,sans-serif;background:#0a1d2e;color:#e6f1f7;}
+.box{text-align:center;padding:28px 36px;border-radius:14px;background:rgba(15,23,42,.75);border:1px solid rgba(255,255,255,.14);box-shadow:0 10px 30px rgba(0,0,0,.35);}
+.sp{width:34px;height:34px;border:3px solid rgba(92,189,185,.25);border-top-color:#5cbdb9;border-radius:50%;margin:0 auto 14px;animation:s .8s linear infinite;}
+@keyframes s{to{transform:rotate(360deg);}}</style></head>
+<body><div class="box"><div class="sp"></div><div style="font-weight:700;font-size:15px;">Opening Enter Results…</div><div style="color:#8aa6b8;font-size:12px;margin-top:6px;">Checking server connection</div></div></body></html>`);
         popup.document.close();
         popup.focus();
-    } catch (err) {
-        console.error('Failed to render offline Enter Results tab:', err);
-        showAlert('Could not open cached Enter Results page: ' + err.message, 'error');
-    }
+    } catch {}
+
+    _probeServerReachable(2500).then((reachable) => {
+        if (popup.closed) return;
+        if (reachable) {
+            try {
+                popup.location.replace(`/results-entry/${visitId}`);
+                popup.focus();
+            } catch {
+                writeOfflinePopup();
+            }
+            _prewarmResultsEntryAssets();
+        } else {
+            markOfflineState(true);
+            writeOfflinePopup();
+        }
+    });
 }
 window.openResultsEntry = openResultsEntry;
 
@@ -2217,6 +2319,34 @@ function warnAboutDisabledScreens() {
 // SecurityRBACTab's readTabPermissionOptions() (frontend-lab) all already operate generically
 // on whatever `.nav-tab[data-tab]` elements exist in the DOM — none of them need to change,
 // they just now query a DOM this function generated instead of static markup.
+function _getSavedExpandedNavGroups() {
+    try {
+        const raw = sessionStorage.getItem('lab_nav_expanded_groups');
+        const arr = raw ? JSON.parse(raw) : [];
+        return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+        return new Set();
+    }
+}
+
+function _saveExpandedNavGroups(set) {
+    try {
+        sessionStorage.setItem('lab_nav_expanded_groups', JSON.stringify([...set]));
+    } catch {}
+}
+
+function toggleNavGroup(catId, forceOpen = null) {
+    const group = document.querySelector(`.nav-group[data-category="${catId}"]`);
+    if (!group) return;
+    const willExpand = forceOpen !== null ? Boolean(forceOpen) : !group.classList.contains('is-expanded');
+    group.classList.toggle('is-expanded', willExpand);
+    const saved = _getSavedExpandedNavGroups();
+    if (willExpand) saved.add(catId);
+    else saved.delete(catId);
+    _saveExpandedNavGroups(saved);
+}
+window.toggleNavGroup = toggleNavGroup;
+
 function renderSidebar(config) {
     const nav = document.getElementById('app-nav');
     if (!nav || !config) return;
@@ -2228,36 +2358,100 @@ function renderSidebar(config) {
     });
 
     const categories = [...(config.categories || [])].filter(c => c.enabled !== false).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const expandedGroups = _getSavedExpandedNavGroups();
+
+    const categoryIcons = {
+        overview: '📊',
+        records: '👥',
+        catalog: '📋',
+        results: '🔬',
+        inventory: '📦',
+        financial: '💰',
+        staff: '🧑‍💼',
+        admin: '⚙️',
+    };
 
     nav.innerHTML = '';
     categories.forEach(category => {
         const screens = (screensByCategory[category.id] || []).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
         if (screens.length === 0) return;
 
-        const header = document.createElement('div');
-        header.className = 'nav-section-label';
-        if (category.i18nKey) header.setAttribute('data-i18n', category.i18nKey);
-        header.textContent = category.label;
-        nav.appendChild(header);
-
-        screens.forEach(screen => {
+        // Single-screen categories render as direct top-level buttons at the same clean uniform font
+        if (screens.length === 1) {
+            const screen = screens[0];
             const button = document.createElement('button');
-            button.className = 'nav-tab';
+            button.className = 'nav-tab nav-top-tab';
             button.dataset.tab = screen.id;
+            if (screen.masterOnly) button.dataset.masterOnly = '1';
 
             const iconSpan = document.createElement('span');
             iconSpan.className = 'nav-icon';
             iconSpan.textContent = screen.icon || '';
             button.appendChild(iconSpan);
-            button.appendChild(document.createTextNode(' '));
 
             const labelSpan = document.createElement('span');
+            labelSpan.className = 'nav-label';
             if (screen.i18nKey) labelSpan.setAttribute('data-i18n', screen.i18nKey);
             labelSpan.textContent = screen.label;
             button.appendChild(labelSpan);
 
             nav.appendChild(button);
+            return;
+        }
+
+        // Multi-screen categories render as collapsed accordion menus that expand into indented sub-sections
+        const group = document.createElement('div');
+        group.className = 'nav-group' + (expandedGroups.has(category.id) ? ' is-expanded' : '');
+        group.dataset.category = category.id;
+
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'nav-group-toggle';
+        toggleBtn.onclick = () => toggleNavGroup(category.id);
+
+        const gIcon = document.createElement('span');
+        gIcon.className = 'nav-icon';
+        gIcon.textContent = categoryIcons[category.id] || screens[0].icon || '📁';
+        toggleBtn.appendChild(gIcon);
+
+        const gLabel = document.createElement('span');
+        gLabel.className = 'nav-label';
+        if (category.i18nKey) gLabel.setAttribute('data-i18n', category.i18nKey);
+        gLabel.textContent = category.label;
+        toggleBtn.appendChild(gLabel);
+
+        const chevron = document.createElement('span');
+        chevron.className = 'nav-chevron';
+        chevron.textContent = '▾';
+        toggleBtn.appendChild(chevron);
+
+        group.appendChild(toggleBtn);
+
+        const itemsWrap = document.createElement('div');
+        itemsWrap.className = 'nav-group-items';
+
+        screens.forEach(screen => {
+            const button = document.createElement('button');
+            button.className = 'nav-tab nav-subtab';
+            button.dataset.tab = screen.id;
+            if (screen.masterOnly) button.dataset.masterOnly = '1';
+
+            const iconSpan = document.createElement('span');
+            iconSpan.className = 'nav-icon';
+            iconSpan.textContent = screen.icon || '';
+            button.appendChild(iconSpan);
+
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'nav-label';
+            if (screen.i18nKey) labelSpan.setAttribute('data-i18n', screen.i18nKey);
+            labelSpan.textContent = screen.label;
+            button.appendChild(labelSpan);
+
+            itemsWrap.appendChild(button);
         });
+
+        group.appendChild(itemsWrap);
+        nav.appendChild(group);
     });
 
     // Preserve the original default-active tab (dashboard) so first paint matches before.
@@ -2492,6 +2686,16 @@ function refreshVisibleTables() {
 // the main app's status pills stayed stale until a manual reload. Only /api/visits could have
 // changed from that popup, so this re-fetches just that before handing off to
 // refreshVisibleTables() for the actual "redraw whatever's on screen" work.
+function navigateToDashboardCard(cardView) {
+    if (typeof showTab === 'function') {
+        showTab('dashboard');
+    }
+    setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('lab:open-dashboard-view', { detail: { view: cardView || 'default' } }));
+    }, 30);
+}
+window.navigateToDashboardCard = navigateToDashboardCard;
+
 function refreshAfterResultsEntry() {
     apiFetch('/api/visits')
         .then(response => response.ok ? response.json() : null)
@@ -2499,6 +2703,7 @@ function refreshAfterResultsEntry() {
             if (!data) return;
             allVisits = data;
             refreshVisibleTables();
+            navigateToDashboardCard('finished_results');
         })
         .catch(error => console.error('Failed to refresh visits after results entry:', error));
 }
@@ -2862,23 +3067,186 @@ function clearNotifications() {
 // Ensure notifications render on page load
 document.addEventListener('DOMContentLoaded', renderNotifications);
 
-// Close dropdown if clicking outside
+// Close dropdowns if clicking outside
 document.addEventListener('click', function(e) {
     const dropdown = document.getElementById('notifications-dropdown');
-    if (dropdown && dropdown.style.display === 'block' && !e.target.closest('.action-dropdown')) {
+    if (dropdown && dropdown.style.display === 'block' && !e.target.closest('#topbar-profile-notif-wrapper')) {
         dropdown.style.display = 'none';
+    }
+    const gearMenu = document.getElementById('topbar-settings-menu');
+    if (gearMenu && gearMenu.style.display === 'block' && !e.target.closest('#topbar-settings-wrapper')) {
+        gearMenu.style.display = 'none';
     }
 });
 
+function toggleTopbarSettingsMenu(event) {
+    if (event) event.stopPropagation();
+    const menu = document.getElementById('topbar-settings-menu');
+    const notif = document.getElementById('notifications-dropdown');
+    if (notif) notif.style.display = 'none';
+    if (!menu) return;
+    const nextOpen = menu.style.display !== 'block';
+    menu.style.display = nextOpen ? 'block' : 'none';
+    if (nextOpen) {
+        syncTopbarSettingsMenuState();
+    }
+}
+window.toggleTopbarSettingsMenu = toggleTopbarSettingsMenu;
+
+function syncTopbarSettingsMenuState() {
+    const langSw = document.getElementById('topbar-lang-switch');
+    if (langSw) {
+        langSw.checked = (localStorage.getItem('app_lang') || currentLang || 'EN').toUpperCase() === 'AR';
+    }
+    const secBtn = document.getElementById('topbar-security-shortcut');
+    if (secBtn) {
+        const eff = getEffectiveUser();
+        const perms = eff?.permissions ? String(eff.permissions).split(',').map(p => p.trim()) : [];
+        const canSec = isMasterUser() || (eff?.role || '').toLowerCase() === 'admin' || perms.includes('security');
+        secBtn.style.display = canSec ? 'flex' : 'none';
+    }
+    const rmBtn = document.getElementById('topbar-remove-avatar-btn');
+    if (rmBtn && currentUser) {
+        const savedAvatar = currentUser.avatar_url || localStorage.getItem(`lab_user_avatar_${currentUser.username}`) || '';
+        rmBtn.style.display = savedAvatar ? 'inline-flex' : 'none';
+    }
+}
+
+function handleLangSwitchToggle(checkbox) {
+    const nextLang = checkbox && checkbox.checked ? 'AR' : 'EN';
+    const sel = document.getElementById('language-selector');
+    if (sel) sel.value = nextLang;
+    changeLanguage(nextLang);
+    syncTopbarSettingsMenuState();
+}
+window.handleLangSwitchToggle = handleLangSwitchToggle;
+
+function setUserPersonalTheme(themeName) {
+    const safe = applyThemeToDOM(themeName);
+    try { localStorage.setItem('theme', safe); } catch {}
+    syncTopbarSettingsMenuState();
+}
+window.setUserPersonalTheme = setUserPersonalTheme;
+
+function openAppearanceFromGear() {
+    const menu = document.getElementById('topbar-settings-menu');
+    if (menu) menu.style.display = 'none';
+    setSubTabUrl('settings', 'appearance');
+    showTab('settings', { subtab: 'appearance' });
+    window.dispatchEvent(new CustomEvent('lab:subtab-changed', {
+        detail: { tabName: 'settings', subtab: 'appearance' },
+    }));
+}
+window.openAppearanceFromGear = openAppearanceFromGear;
+
+function openAvatarPickerFromGear() {
+    const input = document.getElementById('topbar-avatar-file-input');
+    if (input) {
+        input.value = '';
+        input.click();
+    }
+}
+window.openAvatarPickerFromGear = openAvatarPickerFromGear;
+
+function _resizeAvatarImage(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Failed to read image'));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('Invalid image file'));
+            img.onload = () => {
+                const maxDim = 140;
+                const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+                const w = Math.max(1, Math.round(img.width * scale));
+                const h = Math.max(1, Math.round(img.height * scale));
+                const canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                const ctx = canvas.getContext('2d');
+                if (ctx) ctx.drawImage(img, 0, 0, w, h);
+                resolve(canvas.toDataURL('image/jpeg', 0.82));
+            };
+            img.src = String(reader.result || '');
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+async function handleAvatarFileChange(event) {
+    const file = event?.target?.files?.[0];
+    if (!file || !currentUser) return;
+    try {
+        const dataUrl = await _resizeAvatarImage(file);
+        const res = await apiFetch('/api/auth/profile/avatar', {
+            method: 'POST',
+            body: JSON.stringify({ avatar_url: dataUrl }),
+        });
+        if (!res.ok) {
+            const j = await res.json().catch(() => ({}));
+            showAlert(j.error || 'Could not update profile picture.', 'error');
+            return;
+        }
+        currentUser.avatar_url = dataUrl;
+        try { localStorage.setItem(`lab_user_avatar_${currentUser.username}`, dataUrl); } catch {}
+        updateUserInfo();
+        const menu = document.getElementById('topbar-settings-menu');
+        if (menu) menu.style.display = 'none';
+        showAlert('Profile picture updated!', 'success');
+    } catch (err) {
+        showAlert('Could not process selected image.', 'error');
+    }
+}
+window.handleAvatarFileChange = handleAvatarFileChange;
+
+async function removeUserAvatar(event) {
+    if (event) event.stopPropagation();
+    if (!currentUser) return;
+    try {
+        await apiFetch('/api/auth/profile/avatar', {
+            method: 'POST',
+            body: JSON.stringify({ avatar_url: '' }),
+        });
+    } catch {}
+    currentUser.avatar_url = '';
+    try { localStorage.removeItem(`lab_user_avatar_${currentUser.username}`); } catch {}
+    updateUserInfo();
+    showAlert('Profile picture removed.', 'info');
+}
+window.removeUserAvatar = removeUserAvatar;
+
+function openSecurityFromGear() {
+    const menu = document.getElementById('topbar-settings-menu');
+    if (menu) menu.style.display = 'none';
+    showTab('security');
+}
+window.openSecurityFromGear = openSecurityFromGear;
+
 function updateUserInfo() {
     const userInfoDiv = document.getElementById('user-info');
+    const avatarContent = document.getElementById('topbar-avatar-content');
     if (currentUser && userInfoDiv) {
         const displayRole = isRealMasterUser() ? 'master' : (currentUser.role || 'user');
         const sim = window._viewAsSimulation;
         const simBadge = sim
             ? ` <span class="pill warn" style="margin-left:6px; font-size:11px; padding:2px 8px;" title="Previewing interface with this account's exact permissions">👁️ Viewing as: ${_escapeSyncHtml(sim.username)} (${_escapeSyncHtml(sim.role)})</span>`
             : '';
-        userInfoDiv.innerHTML = `<strong>${_escapeSyncHtml(currentUser.username)}</strong> (${_escapeSyncHtml(displayRole)})${simBadge}`;
+        userInfoDiv.innerHTML = `<span class="topbar-user-name">${_escapeSyncHtml(currentUser.username)}</span><span class="topbar-user-role">${_escapeSyncHtml(displayRole)}</span>${simBadge}`;
+
+        if (avatarContent) {
+            const avatarSrc = currentUser.avatar_url || localStorage.getItem(`lab_user_avatar_${currentUser.username}`) || '';
+            if (avatarSrc) {
+                avatarContent.innerHTML = `<img src="${_escapeSyncHtml(avatarSrc)}" alt="Avatar" style="width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;" />`;
+            } else {
+                const rawName = String(currentUser.username || 'U').replace(/^lab_|^clnc_/i, '').trim();
+                const parts = rawName.split(/[_\s.-]+/).filter(Boolean);
+                const initials = parts.length >= 2
+                    ? (parts[0][0] + parts[1][0]).toUpperCase()
+                    : rawName.slice(0, 2).toUpperCase() || 'U';
+                avatarContent.textContent = initials;
+            }
+        }
+        syncTopbarSettingsMenuState();
     }
 }
 
@@ -3094,12 +3462,16 @@ function setupUIForRole() {
 
     allTabs.forEach(tab => {
         const tabName = tab.getAttribute('data-tab');
+        const masterOnly = tab.getAttribute('data-master-only') === '1' || tabName === 'tiers';
 
         // 1. Masters ALWAYS see every tab
         if (isMaster) {
             tab.style.display = 'flex';
             if (!firstAllowedTab) firstAllowedTab = tabName;
-        // 2. Non-masters (including admins) only see their granted permissions
+        // 2. Master-only tabs (e.g. Tiers) are strictly hidden from non-masters
+        } else if (masterOnly) {
+            tab.style.display = 'none';
+        // 3. Non-masters (including admins) only see their granted permissions
         } else if (permissions.includes(tabName)) {
             tab.style.display = 'flex';
             if (!firstAllowedTab) firstAllowedTab = tabName;
@@ -3108,7 +3480,11 @@ function setupUIForRole() {
         }
     });
 
-    // Hide empty category headers
+    // Hide empty collapsible nav groups (and legacy nav-section-label if any)
+    document.querySelectorAll('.nav-group').forEach(group => {
+        const visibleChild = Array.from(group.querySelectorAll('.nav-tab')).some(btn => btn.style.display !== 'none');
+        group.style.display = visibleChild ? '' : 'none';
+    });
     document.querySelectorAll('.nav-section-label').forEach(header => {
         let sibling = header.nextElementSibling;
         let anyVisible = false;
@@ -3118,6 +3494,7 @@ function setupUIForRole() {
         }
         header.style.display = anyVisible ? '' : 'none';
     });
+    syncTopbarSettingsMenuState();
 
     const route = parseAppRoute();
     const requestedTabBtn = route.tab ? document.querySelector(`.nav-tab[data-tab="${route.tab}"]`) : null;
@@ -3280,7 +3657,16 @@ function showTab(tabName, opts = {}) {
     const activeTab = document.querySelector(`.nav-tab[data-tab="${tabName}"]`);
 
     if (activeContent) activeContent.classList.add('active');
-    if (activeTab) activeTab.classList.add('active');
+    if (activeTab) {
+        activeTab.classList.add('active');
+        // Automatically expand parent collapsible menu group when navigating to a sub-section
+        const parentGroup = activeTab.closest('.nav-group');
+        if (parentGroup && !parentGroup.classList.contains('is-expanded')) {
+            const catId = parentGroup.getAttribute('data-category');
+            if (catId) toggleNavGroup(catId, true);
+            else parentGroup.classList.add('is-expanded');
+        }
+    }
 
     const activeSub = opts.subtab !== undefined ? opts.subtab : (activeSubTabs[tabName] || '');
     if (!opts.skipHistory) {
@@ -3728,6 +4114,9 @@ async function approveVisitsAndNotify(body) {
     await loadInitialData();
     if ((failed > 0 || suspended > 0) && typeof pollUserNotifications === 'function') {
         pollUserNotifications();
+    }
+    if (sent > 0 || (data && data.approved_count > 0 && failed === 0 && suspended === 0)) {
+        navigateToDashboardCard('delivered_results');
     }
     return true;
 }
@@ -5187,6 +5576,9 @@ async function processTransaction() {
         const postPaymentModal = document.getElementById('post-payment-modal');
         if (postPaymentModal) postPaymentModal.style.display = 'block';
 
+        // Auto-redirect workflow: Booked new test / order + Paid -> Samples Waiting For Collection
+        navigateToDashboardCard('pending');
+
         // ========================================================
         // 🚨 UNCONDITIONAL OPTIMISTIC UI UPDATE 🚨
         // Always push to the UI instantly, regardless of internet connection!
@@ -6143,7 +6535,10 @@ function switchRole(selection, isInitialLoad = false) {
                 id: foundUser.id,
                 username: foundUser.username,
                 role: foundUser.role || 'user',
+                roles: Array.isArray(foundUser.roles) ? foundUser.roles : [foundUser.role || 'user'],
                 permissions: perms,
+                dashboard_cards: Array.isArray(foundUser.dashboard_cards) ? foundUser.dashboard_cards : undefined,
+                organization_id: foundUser.organization_id ?? null,
             };
         }
     } else if (val.startsWith('role:')) {
@@ -6156,7 +6551,10 @@ function switchRole(selection, isInitialLoad = false) {
                 id: `role_${foundRole.name}`,
                 username: `Role: ${foundRole.name}`,
                 role: foundRole.name,
+                roles: [foundRole.name],
                 permissions: perms,
+                dashboard_cards: Array.isArray(foundRole.dashboard_cards) ? foundRole.dashboard_cards : undefined,
+                organization_id: null,
             };
         }
     } else {
@@ -6734,3 +7132,97 @@ function logTabView(tabName) {
         body: JSON.stringify({ tab: tabName }),
     }).catch(() => {});
 }
+
+
+// ==========================================================================
+// UNIVERSAL POPUP "← Back" BUTTON & MULTI-STEP MODAL NAVIGATION
+// Ensures every popup/modal window (vanilla or React portal) has a Back button
+// to return cleanly to the previous step if something was missed.
+// ==========================================================================
+(function initUniversalModalBackButtons() {
+    const PREV_MODAL_MAP = {
+        'payment-modal': 'book-test-modal',
+        'receipt-modal': 'payment-modal',
+        'post-payment-modal': 'receipt-modal',
+        'barcode-preview-modal': 'post-payment-modal',
+    };
+
+    function handleModalBackClick(modalEl, contentEl) {
+        // 1. If the modal has an explicit internal step-back button (e.g. multi-step wizard), trigger it
+        const innerStepBack = contentEl.querySelector('[data-modal-step-back]');
+        if (innerStepBack && innerStepBack.offsetParent !== null) {
+            innerStepBack.click();
+            return;
+        }
+
+        // 2. Multi-step vanilla modal chain (e.g. Payment -> Book Test modal with selections preserved)
+        const modalId = modalEl.id || '';
+        const prevId = modalEl.getAttribute('data-prev-modal') || PREV_MODAL_MAP[modalId];
+        if (prevId) {
+            const prevEl = document.getElementById(prevId);
+            if (prevEl) {
+                modalEl.style.display = 'none';
+                prevEl.style.display = 'block';
+                return;
+            }
+        }
+
+        // 3. Default: close the current popup back to the previous screen via its close button
+        const closeBtn = contentEl.querySelector(':scope > .close, .close');
+        if (closeBtn && typeof closeBtn.click === 'function') {
+            closeBtn.click();
+            return;
+        }
+        modalEl.style.display = 'none';
+    }
+
+    function ensureBackButton(modalEl) {
+        if (!modalEl || modalEl.nodeType !== 1) return;
+        const contentEl = modalEl.querySelector('.modal-content');
+        if (!contentEl) return;
+        if (contentEl.querySelector(':scope > .modal-back-bar, :scope > .modal-back-btn')) return;
+
+        const bar = document.createElement('div');
+        bar.className = 'modal-back-bar';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn ghost modal-back-btn';
+        btn.innerHTML = '← Back';
+        btn.title = 'Return to previous step';
+        btn.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            handleModalBackClick(modalEl, contentEl);
+        });
+
+        bar.appendChild(btn);
+        contentEl.insertBefore(bar, contentEl.firstChild);
+    }
+
+    function scanAllModals() {
+        document.querySelectorAll('.modal').forEach(ensureBackButton);
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', scanAllModals);
+    } else {
+        scanAllModals();
+    }
+
+    const observer = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+            if (m.type === 'childList') {
+                m.addedNodes.forEach((node) => {
+                    if (node.nodeType !== 1) return;
+                    if (node.classList && node.classList.contains('modal')) {
+                        ensureBackButton(node);
+                    } else if (node.querySelectorAll) {
+                        node.querySelectorAll('.modal').forEach(ensureBackButton);
+                    }
+                });
+            }
+        }
+    });
+    observer.observe(document.documentElement, { childList: true, subtree: true });
+})();

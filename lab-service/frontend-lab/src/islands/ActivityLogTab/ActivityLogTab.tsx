@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import { onNavTabClick } from '../../lib/onNavTabClick';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 
 interface ActivityEntry {
   timestamp?: string;
@@ -81,6 +82,13 @@ function eventLabel(eventType?: string) {
 
 export default function ActivityLogTab() {
   const { t } = useTranslations();
+  const { isMaster } = useCurrentUser();
+
+  const isMasterActivityRow = (entry: ActivityEntry) => {
+    const u = (entry.username || '').trim().toLowerCase();
+    const r = (entry.role || '').trim().toLowerCase();
+    return u === 'lab_master' || u === 'clnc_master' || u.endsWith('_master') || r.includes('master');
+  };
 
   // Both /api/activity and /api/activity/online are @admin_required, and once the online-
   // users poll starts it never stops (script_lab.js's startOnlineUsersPolling() has no
@@ -137,14 +145,19 @@ export default function ActivityLogTab() {
       .then((res) => (res.ok ? (res.json() as Promise<ActivityResponse>) : null))
       .then((json) => {
         if (cancelled || !json) return;
-        setData(json);
+        if (!isMaster && json && Array.isArray(json.items)) {
+          const filteredItems = json.items.filter((row) => !isMasterActivityRow(row));
+          setData({ ...json, items: filteredItems, total: filteredItems.length });
+        } else {
+          setData(json);
+        }
         setSelected(new Set()); // a fresh page/filter result always starts unselected
       })
       .catch((err) => console.error('Failed to load activity log', err));
     return () => {
       cancelled = true;
     };
-  }, [activated, filters, page, refreshTick]);
+  }, [activated, filters, page, refreshTick, isMaster]);
 
   useEffect(() => {
     if (!activated) return;
@@ -152,14 +165,23 @@ export default function ActivityLogTab() {
       apiFetch('/api/activity/online')
         .then((res) => (res.ok ? (res.json() as Promise<OnlineUser[]>) : null))
         .then((users) => {
-          if (users) setOnlineUsers(users);
+          if (users) {
+            setOnlineUsers(
+              isMaster
+                ? users
+                : users.filter((u) => {
+                    const name = (u.username || '').trim().toLowerCase();
+                    return name !== 'lab_master' && name !== 'clnc_master' && !name.endsWith('_master');
+                  })
+            );
+          }
         })
         .catch((err) => console.error('Failed to load online users', err));
     }
     poll();
     const id = setInterval(poll, 30000);
     return () => clearInterval(id);
-  }, [activated]);
+  }, [activated, isMaster]);
 
   function updateFilter(patch: Partial<typeof filters>) {
     setFilters((f) => ({ ...f, ...patch }));

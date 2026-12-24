@@ -5,7 +5,7 @@ import { PaginationControls } from '../../lib/PaginationControls';
 import VisitsTable, { type VisitRow } from './VisitsTable';
 import { onNavTabClick } from '../../lib/onNavTabClick';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
-import { useCurrentUser } from '../../lib/useCurrentUser';
+import { useCurrentUser, DEFAULT_DASHBOARD_CARDS } from '../../lib/useCurrentUser';
 import { useThemeTokens } from '../FinancialOverviewTab/financialCharts';
 import {
   BUILTIN_CHART_IDS,
@@ -44,7 +44,52 @@ interface TestSummaryRow {
   lastActivity: string;
 }
 
-type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'tests';
+type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'finished_results' | 'delivered_results' | 'tests';
+
+const FINISHED_RESULTS_STATUSES = new Set([
+  'partially_delivered',
+  'awaiting_approval',
+  'finished_send_failed',
+  'suspended_delivery',
+  'results_delivered_by_link',
+]);
+
+function AnimatedFlipCounter({ cardKey, value }: { cardKey: string; value: number }) {
+  const storageKey = `helix_kpi_prev_${cardKey}`;
+  const prevRef = useRef<number | null>(null);
+  const [animDir, setAnimDir] = useState<'inc' | 'dec' | null>(null);
+  const [animKey, setAnimKey] = useState(0);
+
+  useEffect(() => {
+    let prev = prevRef.current;
+    if (prev === null) {
+      try {
+        const stored = sessionStorage.getItem(storageKey);
+        if (stored !== null && stored !== '') {
+          const parsed = Number(stored);
+          if (Number.isFinite(parsed)) prev = parsed;
+        }
+      } catch {}
+    }
+    if (prev !== null && prev !== value) {
+      setAnimDir(value > prev ? 'inc' : 'dec');
+      setAnimKey((k) => k + 1);
+    }
+    prevRef.current = value;
+    try {
+      sessionStorage.setItem(storageKey, String(value));
+    } catch {}
+  }, [value, storageKey]);
+
+  const cls = animDir === 'inc' ? 'kpi-flip-num kpi-flip-inc' : animDir === 'dec' ? 'kpi-flip-num kpi-flip-dec' : 'kpi-flip-num';
+  return (
+    <span className="kpi-flip-wrap">
+      <span key={animKey} className={cls}>
+        {value}
+      </span>
+    </span>
+  );
+}
 
 function normalizeTimestampKey(d: string | undefined): string {
   if (!d || d === 'N/A') return '';
@@ -171,8 +216,14 @@ export default function DashboardTab() {
   }, [refreshTick]);
 
   useEffect(() => {
-    if (view !== 'pending' && view !== 'finished') return;
-    const status = filters.unfinishedOnly ? 'partially_delivered' : filters.status || (view === 'pending' ? 'pending' : 'collected');
+    if (view !== 'pending' && view !== 'finished' && view !== 'finished_results' && view !== 'delivered_results') return;
+    const defaultStatusByView: Record<string, string> = {
+      pending: 'pending',
+      finished: 'collected',
+      finished_results: 'finished_results',
+      delivered_results: 'delivered_results',
+    };
+    const status = filters.unfinishedOnly ? 'partially_delivered' : filters.status || defaultStatusByView[view] || 'collected';
     const params = new URLSearchParams({ page: String(page), per_page: '100', status, sort: sortOrder });
     if (filters.search) params.set('search', filters.search);
     if (filters.dateFrom) params.set('date_from', filters.dateFrom);
@@ -223,15 +274,31 @@ export default function DashboardTab() {
       });
       setRefreshTick((n) => n + 1);
     };
+    const onOpenDashboardView = (e: Event) => {
+      const detail = (e as CustomEvent<{ view?: string }>).detail || {};
+      const raw = detail.view || 'default';
+      const mapped: ViewType =
+        raw === 'collected' ? 'finished' :
+        raw === 'total' || raw === 'pending' || raw === 'finished' || raw === 'finished_results' || raw === 'delivered_results' || raw === 'tests'
+          ? raw
+          : 'default';
+      setView(mapped);
+      setPage(1);
+      setSelected(new Set());
+      setFilters({ search: '', dateFrom: '', dateTo: '', status: '', physician: '', test: '', unfinishedOnly: false });
+      setRefreshTick((n) => n + 1);
+    };
     const offTabClick = onNavTabClick('dashboard', onTabClick);
     window.addEventListener('lab:refresh-dashboard', onExternalRefresh);
     window.addEventListener('lab:financial-charts-updated', onExternalRefresh);
     window.addEventListener('lab:filter-dashboard-visits', onFilterVisits);
+    window.addEventListener('lab:open-dashboard-view', onOpenDashboardView);
     return () => {
       offTabClick();
       window.removeEventListener('lab:refresh-dashboard', onExternalRefresh);
       window.removeEventListener('lab:financial-charts-updated', onExternalRefresh);
       window.removeEventListener('lab:filter-dashboard-visits', onFilterVisits);
+      window.removeEventListener('lab:open-dashboard-view', onOpenDashboardView);
     };
   }, []);
 
@@ -335,6 +402,8 @@ export default function DashboardTab() {
       total: allVisits.length + unbookedCount,
       pending: allVisits.filter((v) => v.status === 'pending').length,
       finished: allVisits.filter((v) => v.status === 'collected').length,
+      finishedResults: allVisits.filter((v) => FINISHED_RESULTS_STATUSES.has(v.status)).length,
+      deliveredResults: allVisits.filter((v) => v.status === 'results_delivered_by_link').length,
       uniqueTests: new Set(allVisits.flatMap((v) => v.tests || [])).size,
     };
   }, [clients, allVisits]);
@@ -562,7 +631,12 @@ export default function DashboardTab() {
       const res = await apiFetch(`/api/visits/${encodeURIComponent(visitId)}/collect`, { method: 'PUT' });
       if (!res.ok) throw new Error('Failed to update sample status.');
       window.showAlert(t('alerts.sample_collected', 'Sample marked as collected!'), 'success');
+      // Auto-redirect workflow: Collect -> Collected card view
+      setFilters((f) => ({ ...f, status: '', unfinishedOnly: false }));
+      setView('finished');
+      setPage(1);
       setRefreshTick((n) => n + 1);
+      window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
     } catch {
       window.showAlert(t('alerts.sample_db_error', 'Database error while updating sample.'), 'error');
     }
@@ -661,34 +735,64 @@ export default function DashboardTab() {
       </div>
 
       <div className="dashboard-top-cards">
-        <button className="stat-card-btn bg-blue" onClick={() => openDrilldown('total')}>
-          <div className="details">
-            <h3>{t('dashboard.all_patients', 'All Patients')}</h3>
-            <div className="val">{stats.total}</div>
-          </div>
-          <div className="icon">👥</div>
-        </button>
-        <button className="stat-card-btn bg-cyan" onClick={() => openDrilldown('pending')}>
-          <div className="details">
-            <h3>{t('dashboard.samples_waiting', 'Samples Waiting For Collection')}</h3>
-            <div className="val">{stats.pending}</div>
-          </div>
-          <div className="icon">👥</div>
-        </button>
-        <button className="stat-card-btn bg-orange" onClick={() => openDrilldown('finished')}>
-          <div className="details">
-            <h3>{t('dashboard.collected_stat', 'Collected')}</h3>
-            <div className="val">{stats.finished}</div>
-          </div>
-          <div className="icon">📈</div>
-        </button>
-        <button className="stat-card-btn bg-teal" onClick={() => openDrilldown('tests')}>
-          <div className="details">
-            <h3>{t('dashboard.ordered_tests', 'Ordered Tests')}</h3>
-            <div className="val">{stats.uniqueTests}</div>
-          </div>
-          <div className="icon">💸</div>
-        </button>
+        {(user?.dashboardCards && user.dashboardCards.length >= 0 ? user.dashboardCards : DEFAULT_DASHBOARD_CARDS).map((cardId) => {
+          if (cardId === 'all_patients') {
+            return (
+              <button key={cardId} className={`stat-card-btn bg-blue ${view === 'total' ? 'active-card' : ''}`} onClick={() => openDrilldown('total')}>
+                <div className="details">
+                  <h3>{t('dashboard.all_patients', 'All Patients')}</h3>
+                  <div className="val"><AnimatedFlipCounter cardKey="all_patients" value={stats.total} /></div>
+                </div>
+                <div className="icon">👥</div>
+              </button>
+            );
+          }
+          if (cardId === 'samples_waiting') {
+            return (
+              <button key={cardId} className={`stat-card-btn bg-cyan ${view === 'pending' ? 'active-card' : ''}`} onClick={() => openDrilldown('pending')}>
+                <div className="details">
+                  <h3>{t('dashboard.samples_waiting', 'Samples Waiting For Collection')}</h3>
+                  <div className="val"><AnimatedFlipCounter cardKey="samples_waiting" value={stats.pending} /></div>
+                </div>
+                <div className="icon">🧪</div>
+              </button>
+            );
+          }
+          if (cardId === 'collected') {
+            return (
+              <button key={cardId} className={`stat-card-btn bg-orange ${view === 'finished' ? 'active-card' : ''}`} onClick={() => openDrilldown('finished')}>
+                <div className="details">
+                  <h3>{t('dashboard.collected_stat', 'Collected')}</h3>
+                  <div className="val"><AnimatedFlipCounter cardKey="collected" value={stats.finished} /></div>
+                </div>
+                <div className="icon">🧫</div>
+              </button>
+            );
+          }
+          if (cardId === 'finished_results') {
+            return (
+              <button key={cardId} className={`stat-card-btn bg-teal ${view === 'finished_results' ? 'active-card' : ''}`} onClick={() => openDrilldown('finished_results')}>
+                <div className="details">
+                  <h3>{t('dashboard.finished_results', 'Finished Results')}</h3>
+                  <div className="val"><AnimatedFlipCounter cardKey="finished_results" value={stats.finishedResults} /></div>
+                </div>
+                <div className="icon">📋</div>
+              </button>
+            );
+          }
+          if (cardId === 'delivered_results') {
+            return (
+              <button key={cardId} className={`stat-card-btn bg-green ${view === 'delivered_results' ? 'active-card' : ''}`} onClick={() => openDrilldown('delivered_results')}>
+                <div className="details">
+                  <h3>{t('dashboard.delivered_results', 'Delivered Results')}</h3>
+                  <div className="val"><AnimatedFlipCounter cardKey="delivered_results" value={stats.deliveredResults} /></div>
+                </div>
+                <div className="icon">✅</div>
+              </button>
+            );
+          }
+          return null;
+        })}
       </div>
 
       {view === 'default' ? (
@@ -929,22 +1033,46 @@ export default function DashboardTab() {
               </datalist>
             </div>
 
-            <div style={{ width: 150 }}>
-              <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
-                {t('filters.status', 'Status')}
-              </label>
-              <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
-                <option value="">{t('filters.all_statuses', 'All Statuses')}</option>
-                {view !== 'tests' && <option value="registered">{t('alerts.status_registered', 'Registered')}</option>}
-                <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
-                <option value="collected">{t('status.collected_short', 'Collected')}</option>
-                <option value="partially_delivered">{t('status.partially_delivered', 'Partially Delivered')}</option>
-                <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
-                <option value="suspended_delivery">🚩 Suspended (Waiting for Internet)</option>
-                <option value="results_delivered_by_link">{t('status.delivered_link', 'Delivered (Link)')}</option>
-                <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
-              </select>
-            </div>
+            {view === 'total' && (
+              <>
+                <div style={{ width: 150 }}>
+                  <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
+                    {t('filters.status', 'Status')}
+                  </label>
+                  <select style={filterInputStyle} value={filters.status} onChange={(e) => updateFilter({ status: e.target.value })}>
+                    <option value="">{t('filters.all_statuses', 'All Statuses')}</option>
+                    <option value="registered">{t('alerts.status_registered', 'Registered')}</option>
+                    <option value="pending">{t('alerts.status_pending_badge', 'Pending')}</option>
+                    <option value="collected">{t('status.collected_short', 'Collected')}</option>
+                    <option value="partially_delivered">{t('status.partially_delivered', 'Partially Delivered')}</option>
+                    <option value="awaiting_approval">{t('status.awaiting_approval', 'Waiting for Approval')}</option>
+                    <option value="suspended_delivery">🚩 Suspended (Waiting for Internet)</option>
+                    <option value="results_delivered_by_link">{t('status.delivered_link', 'Delivered (Link)')}</option>
+                    <option value="finished_send_failed">{t('status.finished_send_failed', 'Finished (Failed to Send)')}</option>
+                  </select>
+                </div>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    height: 38,
+                    padding: '0 12px',
+                    borderRadius: 4,
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    background: 'rgba(0,0,0,0.2)',
+                    color: 'var(--text)',
+                    fontSize: 13,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <input type="checkbox" checked={filters.unfinishedOnly} onChange={(e) => updateFilter({ unfinishedOnly: e.target.checked })} />
+                  🔴 {t('dashboard.unfinished_reports_only', 'Unfinished Reports Only')}
+                </label>
+              </>
+            )}
 
             <div style={{ width: 155 }}>
               <label style={{ fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>
@@ -959,26 +1087,6 @@ export default function DashboardTab() {
                 onChange={(e) => updateFilter({ physician: e.target.value })}
               />
             </div>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                height: 38,
-                padding: '0 12px',
-                borderRadius: 4,
-                border: '1px solid rgba(255,255,255,0.1)',
-                background: 'rgba(0,0,0,0.2)',
-                color: 'var(--text)',
-                fontSize: 13,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              <input type="checkbox" checked={filters.unfinishedOnly} onChange={(e) => updateFilter({ unfinishedOnly: e.target.checked })} />
-              🔴 {t('dashboard.unfinished_reports_only', 'Unfinished Reports Only')}
-            </label>
 
             {hasActiveFilters && (
               <button
@@ -1185,7 +1293,15 @@ export default function DashboardTab() {
           ) : (
             <>
               <VisitsTable
-                title={t(view === 'pending' ? 'alerts.title_pending_appointments' : 'alerts.title_finished_appointments_collected', view === 'pending' ? 'List of Pending Appointments' : 'List of Finished (Collected) Appointments')}
+                title={
+                  view === 'pending'
+                    ? t('alerts.title_pending_appointments', 'Samples Waiting For Collection')
+                    : view === 'finished_results'
+                    ? t('dashboard.finished_results_title', 'Finished Results (Entered)')
+                    : view === 'delivered_results'
+                    ? t('dashboard.delivered_results_title', 'Delivered Results (Sent to Patients)')
+                    : t('alerts.title_finished_appointments_collected', 'Collected Samples')
+                }
                 rows={pagedVisits.items}
                 startIndex={(pagedVisits.page - 1) * (pagedVisits.per_page || 100)}
                 clickable

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'helix-lab-v3';
+const CACHE_NAME = 'helix-lab-v4';
 const ASSETS_TO_CACHE = [
     '/index_lab.html',
     '/static/results_entry.html',

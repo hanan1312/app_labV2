@@ -5,6 +5,7 @@ import LogReferralModal from './LogReferralModal';
 import EditReferralModal from './EditReferralModal';
 import DetailModal from './DetailModal';
 import ShiftCloseSection from './ShiftCloseSection';
+import DayCloseArchiveSection from './DayCloseArchiveSection';
 import { onNavTabClick } from '../../lib/onNavTabClick';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 import { useCurrentUser } from '../../lib/useCurrentUser';
@@ -214,38 +215,6 @@ export default function DayCloseTab() {
     });
   }
 
-  function openGenderDetail(gender: string) {
-    const rows = summary.visits_detail
-      .filter((v) => v.gender === gender)
-      .map((v) => ({ date: v.date, patient_name: v.patient_name, visit_code: v.visit_code, physician: v.physician }));
-    setDetail({
-      title: `${t('day_close.gender', 'Gender')}: ${gender}`,
-      columns: [
-        { key: 'date', label: t('table_headers.date', 'Date') },
-        { key: 'patient_name', label: t('table_headers.patient', 'Patient') },
-        { key: 'visit_code', label: t('day_close.visit', 'Visit') },
-        { key: 'physician', label: t('day_close.physician', 'Physician') },
-      ],
-      rows,
-    });
-  }
-
-  function openResultDetail(status: string) {
-    const rows = summary.results_detail
-      .filter((r) => r.status === status)
-      .map((r) => ({ patient_name: r.patient_name, test_name: r.test_name, parameter_name: r.parameter_name, result_value: r.result_value }));
-    setDetail({
-      title: `${t('day_close.results', 'Results')}: ${status}`,
-      columns: [
-        { key: 'patient_name', label: t('table_headers.patient', 'Patient') },
-        { key: 'test_name', label: t('table_headers.test', 'Test') },
-        { key: 'parameter_name', label: t('day_close.parameter', 'Parameter') },
-        { key: 'result_value', label: t('day_close.result_value', 'Result') },
-      ],
-      rows,
-    });
-  }
-
   const cardStyle = { flex: 1, minWidth: 160, padding: 16, textAlign: 'center' as const };
   const sectionStyle = { marginBottom: 24 };
   const clickableRowStyle = { cursor: 'pointer' } as const;
@@ -255,16 +224,7 @@ export default function DayCloseTab() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', marginBottom: 24, flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1>{t('day_close.title', 'Day Close')}</h1>
-          <p style={{ color: 'var(--muted)' }}>{t('day_close.subtitle', "One day's operations: revenue, tests, physicians, patients, results, and outsourced samples")}</p>
-        </div>
-        <div>
-          <label style={{ fontSize: 11, textTransform: 'uppercase', color: 'var(--muted)', marginBottom: 6, display: 'block' }}>{t('day_close.date', 'Date')}</label>
-          <input
-            type="date"
-            style={{ padding: 8, borderRadius: 4, border: '1px solid rgba(255,255,255,0.1)', background: 'rgba(0,0,0,0.3)', color: 'white' }}
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
+          <p style={{ color: 'var(--muted)' }}>{t('day_close.subtitle', "Today's operations: revenue, tests, physicians, shifts, day close archive, and outsourced samples")}</p>
         </div>
       </div>
 
@@ -422,38 +382,11 @@ export default function DayCloseTab() {
               )}
             </div>
           </div>
-
-          <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', marginBottom: 24 }}>
-            <div className="glass-panel" style={{ flex: '1 1 240px', padding: 18 }}>
-              <h3 style={{ marginBottom: 12 }}>{t('day_close.gender', 'Gender')}</h3>
-              {Object.keys(summary.gender_breakdown).length === 0 ? (
-                <div style={{ color: 'var(--muted)' }}>{t('day_close.no_data', 'No data for this day.')}</div>
-              ) : (
-                Object.entries(summary.gender_breakdown).map(([gender, count]) => (
-                  <div key={gender} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', ...clickableRowStyle }} onClick={() => openGenderDetail(gender)}>
-                    <span>{gender}</span><strong>{count}</strong>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="glass-panel" style={{ flex: '1 1 240px', padding: 18 }}>
-              <h3 style={{ marginBottom: 12 }}>{t('day_close.results', 'Results')}</h3>
-              {Object.keys(summary.results_breakdown).length === 0 ? (
-                <div style={{ color: 'var(--muted)' }}>{t('day_close.no_data', 'No data for this day.')}</div>
-              ) : (
-                Object.entries(summary.results_breakdown).map(([status, count]) => (
-                  <div key={status} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0', ...clickableRowStyle }} onClick={() => openResultDetail(status)}>
-                    <span style={{ textTransform: 'capitalize' }}>{status}</span><strong>{count}</strong>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
             </>
           )}
 
           <ShiftCloseSection date={date} onDateChange={setDate} onRefreshDayClose={load} />
+          <DayCloseArchiveSection />
 
           <div className="glass-panel" style={{ padding: 18, ...sectionStyle }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>

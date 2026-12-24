@@ -9,7 +9,7 @@ from datetime import datetime, date, timedelta
 import time
 import secrets
 from dotenv import load_dotenv
-from src.models.user import Role
+from src.models.user import Role, Tier, Organization, DEFAULT_DASHBOARD_CARDS
 
 # Loads .env into os.environ before anything reads config from it (SMTP_* for HR email —
 # see src/utils/email_sender.py). A no-op if there's no .env file; never overrides a
@@ -51,7 +51,7 @@ from src.models.junctions import (
 from src.models.test_panel import TestPanel, TestPanelItem
 from src.models.camera import LabCamera
 from src.models.system_log import SystemLog
-from src.models.shift_close import ShiftClose
+from src.models.shift_close import ShiftClose, DayCloseRecord
 from src.routes.user import user_bp, admin_required
 from src.routes.patient import patient_bp
 from src.routes.clinic import clinic_bp
@@ -64,7 +64,7 @@ from src.routes.whatsapp import whatsapp_bp, start_suspended_delivery_worker
 from src.routes.biometric import biometric_bp
 from src.routes.cameras import cameras_bp
 from src.routes.system_logs import system_logs_bp
-from src.routes.shift_close import shift_close_bp
+from src.routes.shift_close import shift_close_bp, start_auto_day_close_scheduler
 from src.utils.system_logger import init_system_logger, record_system_log
 from src.utils.error_handlers import register_error_handlers
 from src.utils.audit import (
@@ -588,6 +588,11 @@ with app.app_context():
                 db.session.rollback()
 
         db.Model.metadata.create_all(bind=engine, tables=[Role.__table__])
+        try:
+            db.session.execute(text("ALTER TABLE roles ADD COLUMN dashboard_cards_json TEXT DEFAULT ''"))
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
 
         # Seed built-in roles if not present
         builtin_roles = [
@@ -616,12 +621,14 @@ with app.app_context():
                 db.session.rollback()
 
         db.Model.metadata.create_all(bind=engine, tables=[
+            Tier.__table__, Organization.__table__,
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
             SuspendedReportDelivery.__table__, Physician.__table__, FingerprintPunchLog.__table__,
-            LabCamera.__table__, SystemLog.__table__, ShiftClose.__table__,
+            LabCamera.__table__, SystemLog.__table__, DayCloseRecord.__table__, ShiftClose.__table__,
         ])
 
-        # Clickable / permission-scoped notification metadata on admin_notifications + biometric & camera migrations
+        # Clickable / permission-scoped notification metadata on admin_notifications + biometric, camera,
+        # tiers/organisations, multi-roles, role dashboard cards, test freeze, and day-close migrations
         db.session.bind = engine
         for statement in [
             "ALTER TABLE admin_notifications ADD COLUMN target_tab VARCHAR(60) DEFAULT 'security'",
@@ -649,6 +656,21 @@ with app.app_context():
             "ALTER TABLE lab_config ADD COLUMN cameras_default_layout VARCHAR(20) DEFAULT 'auto'",
             "ALTER TABLE lab_config ADD COLUMN cameras_refresh_ms INTEGER DEFAULT 1500",
             "ALTER TABLE lab_config ADD COLUMN cameras_show_timestamps BOOLEAN DEFAULT 1",
+            "ALTER TABLE lab_config ADD COLUMN auto_day_close_time VARCHAR(10) DEFAULT ''",
+            "ALTER TABLE lab_config ADD COLUMN last_auto_day_close_date VARCHAR(20) DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN roles_csv TEXT DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN organization_id INTEGER REFERENCES organizations(id) ON DELETE SET NULL",
+            "ALTER TABLE users ADD COLUMN assigned_admin_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''",
+            "ALTER TABLE roles ADD COLUMN dashboard_cards_json TEXT DEFAULT ''",
+            "ALTER TABLE lab_tests ADD COLUMN is_locked BOOLEAN DEFAULT 1",
+            "ALTER TABLE lab_tests ADD COLUMN edit_requested BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_tests ADD COLUMN edit_requested_by VARCHAR(80) DEFAULT ''",
+            "ALTER TABLE lab_tests ADD COLUMN edit_request_reason TEXT DEFAULT ''",
+            "ALTER TABLE lab_tests ADD COLUMN edit_approved BOOLEAN DEFAULT 0",
+            "ALTER TABLE lab_tests ADD COLUMN edit_approved_by VARCHAR(80) DEFAULT ''",
+            "ALTER TABLE lab_tests ADD COLUMN edit_approved_at VARCHAR(32) DEFAULT ''",
+            "ALTER TABLE shift_closes ADD COLUMN day_close_id INTEGER REFERENCES day_closes(id) ON DELETE SET NULL",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -657,6 +679,7 @@ with app.app_context():
                 db.session.rollback()
         # Start background worker that automatically delivers suspended WhatsApp reports once internet returns
         start_suspended_delivery_worker(app)
+        start_auto_day_close_scheduler(app)
         init_system_logger(app)
         record_system_log(
             message='Helix Lab server initialized and ready.',
@@ -851,8 +874,13 @@ def get_online_users():
     tracking mechanism — "who's online" is just "whose last ping was recent and not
     explicitly offline", for every user, not just the per-employee view HR already has."""
     now = time.time()
+    caller_is_master = is_session_master()
     online = []
     for username, data in PRESENCE_STORE.items():
+        if not caller_is_master:
+            uname_l = (username or '').strip().lower()
+            if uname_l in ('lab_master', 'clnc_master') or uname_l.endswith('_master'):
+                continue
         seconds_ago = now - data['last_seen']
         if seconds_ago <= PRESENCE_TIMEOUT_SECONDS and data.get('status') != 'offline':
             online.append({
@@ -876,6 +904,14 @@ def log_view():
 @admin_required
 def get_activity_log():
     query = ActivityLog.query
+
+    # Master activity logs are strictly visible ONLY to the Master account
+    if not is_session_master():
+        query = query.filter(
+            ~func.lower(func.coalesce(ActivityLog.username, '')).like('%_master'),
+            func.lower(func.coalesce(ActivityLog.username, '')).notin_(['lab_master', 'clnc_master']),
+            ~func.lower(func.coalesce(ActivityLog.role, '')).like('%master%'),
+        )
 
     username = request.args.get('username')
     if username:
@@ -1660,9 +1696,17 @@ def update_permissions(user_id):
     if not user:
         return jsonify({'error': 'User not found'}), 404
 
-    # Non-masters cannot modify master accounts
+    # Non-masters cannot modify master accounts, and must respect org allow_admin_manage_users
     if not _is_current_user_master() and _is_master_user(user):
         return jsonify({'error': 'Forbidden'}), 403
+
+    if not is_session_master():
+        acting_user = db.session.get(User, session.get('user_id'))
+        org_id = user.organization_id or (acting_user.organization_id if acting_user else None)
+        if org_id:
+            org = db.session.get(Organization, org_id)
+            if org and org.allow_admin_manage_users is False:
+                return jsonify({'error': 'Master has disabled the Manage Users feature for Admins in this organisation.'}), 403
 
     raw_perms = request.json.get('permissions', '')
     requested = [p.strip() for p in raw_perms.split(',') if p.strip()]
@@ -1698,41 +1742,126 @@ def check_admin():
             
     return jsonify({'is_admin': False})
 
+def _caller_is_admin_or_master():
+    if is_session_master():
+        return True
+    return str(session.get('role') or '').strip().lower() == 'admin'
+
+
 # Route 1: Get all tests (Used by the frontend to load the table)
 @app.route('/api/tests', methods=['GET'])
 def get_all_tests():
     tests = LabTest.query.all()
-    # Convert database objects into a JSON list
-    tests_data = [{'id': t.id, 'name': t.name, 'price': t.price, 'sample_type': getattr(t, 'sample_type', 'Unspecified')} for t in tests]
-    return jsonify(tests_data)
+    return jsonify([t.to_dict() for t in tests])
 
-# Route 2: Add or Edit a test
+
+# Route 2: Add or Edit a test (price & parameters freeze after initial save for non-admin users)
 @app.route('/api/tests', methods=['POST'])
 def save_test():
-    data = request.json
+    data = request.json or {}
     test_id = data.get('id')
-    
+    is_admin = _caller_is_admin_or_master()
+    pending_params = bool(data.get('pending_params_setup', False))
+
     if test_id:
-        # Edit existing test
         test = LabTest.query.get(test_id)
         if not test:
             return jsonify({'error': 'Test not found'}), 404
+
+        new_price = float(data['price'])
+        locked = (True if test.is_locked is None else bool(test.is_locked)) and not bool(test.edit_approved)
+        if not is_admin and locked and abs(new_price - float(test.price or 0.0)) > 0.0001:
+            return jsonify({
+                'error': 'Price and parameters are frozen on this test. Request Admin approval before editing.',
+                'locked': True,
+            }), 403
+
         test.name = data['name']
-        test.price = float(data['price'])
+        if is_admin or not locked:
+            test.price = new_price
         if 'sample_type' in data:
             test.sample_type = data['sample_type']
+
+        # Re-lock automatically after an approved non-admin edit (unless params save immediately follows)
+        if not is_admin and bool(test.edit_approved) and not pending_params:
+            test.is_locked = True
+            test.edit_approved = False
+            test.edit_requested = False
     else:
-        # Create new test
-        test = LabTest(name=data['name'], price=float(data['price']))
-        if 'sample_type' in data:
-            test.sample_type = data['sample_type']
+        # New test: stays unlocked briefly ONLY during initial parameter creation pass, then locked via /lock
+        test = LabTest(
+            name=data['name'],
+            price=float(data['price']),
+            sample_type=data.get('sample_type', 'Unspecified'),
+            is_locked=(not pending_params),
+            edit_requested=False,
+            edit_approved=False,
+        )
         db.session.add(test)
-        
+
     db.session.commit()
-    # id is needed by processExcelImport()'s parameter-attaching step (script_lab.js) — a
-    # newly-created test's id has to come from somewhere, and this is the only response it
-    # gets back.
-    return jsonify({'success': True, 'message': 'Test saved successfully!', 'id': test.id})
+    return jsonify({
+        'success': True,
+        'message': 'Test saved successfully!',
+        'id': test.id,
+        'test': test.to_dict(),
+    })
+
+
+@app.route('/api/tests/<int:test_id>/lock', methods=['POST'])
+def finalize_test_lock(test_id):
+    """Freeze a test's price & parameters after initial creation or after an approved edit finishes."""
+    test = LabTest.query.get(test_id)
+    if not test:
+        return jsonify({'error': 'Test not found'}), 404
+    test.is_locked = True
+    test.edit_approved = False
+    test.edit_requested = False
+    db.session.commit()
+    return jsonify({'success': True, 'test': test.to_dict()})
+
+
+@app.route('/api/tests/<int:test_id>/request-edit', methods=['POST'])
+def request_test_edit_approval(test_id):
+    """Non-admin requests Admin approval to edit a frozen test's price/parameters."""
+    test = LabTest.query.get(test_id)
+    if not test:
+        return jsonify({'error': 'Test not found'}), 404
+    data = request.get_json(silent=True) or {}
+    reason = str(data.get('reason') or '').strip()[:400]
+    requester = session.get('username') or 'user'
+    test.edit_requested = True
+    test.edit_requested_by = requester
+    test.edit_request_reason = reason
+    db.session.add(AdminNotification(
+        message=f"🔓 {requester} requested Admin approval to edit test '{test.name}' (price/parameters)" + (f": {reason}" if reason else ''),
+        type='info',
+        target_tab='test-list',
+        permission='test-list',
+        action=f'test-edit-request:{test.id}',
+    ))
+    db.session.commit()
+    return jsonify({'success': True, 'test': test.to_dict()})
+
+
+@app.route('/api/tests/<int:test_id>/approve-edit', methods=['POST'])
+@admin_required
+def approve_test_edit(test_id):
+    """Admin/Master approves or re-locks editing of a test's price & parameters."""
+    test = LabTest.query.get(test_id)
+    if not test:
+        return jsonify({'error': 'Test not found'}), 404
+    data = request.get_json(silent=True) or {}
+    approve = True if data.get('approve') is None else bool(data.get('approve'))
+    actor = session.get('username') or 'admin'
+    test.edit_approved = approve
+    test.is_locked = not approve
+    if approve:
+        test.edit_approved_by = actor
+        test.edit_approved_at = now_cairo().strftime('%Y-%m-%d %H:%M:%S')
+        test.edit_requested = False
+    db.session.commit()
+    return jsonify({'success': True, 'test': test.to_dict()})
 
 
 # Route 3: Delete a test
@@ -2362,7 +2491,21 @@ def get_all_visits():
 
     status = request.args.get('status')
     if status:
-        query = query.filter(PatientVisit.status == status)
+        if status == 'finished_results':
+            query = query.filter(PatientVisit.status.in_([
+                'partially_delivered',
+                'awaiting_approval',
+                'finished_send_failed',
+                'suspended_delivery',
+                'results_delivered_by_link',
+            ]))
+        elif status == 'delivered_results':
+            query = query.filter(PatientVisit.status == 'results_delivered_by_link')
+        elif ',' in status:
+            parts = [s.strip() for s in status.split(',') if s.strip()]
+            query = query.filter(PatientVisit.status.in_(parts))
+        else:
+            query = query.filter(PatientVisit.status == status)
 
     activity_col = func.coalesce(func.nullif(PatientVisit.last_activity_at, ''), PatientVisit.date)
 
@@ -6459,6 +6602,20 @@ def _serve_spa_for_role(role_slug, tab=None, subtab=None):
 
     workspace = session.get('workspace', 'lab')
     return send_from_directory(app.static_folder, 'index_lab.html' if workspace == 'lab' else 'index.html')
+
+
+@app.route('/js/config.js')
+@app.route('/static/js/config.js')
+def serve_runtime_config_js():
+    """Serve src/static/js/config.js when present, or a dynamic runtime fallback so
+    servers that don't generate the gitignored file never log 404 warnings."""
+    js_dir = os.path.join(app.static_folder, 'js')
+    config_file = os.path.join(js_dir, 'config.js')
+    if os.path.isfile(config_file):
+        return send_from_directory(js_dir, 'config.js')
+    backend_port = int(os.environ.get('BACKEND_PORT', 9050))
+    body = f"// Runtime fallback generated by Flask\nwindow.APP_PORTS = {{ backend: {backend_port} }};\n"
+    return app.response_class(body, mimetype='application/javascript')
 
 
 @app.route('/', defaults={'path': ''})

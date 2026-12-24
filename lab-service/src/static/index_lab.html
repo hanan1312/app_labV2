@@ -67,58 +67,105 @@
 
         <main class="main">
             <header class="topbar">
-                <div class="topbar-row" style="display: flex; align-items: center; justify-content: space-between; width: 100%; padding-bottom: 5px;">
-                    <div style="display: flex; align-items: center;">
-                        <button class="btn ghost" id="mobile-menu-btn" style="display: none; margin-right: 15px;">☰</button>
-                        <div class="user" id="user-info"></div>
-                        <select id="language-selector" class="btn ghost" onchange="changeLanguage(this.value)" style="padding: 6px 12px; height: 38px;">
-                            <option value="EN">🌐 English</option>
-                            <option value="AR">🌐 العربية</option>
+                <div class="topbar-row" style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; flex-wrap: wrap;">
+                    <!-- Left cluster: Mobile menu + Offline status pill (Workspace selector hidden) -->
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <button class="btn ghost" id="mobile-menu-btn" style="display: none;">☰</button>
+                        <button type="button" id="topbar-offline-pill" class="offline-status-pill" onclick="openPendingSyncModal()" style="display: none;" title="Click to inspect pending offline processes & suspended reports">🟡 Offline · Working Locally ▾</button>
+                        <select id="workspace-selector" class="btn ghost" onchange="changeWorkspace()" style="display: none !important;">
+                            <option value="clinic">Clinic Workspace</option>
+                            <option value="lab">Lab Workspace</option>
                         </select>
-                        <button class="btn ghost" onclick="logout()" style="height: 38px;">Logout</button>
-                        <div class="action-dropdown" style="position: relative; display: inline-block;">
-                            <button class="icon-btn" onclick="toggleNotifications(event)" style="position: relative;">
-                                🔔
-                                <span id="notif-badge" style="display: none; position: absolute; top: -5px; right: -5px; background: var(--danger); color: white; border-radius: 50%; padding: 2px 6px; font-size: 10px; font-weight: bold; min-width: 16px; text-align: center; line-height: 1.2; box-shadow: 0 2px 4px rgba(0,0,0,0.3);">
-                                    0
-                                </span>
+                        <select id="language-selector" onchange="changeLanguage(this.value)" style="display: none;">
+                            <option value="EN">English</option>
+                            <option value="AR">العربية</option>
+                        </select>
+                    </div>
+
+                    <!-- Right cluster (rightmost = Logged-in user + Avatar with notification counter;
+                         beside it = Settings Gear menu; then Master View As; then authorized WhatsApp / Cameras buttons) -->
+                    <div class="top-actions" style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; margin-left: auto;">
+                        <button id="topbar-cameras-btn" class="icon-btn cam-btn" onclick="openCamerasMonitorWindow()" title="Live Cameras Split-Screen Monitor (Opens in New Window)" style="display: none;">
+                            <span class="cam-icon">📹</span>
+                            <span class="cam-text" data-i18n="cameras.topbar_btn">Cameras</span>
+                        </button>
+                        <button id="topbar-wa-btn" class="icon-btn wa-btn" onclick="openWhatsAppPairingWindow()" title="WhatsApp Device Connection & Pairing (Opens in New Tab)" style="display: none;">
+                            <span class="wa-icon">💬</span>
+                            <span class="wa-text">WhatsApp</span>
+                        </button>
+                        <div id="role-simulator-container" style="display: none; align-items: center; gap: 8px;">
+                            <span style="font-size: 12px; color: var(--muted); white-space: nowrap;">View As:</span>
+                            <select id="role-simulator" onchange="switchRole(this.value)" style="padding: 6px 10px; height: 36px; max-width: 240px; background: var(--bg-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font-size: 12.5px;">
+                                <option value="lab_master">👑 Lab Master (Full Access)</option>
+                            </select>
+                        </div>
+
+                        <!-- Settings Gear Dropdown -->
+                        <div class="topbar-gear-wrapper" id="topbar-settings-wrapper" style="position: relative; display: inline-flex; align-items: center;">
+                            <button type="button" id="topbar-settings-gear-btn" class="icon-btn topbar-gear-btn" onclick="toggleTopbarSettingsMenu(event)" title="Preferences, Appearance, Security & Logout">
+                                ⚙️
                             </button>
-                            
-                            <div id="notifications-dropdown" class="glass-panel" style="display: none; position: absolute; right: 0; top: 50px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; z-index: 1000; width: 320px; box-shadow: var(--shadow); overflow: hidden;">
-                                <div style="padding: 15px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
+                            <div id="topbar-settings-menu" class="topbar-settings-menu" style="display: none;">
+                                <div class="topbar-menu-section">
+                                    <div class="topbar-menu-row">
+                                        <span class="topbar-menu-label">🌐 Language (EN / AR)</span>
+                                        <label class="lang-switch" title="Switch English / Arabic">
+                                            <input type="checkbox" id="topbar-lang-switch" onchange="handleLangSwitchToggle(this)">
+                                            <span class="lang-switch-slider">
+                                                <span class="lang-switch-text-en">EN</span>
+                                                <span class="lang-switch-text-ar">AR</span>
+                                            </span>
+                                        </label>
+                                    </div>
+                                </div>
+
+                                <div class="topbar-menu-section topbar-menu-actions">
+                                    <button type="button" id="topbar-appearance-shortcut" class="topbar-menu-item" onclick="openAppearanceFromGear()">
+                                        <span>🎨</span>
+                                        <span>Appearance</span>
+                                    </button>
+                                    <div class="topbar-menu-row" style="gap: 4px;">
+                                        <button type="button" id="topbar-avatar-upload-btn" class="topbar-menu-item" style="flex: 1;" onclick="openAvatarPickerFromGear()">
+                                            <span>🖼️</span>
+                                            <span>Profile Picture</span>
+                                        </button>
+                                        <button type="button" id="topbar-remove-avatar-btn" class="topbar-menu-item" style="width: auto; padding: 8px 10px; color: #f87171; display: none;" onclick="removeUserAvatar(event)" title="Remove profile picture">
+                                            ✕
+                                        </button>
+                                    </div>
+                                    <input type="file" id="topbar-avatar-file-input" accept="image/*" style="display: none;" onchange="handleAvatarFileChange(event)">
+                                    <button type="button" id="topbar-security-shortcut" class="topbar-menu-item" onclick="openSecurityFromGear()">
+                                        <span>🔒</span>
+                                        <span>Security &amp; Users</span>
+                                    </button>
+                                    <button type="button" class="topbar-menu-item topbar-menu-logout" onclick="logout()">
+                                        <span>🚪</span>
+                                        <span>Logout</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- Most Right: Logged-in User + Profile Picture Holder with Notification Counter Badge -->
+                        <div class="action-dropdown" id="topbar-profile-notif-wrapper" style="position: relative; display: inline-flex; align-items: center;">
+                            <button type="button" id="topbar-user-profile-btn" class="topbar-profile-btn" onclick="toggleNotifications(event)" title="Click to view notifications">
+                                <div class="user" id="user-info"></div>
+                                <div class="topbar-avatar-holder" id="topbar-avatar-holder">
+                                    <span id="topbar-avatar-content">U</span>
+                                    <span id="notif-badge" style="display: none;">0</span>
+                                </div>
+                            </button>
+
+                            <div id="notifications-dropdown" class="glass-panel" style="display: none; position: absolute; right: 0; top: 52px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; z-index: 1200; width: 330px; box-shadow: var(--shadow); overflow: hidden;">
+                                <div style="padding: 14px 15px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
                                     <h4 style="margin: 0; color: var(--text);" data-i18n="topbar.notifications">Notifications</h4>
                                     <button class="btn ghost" style="padding: 4px 8px; font-size: 11px;" onclick="clearNotifications()">Clear All</button>
                                 </div>
-                                <div id="notifications-list" style="max-height: 300px; overflow-y: auto;">
-                                    </div>
+                                <div id="notifications-list" style="max-height: 320px; overflow-y: auto;"></div>
                             </div>
                         </div>
-                        
                     </div>
                 </div>
-                <div class="top-actions">
-                    <button type="button" id="topbar-offline-pill" class="offline-status-pill" onclick="openPendingSyncModal()" style="display: none;" title="Click to inspect pending offline processes & suspended reports">🟡 Offline · Working Locally ▾</button>
-                    <select id="workspace-selector" class="btn ghost" onchange="changeWorkspace()" style="padding: 6px 12px; height: 38px;">
-                        <option value="clinic">Clinic Workspace</option>
-                        <option value="lab">Lab Workspace</option>
-                    </select>
-                    <div id="role-simulator-container" style="display: none; align-items: center; gap: 8px;">
-                        <span style="font-size: 12px; color: var(--muted); white-space: nowrap;">View As:</span>
-                        <select id="role-simulator" onchange="switchRole(this.value)" style="padding: 6px 10px; height: 36px; max-width: 240px; background: var(--bg-2); color: var(--text); border: 1px solid var(--border-strong); border-radius: 8px; font-size: 12.5px;">
-                            <option value="lab_master">👑 Lab Master (Full Access)</option>
-                        </select>
-                    </div>
-                    <button id="topbar-cameras-btn" class="icon-btn cam-btn" onclick="openCamerasMonitorWindow()" title="Live Cameras Split-Screen Monitor (Opens in New Window)" style="display: none;">
-                        <span class="cam-icon">📹</span>
-                        <span class="cam-text" data-i18n="cameras.topbar_btn">Cameras</span>
-                    </button>
-                    <button id="topbar-wa-btn" class="icon-btn wa-btn" onclick="openWhatsAppPairingWindow()" title="WhatsApp Device Connection & Pairing (Opens in New Tab)" style="display: none;">
-                        <span class="wa-icon">💬</span> 
-                        <span class="wa-text">WhatsApp</span>
-                    </button>
-                </div>
-            
-                
             </header>
 
             <section class="view" id="view">
@@ -534,6 +581,11 @@
                 <div id="activity-log" class="tab-content">
                     <!-- Migrated to React — see frontend-lab/src/islands/ActivityLogTab. Mounted by react/lab-islands.js. -->
                     <div id="activity-log-react-root"></div>
+                </div>
+
+                <div id="tiers" class="tab-content">
+                    <!-- Master-only Tiers management — see frontend-lab/src/islands/TiersTab. -->
+                    <div id="tiers-react-root"></div>
                 </div>
 
                 <div id="system-logs" class="tab-content">

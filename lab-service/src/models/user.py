@@ -1,9 +1,75 @@
 from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
+import json
 from src.utils.timezone import utc_to_cairo
 
 db = SQLAlchemy()
+
+DEFAULT_DASHBOARD_CARDS = [
+    'all_patients',
+    'samples_waiting',
+    'collected',
+    'finished_results',
+    'delivered_results',
+]
+
+
+class Tier(db.Model):
+    """Subscription / access tier governing authorised user & admin seat limits per organisation."""
+    __tablename__ = 'tiers'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), unique=True, nullable=False)
+    max_total_users = db.Column(db.Integer, nullable=False, default=5)
+    max_admins = db.Column(db.Integer, nullable=False, default=1)
+    max_users = db.Column(db.Integer, nullable=False, default=4)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self, org_count=0):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'max_total_users': int(self.max_total_users or 0),
+            'max_admins': int(self.max_admins or 0),
+            'max_users': int(self.max_users or 0),
+            'org_count': int(org_count or 0),
+            'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
+        }
+
+
+class Organization(db.Model):
+    """Organisation scoped under a Tier; contains Admins and staff users up to Tier seat limits."""
+    __tablename__ = 'organizations'
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(160), unique=True, nullable=False)
+    tier_id = db.Column(db.Integer, db.ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    allow_admin_manage_users = db.Column(db.Boolean, default=True)
+    created_by = db.Column(db.String(80), default='')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    def to_dict(self, tier=None, stats=None):
+        t_dict = tier.to_dict() if tier else None
+        st = stats or {}
+        return {
+            'id': self.id,
+            'name': self.name,
+            'tier_id': self.tier_id,
+            'tier_name': t_dict['name'] if t_dict else 'No Tier',
+            'max_total_users': t_dict['max_total_users'] if t_dict else 0,
+            'max_admins': t_dict['max_admins'] if t_dict else 0,
+            'max_users': t_dict['max_users'] if t_dict else 0,
+            'allow_admin_manage_users': True if self.allow_admin_manage_users is None else bool(self.allow_admin_manage_users),
+            'created_by': self.created_by or '',
+            'user_count': int(st.get('total', 0)),
+            'admin_count': int(st.get('admins', 0)),
+            'regular_user_count': int(st.get('users', 0)),
+            'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
+        }
+
 
 class User(db.Model):
     __tablename__ = 'users'
@@ -12,7 +78,11 @@ class User(db.Model):
     username = db.Column(db.String(80), unique=True, nullable=False)
     email = db.Column(db.String(120), unique=True, nullable=False)
     password_hash = db.Column(db.String(255), nullable=False)
-    role = db.Column(db.String(20), nullable=False, default='user')  # 'admin' or 'user'
+    role = db.Column(db.String(20), nullable=False, default='user')  # primary role ('admin' or role name)
+    roles_csv = db.Column(db.Text, default='')                        # multi-role support (comma-separated role names)
+    organization_id = db.Column(db.Integer, db.ForeignKey('organizations.id', ondelete='SET NULL'), nullable=True)
+    assigned_admin_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    avatar_url = db.Column(db.Text, default='')
     is_active = db.Column(db.Boolean, default=True)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
     last_login = db.Column(db.DateTime)
@@ -26,6 +96,18 @@ class User(db.Model):
     # permissions used to live here as a comma-separated string; now in user_permissions
     # (see src/models/junctions.py) — DEFAULT_PERMISSIONS there replaces this column's default=.
 
+    def get_roles_list(self):
+        raw = (self.roles_csv or '').strip()
+        if raw:
+            seen = []
+            for r in raw.split(','):
+                name = r.strip()
+                if name and name not in seen:
+                    seen.append(name)
+            if seen:
+                return seen
+        return [self.role] if self.role else ['user']
+
     def set_password(self, password):
         """Set password hash"""
         self.password_hash = generate_password_hash(password)
@@ -37,17 +119,22 @@ class User(db.Model):
     
     def is_admin(self):
         """Check if user is admin"""
-        return self.role == 'admin'
+        return self.role == 'admin' or 'admin' in [r.lower() for r in self.get_roles_list()]
 
     def __repr__(self):
         return f'<User {self.username}>'
 
     def to_dict(self):
+        roles = self.get_roles_list()
         return {
             'id': self.id,
             'username': self.username,
             'email': self.email,
             'role': self.role,
+            'roles': roles,
+            'organization_id': self.organization_id,
+            'assigned_admin_id': self.assigned_admin_id,
+            'avatar_url': self.avatar_url or '',
             'is_active': self.is_active,
             'exempt_from_session_policy': bool(self.exempt_from_session_policy),
             'created_at': utc_to_cairo(self.created_at).isoformat() if self.created_at else None,
@@ -159,6 +246,29 @@ class LabTest(db.Model):
     name = db.Column(db.String(255), nullable=False)
     sample_type = db.Column(db.String(100), default="Unspecified")
     price = db.Column(db.Float, nullable=False)
+    # Price & parameters freeze after initial save — non-admins must request Admin approval to edit
+    is_locked = db.Column(db.Boolean, default=True)
+    edit_requested = db.Column(db.Boolean, default=False)
+    edit_requested_by = db.Column(db.String(80), default='')
+    edit_request_reason = db.Column(db.Text, default='')
+    edit_approved = db.Column(db.Boolean, default=False)
+    edit_approved_by = db.Column(db.String(80), default='')
+    edit_approved_at = db.Column(db.String(32), default='')
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'name': self.name,
+            'sample_type': self.sample_type or 'Unspecified',
+            'price': float(self.price or 0.0),
+            'is_locked': True if self.is_locked is None else bool(self.is_locked),
+            'edit_requested': bool(self.edit_requested),
+            'edit_requested_by': self.edit_requested_by or '',
+            'edit_request_reason': self.edit_request_reason or '',
+            'edit_approved': bool(self.edit_approved),
+            'edit_approved_by': self.edit_approved_by or '',
+            'edit_approved_at': self.edit_approved_at or '',
+        }
     
 
 class TransactionList(db.Model):
@@ -473,9 +583,24 @@ class Role(db.Model):
     name = db.Column(db.String(50), unique=True, nullable=False)
     color = db.Column(db.String(20), default='#5cbdb9')
     default_permissions = db.Column(db.Text, default='')  # comma-separated tab/permission keys
+    dashboard_cards_json = db.Column(db.Text, default='') # JSON array of ordered visible dashboard card IDs
     can_sign_in = db.Column(db.Boolean, default=True)
     is_builtin = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    def get_dashboard_cards(self):
+        raw = (self.dashboard_cards_json or '').strip()
+        if not raw:
+            return list(DEFAULT_DASHBOARD_CARDS)
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                valid = [c for c in parsed if c in DEFAULT_DASHBOARD_CARDS]
+                # Preserve explicit empty list if master intentionally hid all cards
+                return valid
+        except Exception:
+            pass
+        return list(DEFAULT_DASHBOARD_CARDS)
 
     def to_dict(self, user_count=0):
         return {
@@ -483,6 +608,7 @@ class Role(db.Model):
             'name': self.name,
             'color': self.color or '#5cbdb9',
             'default_permissions': self.default_permissions or '',
+            'dashboard_cards': self.get_dashboard_cards(),
             'can_sign_in': bool(self.can_sign_in),
             'is_builtin': bool(self.is_builtin),
             'user_count': user_count,

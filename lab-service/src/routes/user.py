@@ -5,7 +5,10 @@ import time
 from functools import wraps
 from flask import Blueprint, request, jsonify, session, current_app
 from werkzeug.security import check_password_hash
-from src.models.user import User, Employee, db, PasswordResetRequest, AdminNotification, Role
+from src.models.user import (
+    User, Employee, db, PasswordResetRequest, AdminNotification, Role,
+    Tier, Organization, DEFAULT_DASHBOARD_CARDS,
+)
 from src.models.junctions import UserPermission, sync_user_permissions, DEFAULT_PERMISSIONS
 from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
 from src.utils.audit import log_activity
@@ -56,6 +59,101 @@ def admin_required(f):
             return jsonify({"message": "Access denied. Admin privileges required."}), 403
         return f(*args, **kwargs)
     return decorated_function
+
+
+def master_required(f):
+    """Decorator to require a logged-in Master account."""
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        if 'user_id' not in session:
+            return jsonify({"message": "Authentication required. Please log in."}), 401
+        if not is_session_master():
+            return jsonify({"error": "Access denied. Master privileges required."}), 403
+        return f(*args, **kwargs)
+    return decorated_function
+
+
+def _resolve_dashboard_cards_for_roles(roles_list):
+    """Compute ordered visible dashboard cards from a user's assigned role(s)."""
+    if not roles_list:
+        return list(DEFAULT_DASHBOARD_CARDS)
+    role_objs = Role.query.filter(Role.name.in_(roles_list)).all()
+    if not role_objs:
+        return list(DEFAULT_DASHBOARD_CARDS)
+    by_name = {r.name: r for r in role_objs}
+    ordered = []
+    # Preserve the dragged order from the user's primary role first, then union any additional roles
+    for rname in roles_list:
+        robj = by_name.get(rname)
+        if not robj:
+            continue
+        for c in robj.get_dashboard_cards():
+            if c not in ordered:
+                ordered.append(c)
+    return ordered
+
+
+def _org_seat_stats(org_id):
+    if not org_id:
+        return {'total': 0, 'admins': 0, 'users': 0}
+    org_users = [u for u in User.query.filter_by(organization_id=org_id).all() if not _is_master_user(u)]
+    admins = sum(1 for u in org_users if u.is_admin())
+    regulars = len(org_users) - admins
+    return {'total': len(org_users), 'admins': admins, 'users': regulars}
+
+
+def _get_acting_db_user():
+    if is_session_master():
+        return None
+    uid = session.get('user_id')
+    if not uid:
+        return None
+    try:
+        return db.session.get(User, int(uid))
+    except Exception:
+        return None
+
+
+def _can_acting_admin_manage_org_users(target_org_id=None):
+    """Master can always manage; non-master Admins respect their organisation's allow_admin_manage_users toggle."""
+    if is_session_master():
+        return True
+    acting = _get_acting_db_user()
+    org_id = target_org_id or (acting.organization_id if acting else None)
+    if not org_id:
+        return True
+    org = db.session.get(Organization, org_id)
+    if not org:
+        return True
+    return True if org.allow_admin_manage_users is None else bool(org.allow_admin_manage_users)
+
+
+def _check_tier_limits(org_id, new_is_admin, exclude_user_id=None):
+    """Enforce Tier max_total_users, max_admins, and max_users limits for an organisation."""
+    if not org_id:
+        return None
+    org = db.session.get(Organization, int(org_id))
+    if not org or not org.tier_id:
+        return None
+    tier = db.session.get(Tier, org.tier_id)
+    if not tier:
+        return None
+
+    org_users = [
+        u for u in User.query.filter_by(organization_id=org.id).all()
+        if not _is_master_user(u) and (exclude_user_id is None or u.id != exclude_user_id)
+    ]
+    total_after = len(org_users) + 1
+    admins_after = sum(1 for u in org_users if u.is_admin()) + (1 if new_is_admin else 0)
+    regulars_after = sum(1 for u in org_users if not u.is_admin()) + (0 if new_is_admin else 1)
+
+    if total_after > int(tier.max_total_users or 0):
+        return f"Tier limit reached: '{org.name}' ({tier.name}) allows at most {tier.max_total_users} authorised user(s)."
+    if new_is_admin and admins_after > int(tier.max_admins or 0):
+        return f"Tier admin limit reached: '{org.name}' ({tier.name}) allows at most {tier.max_admins} admin(s)."
+    if (not new_is_admin) and regulars_after > int(tier.max_users or 0):
+        return f"Tier standard user limit reached: '{org.name}' ({tier.name}) allows at most {tier.max_users} non-admin user(s)."
+    return None
 
 
 def validate_password_against_policy(password, config=None):
@@ -369,14 +467,19 @@ def get_current_user():
                 'username': username,
                 'email': f"{username}@master.local",
                 'role': 'admin',
+                'roles': ['admin'],
                 'role_slug': 'master',
                 'redirect_url': '/master',
                 'workspace': workspace,
                 'is_active': True,
                 'is_master': True,
                 'exempt_from_session_policy': True,
+                'organization_id': None,
+                'organization': None,
+                'avatar_url': '',
+                'dashboard_cards': list(DEFAULT_DASHBOARD_CARDS),
                 # 🚨 CRITICAL FIX 1: Give the master account full permissions explicitly
-                'permissions': 'dashboard,patients,tests,samples,reports,financial,warehouse,settings,transactions,whatsapp,whatsapp_pairing,approve_results,security,activity-log'
+                'permissions': 'dashboard,patients,tests,samples,reports,financial,warehouse,settings,transactions,whatsapp,whatsapp_pairing,approve_results,cameras,security,activity-log,system-logs,tiers'
             }), 200
             
         # 2. Handle Regular Database Users
@@ -402,6 +505,18 @@ def get_current_user():
             user_data['role_slug'] = role_slug
             user_data['redirect_url'] = f'/{role_slug}'
             user_data['exempt_from_session_policy'] = bool(user.exempt_from_session_policy) or user_is_master
+            user_data['dashboard_cards'] = (
+                list(DEFAULT_DASHBOARD_CARDS)
+                if user_is_master
+                else _resolve_dashboard_cards_for_roles(user.get_roles_list())
+            )
+            org_dict = None
+            if user.organization_id:
+                org_obj = db.session.get(Organization, user.organization_id)
+                if org_obj:
+                    tier_obj = db.session.get(Tier, org_obj.tier_id) if org_obj.tier_id else None
+                    org_dict = org_obj.to_dict(tier=tier_obj, stats=_org_seat_stats(org_obj.id))
+            user_data['organization'] = org_dict
 
             # Reads from user_permissions now (Phase 2 cutover) instead of the users.permissions
             # column; to_dict() doesn't include permissions at all, so this always sets it.
@@ -491,12 +606,21 @@ def _is_master_user(user):
 @user_bp.route('/users', methods=['GET'])
 @admin_required
 def get_settings_users():
-    """Fetch all users with status, email, employee link, and live presence."""
+    """Fetch users with status, email, roles, org/admin hierarchy, employee link, and live presence."""
     from src.main import PRESENCE_STORE, PRESENCE_TIMEOUT_SECONDS
     db.session.bind = current_app.lab_engine
 
-    users = User.query.all()
-    users = [u for u in User.query.all() if not _is_master_user(u)]
+    org_id_param = request.args.get('organization_id', type=int)
+    acting = _get_acting_db_user()
+
+    q = User.query
+    if is_session_master():
+        if org_id_param is not None:
+            q = q.filter(User.organization_id == org_id_param)
+    elif acting and acting.organization_id:
+        q = q.filter(User.organization_id == acting.organization_id)
+
+    users = [u for u in q.all() if not _is_master_user(u)]
 
     user_ids = [u.id for u in users]
     perms_by_user = {}
@@ -516,11 +640,16 @@ def get_settings_users():
             pres and pres.get('status') != 'offline'
             and (now_ts - pres.get('last_seen', 0)) <= PRESENCE_TIMEOUT_SECONDS
         )
+        roles_list = u.get_roles_list()
         result.append({
             'id': u.id,
             'username': u.username,
             'email': (emp.email if emp and emp.email else u.email) or '',
             'role': u.role,
+            'roles': roles_list,
+            'organization_id': u.organization_id,
+            'assigned_admin_id': u.assigned_admin_id,
+            'avatar_url': u.avatar_url or '',
             'is_active': bool(u.is_active),
             'exempt_from_session_policy': bool(u.exempt_from_session_policy),
             'must_change_password': bool(u.must_change_password),
@@ -528,6 +657,7 @@ def get_settings_users():
             'employee_id': emp.id if emp else u.employee_id,
             'employee_name': emp.name if emp else None,
             'permissions': ','.join(perms_by_user.get(u.id, [])),
+            'dashboard_cards': _resolve_dashboard_cards_for_roles(roles_list),
         })
     return jsonify(result)
 
@@ -535,7 +665,7 @@ def get_settings_users():
 @user_bp.route('/users', methods=['POST'])
 @admin_required
 def add_settings_user():
-    """Create a user linked to an optional HR employee, with a one-time temp password."""
+    """Create a user linked to an optional HR employee, supporting multi-roles & Tier seat enforcement."""
     data = request.get_json() or {}
     raw_username = (data.get('username') or '').strip().lower()
     if not raw_username:
@@ -547,9 +677,59 @@ def add_settings_user():
     if User.query.filter_by(username=final_username).first():
         return jsonify({'error': f"Username '{final_username}' already exists"}), 400
 
-    role_name = (data.get('role') or 'user').strip()
-    role_obj = Role.query.filter_by(name=role_name).first()
-    initial_perms = role_obj.default_permissions if role_obj else DEFAULT_PERMISSIONS
+    # Parse multi-role checkboxes (roles array) or legacy single role string
+    raw_roles = data.get('roles')
+    if isinstance(raw_roles, list) and raw_roles:
+        roles_list = []
+        for r in raw_roles:
+            rn = str(r or '').strip()
+            if rn and rn not in roles_list:
+                roles_list.append(rn)
+    else:
+        rn = (data.get('role') or 'user').strip()
+        roles_list = [rn] if rn else ['user']
+    if not roles_list:
+        roles_list = ['user']
+
+    primary_role = 'admin' if any(r.lower() == 'admin' for r in roles_list) else roles_list[0]
+    new_is_admin = primary_role.lower() == 'admin'
+
+    acting = _get_acting_db_user()
+    if is_session_master():
+        org_id = data.get('organization_id')
+        org_id = int(org_id) if org_id not in (None, '', 0, '0') else None
+    else:
+        org_id = acting.organization_id if acting else None
+
+    # Enforce organisation Tier limits (Admins can always add users up to their org's Tier quota by choosing roles)
+    limit_err = _check_tier_limits(org_id, new_is_admin)
+    if limit_err:
+        return jsonify({'error': limit_err}), 400
+
+    # Compute union of default_permissions across all selected roles
+    role_objs = Role.query.filter(Role.name.in_(roles_list)).all()
+    merged_perms = []
+    for robj in role_objs:
+        for p in (robj.default_permissions or '').split(','):
+            pt = p.strip()
+            if pt and pt not in merged_perms:
+                merged_perms.append(pt)
+    if not is_session_master():
+        merged_perms = [p for p in merged_perms if p != 'whatsapp_pairing']
+    initial_perms = ','.join(merged_perms) if merged_perms else DEFAULT_PERMISSIONS
+
+    assigned_admin_id = data.get('assigned_admin_id')
+    if new_is_admin:
+        assigned_admin_id = None
+    elif assigned_admin_id not in (None, '', 0, '0'):
+        assigned_admin_id = int(assigned_admin_id)
+    elif acting and acting.is_admin():
+        assigned_admin_id = acting.id
+    elif org_id:
+        first_admin = User.query.filter_by(organization_id=org_id, role='admin').order_by(User.id.asc()).first()
+        assigned_admin_id = first_admin.id if first_admin else None
+    else:
+        assigned_admin_id = None
 
     temp_pw = (data.get('password') or '').strip() or secrets.token_urlsafe(8)
     recovery_email = (data.get('email') or '').strip()
@@ -558,7 +738,10 @@ def add_settings_user():
     new_user = User(
         username=final_username,
         email=recovery_email or f"{final_username}@medicio-lab.com",
-        role=role_name,
+        role=primary_role,
+        roles_csv=','.join(roles_list),
+        organization_id=org_id,
+        assigned_admin_id=assigned_admin_id,
         employee_id=int(employee_id) if employee_id else None,
         is_active=True,
         exempt_from_session_policy=bool(data.get('exempt_from_session_policy', False)),
@@ -593,6 +776,7 @@ def add_settings_user():
 
     return jsonify({
         'success': True,
+        'id': new_user.id,
         'username': final_username,
         'temp_password': temp_pw,
         'email_sent': email_sent,
@@ -602,7 +786,7 @@ def add_settings_user():
 @user_bp.route('/users/<int:user_id>', methods=['PUT'])
 @admin_required
 def update_settings_user(user_id):
-    """Update a user's role, recovery email, active state, or issue a new temp password."""
+    """Update a user's roles, assigned admin, recovery email, active state, or issue a new temp password."""
     db.session.bind = current_app.lab_engine
     user = db.session.get(User, user_id)
     if not user:
@@ -610,13 +794,59 @@ def update_settings_user(user_id):
     if not _is_current_user_master() and _is_master_user(user):
         return jsonify({'error': 'Forbidden'}), 403
 
+    acting = _get_acting_db_user()
+    if not is_session_master():
+        if acting and acting.organization_id and user.organization_id != acting.organization_id:
+            return jsonify({'error': 'Forbidden: user belongs to another organisation.'}), 403
+        if not _can_acting_admin_manage_org_users(user.organization_id):
+            return jsonify({'error': 'Master has disabled the Manage Users feature for Admins in this organisation.'}), 403
+
     data = request.get_json() or {}
-    if 'role' in data and data['role']:
-        user.role = data['role'].strip()
+    target_org_id = user.organization_id
+    if is_session_master() and 'organization_id' in data:
+        oid = data.get('organization_id')
+        target_org_id = int(oid) if oid not in (None, '', 0, '0') else None
+
+    new_roles_list = None
+    if 'roles' in data and isinstance(data['roles'], list) and data['roles']:
+        new_roles_list = []
+        for r in data['roles']:
+            rn = str(r or '').strip()
+            if rn and rn not in new_roles_list:
+                new_roles_list.append(rn)
+    elif 'role' in data and data['role']:
+        new_roles_list = [str(data['role']).strip()]
+
+    if new_roles_list:
+        new_primary = 'admin' if any(r.lower() == 'admin' for r in new_roles_list) else new_roles_list[0]
+        new_is_admin = new_primary.lower() == 'admin'
+        limit_err = _check_tier_limits(target_org_id, new_is_admin, exclude_user_id=user.id)
+        if limit_err:
+            return jsonify({'error': limit_err}), 400
+        user.role = new_primary
+        user.roles_csv = ','.join(new_roles_list)
+        if new_is_admin:
+            user.assigned_admin_id = None
         if data.get('apply_role_permissions'):
-            role_obj = Role.query.filter_by(name=user.role).first()
-            if role_obj:
-                sync_user_permissions(user, role_obj.default_permissions)
+            role_objs = Role.query.filter(Role.name.in_(new_roles_list)).all()
+            merged = []
+            for robj in role_objs:
+                for p in (robj.default_permissions or '').split(','):
+                    pt = p.strip()
+                    if pt and pt not in merged:
+                        merged.append(pt)
+            if merged:
+                sync_user_permissions(user, ','.join(merged))
+
+    if is_session_master() and 'organization_id' in data:
+        limit_err = _check_tier_limits(target_org_id, user.is_admin(), exclude_user_id=user.id)
+        if limit_err:
+            return jsonify({'error': limit_err}), 400
+        user.organization_id = target_org_id
+
+    if 'assigned_admin_id' in data and not user.is_admin():
+        aa = data.get('assigned_admin_id')
+        user.assigned_admin_id = int(aa) if aa not in (None, '', 0, '0') else None
 
     if 'email' in data:
         new_email = (data['email'] or '').strip()
@@ -845,14 +1075,20 @@ def mark_admin_notifications_read():
 @user_bp.route('/roles', methods=['GET'])
 @admin_required
 def list_roles():
+    db.session.bind = current_app.lab_engine
     roles = Role.query.order_by(Role.is_builtin.desc(), Role.name.asc()).all()
-    counts = dict(db.session.query(User.role, db.func.count(User.id)).group_by(User.role).all())
+    all_users = [u for u in User.query.all() if not _is_master_user(u)]
+    counts = {}
+    for u in all_users:
+        for rname in u.get_roles_list():
+            counts[rname] = counts.get(rname, 0) + 1
     return jsonify([r.to_dict(user_count=counts.get(r.name, 0)) for r in roles])
 
 
 @user_bp.route('/roles', methods=['POST'])
-@admin_required
+@master_required
 def create_role():
+    db.session.bind = current_app.lab_engine
     data = request.get_json() or {}
     name = (data.get('name') or '').strip()
     if not name:
@@ -861,13 +1097,17 @@ def create_role():
         return jsonify({'error': 'A role with this name already exists.'}), 409
 
     raw_default_perms = [p.strip() for p in (data.get('default_permissions') or '').split(',') if p.strip()]
-    if not is_session_master():
-        raw_default_perms = [p for p in raw_default_perms if p != 'whatsapp_pairing']
+    raw_cards = data.get('dashboard_cards')
+    if isinstance(raw_cards, list):
+        clean_cards = [c for c in raw_cards if c in DEFAULT_DASHBOARD_CARDS]
+    else:
+        clean_cards = list(DEFAULT_DASHBOARD_CARDS)
 
     role = Role(
         name=name,
         color=(data.get('color') or '#5cbdb9').strip(),
         default_permissions=','.join(raw_default_perms),
+        dashboard_cards_json=json.dumps(clean_cards),
         can_sign_in=bool(data.get('can_sign_in', True)),
         is_builtin=False,
     )
@@ -877,68 +1117,89 @@ def create_role():
 
 
 @user_bp.route('/roles/<int:role_id>', methods=['PUT'])
-@admin_required
+@master_required
 def update_role(role_id):
+    db.session.bind = current_app.lab_engine
     role = db.session.get(Role, role_id)
     if not role:
         return jsonify({'error': 'Role not found.'}), 404
     data = request.get_json() or {}
 
-    if not role.is_builtin and data.get('name'):
+    if data.get('name'):
         new_name = data['name'].strip()
-        if new_name != role.name:
+        if new_name and new_name != role.name:
             if Role.query.filter(db.func.lower(Role.name) == new_name.lower(), Role.id != role.id).first():
                 return jsonify({'error': 'Role name already taken.'}), 409
-            User.query.filter_by(role=role.name).update({'role': new_name})
+            old_name = role.name
+            for u in User.query.all():
+                rl = u.get_roles_list()
+                if old_name in rl:
+                    updated = [new_name if x == old_name else x for x in rl]
+                    u.roles_csv = ','.join(updated)
+                    if u.role == old_name:
+                        u.role = new_name
             role.name = new_name
 
     if 'color' in data:
         role.color = data['color']
     if 'can_sign_in' in data:
         role.can_sign_in = bool(data['can_sign_in'])
+    if 'dashboard_cards' in data and isinstance(data['dashboard_cards'], list):
+        clean_cards = [c for c in data['dashboard_cards'] if c in DEFAULT_DASHBOARD_CARDS]
+        role.dashboard_cards_json = json.dumps(clean_cards)
     if 'default_permissions' in data:
         new_perms_list = [p.strip() for p in (data['default_permissions'] or '').split(',') if p.strip()]
-        if not is_session_master():
-            # Non-master admins cannot add or remove master-only whatsapp_pairing on roles
-            existing_role_perms = {p.strip() for p in (role.default_permissions or '').split(',') if p.strip()}
-            new_perms_list = [p for p in new_perms_list if p != 'whatsapp_pairing']
-            if 'whatsapp_pairing' in existing_role_perms:
-                new_perms_list.append('whatsapp_pairing')
         role.default_permissions = ','.join(new_perms_list)
-        # Re-apply updated role permissions to everyone with this role
         if data.get('reapply_to_users', True):
-            for u in User.query.filter_by(role=role.name).all():
-                if not is_session_master():
-                    had_pairing = UserPermission.query.filter_by(user_id=u.id, permission='whatsapp_pairing').first() is not None
-                    u_perms = [p for p in new_perms_list if p != 'whatsapp_pairing']
-                    if had_pairing:
-                        u_perms.append('whatsapp_pairing')
-                    sync_user_permissions(u, ','.join(u_perms))
-                else:
-                    sync_user_permissions(u, role.default_permissions)
+            for u in User.query.all():
+                if role.name in u.get_roles_list():
+                    # Recompute union across all roles assigned to this user
+                    role_objs = Role.query.filter(Role.name.in_(u.get_roles_list())).all()
+                    merged = []
+                    for robj in role_objs:
+                        src_perms = new_perms_list if robj.id == role.id else [p.strip() for p in (robj.default_permissions or '').split(',') if p.strip()]
+                        for p in src_perms:
+                            if p and p not in merged:
+                                merged.append(p)
+                    sync_user_permissions(u, ','.join(merged))
 
     db.session.commit()
-    return jsonify({'success': True, 'role': role.to_dict(user_count=User.query.filter_by(role=role.name).count())})
+    u_count = sum(1 for u in User.query.all() if not _is_master_user(u) and role.name in u.get_roles_list())
+    return jsonify({'success': True, 'role': role.to_dict(user_count=u_count)})
 
 
 @user_bp.route('/roles/<int:role_id>', methods=['DELETE'])
-@admin_required
+@master_required
 def delete_role(role_id):
+    db.session.bind = current_app.lab_engine
     role = db.session.get(Role, role_id)
     if not role:
         return jsonify({'error': 'Role not found.'}), 404
-    if role.is_builtin:
-        return jsonify({'error': 'Built-in roles cannot be deleted.'}), 403
+    if Role.query.count() <= 1:
+        return jsonify({'error': 'Cannot delete the last remaining role in the system.'}), 400
 
     data = request.get_json(silent=True) or {}
-    reassign_to = (data.get('reassign_to') or 'user').strip()
-    target_role = Role.query.filter_by(name=reassign_to).first()
-    if not target_role or target_role.id == role.id:
+    reassign_to = (data.get('reassign_to') or '').strip()
+    target_role = (
+        Role.query.filter(db.func.lower(Role.name) == reassign_to.lower(), Role.id != role.id).first()
+        if reassign_to
+        else Role.query.filter(Role.id != role.id).order_by(Role.id.asc()).first()
+    )
+    if not target_role:
         return jsonify({'error': 'Please choose a valid target role for existing users.'}), 400
 
-    for u in User.query.filter_by(role=role.name).all():
-        u.role = target_role.name
-        sync_user_permissions(u, target_role.default_permissions)
+    for u in User.query.all():
+        rl = u.get_roles_list()
+        if role.name in rl:
+            updated = [target_role.name if x == role.name else x for x in rl]
+            # deduplicate preserving order
+            dedup = []
+            for x in updated:
+                if x not in dedup:
+                    dedup.append(x)
+            u.roles_csv = ','.join(dedup)
+            u.role = 'admin' if 'admin' in dedup else dedup[0]
+            sync_user_permissions(u, target_role.default_permissions)
 
     db.session.delete(role)
     db.session.commit()
@@ -953,8 +1214,9 @@ def get_security_policy():
 
 
 @user_bp.route('/policy', methods=['PUT'])
-@admin_required
+@master_required
 def update_security_policy():
+    db.session.bind = current_app.lab_engine
     data = request.get_json() or {}
     config = LabConfig.get_config()
 
@@ -971,3 +1233,228 @@ def update_security_policy():
 
     db.session.commit()
     return jsonify({'success': True, 'policy': config.to_public_policy_dict()})
+
+
+# --- TIERS CRUD (Master-managed) ---
+@user_bp.route('/tiers', methods=['GET'])
+@admin_required
+def list_tiers():
+    db.session.bind = current_app.lab_engine
+    tiers = Tier.query.order_by(Tier.id.asc()).all()
+    org_counts = dict(db.session.query(Organization.tier_id, db.func.count(Organization.id)).group_by(Organization.tier_id).all())
+    return jsonify([t.to_dict(org_count=org_counts.get(t.id, 0)) for t in tiers])
+
+
+@user_bp.route('/tiers', methods=['POST'])
+@master_required
+def create_tier():
+    db.session.bind = current_app.lab_engine
+    data = request.get_json() or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'Tier name is required.'}), 400
+    if Tier.query.filter(db.func.lower(Tier.name) == name.lower()).first():
+        return jsonify({'error': 'A tier with this name already exists.'}), 409
+
+    max_total = max(1, int(data.get('max_total_users') or 1))
+    max_admins = max(0, int(data.get('max_admins') if data.get('max_admins') is not None else 1))
+    max_users = max(0, int(data.get('max_users') if data.get('max_users') is not None else max(0, max_total - max_admins)))
+    if max_admins + max_users > max_total:
+        return jsonify({'error': f'Admins ({max_admins}) + Users ({max_users}) cannot exceed total authorised users ({max_total}).'}), 400
+
+    tier = Tier(name=name, max_total_users=max_total, max_admins=max_admins, max_users=max_users)
+    db.session.add(tier)
+    db.session.commit()
+    return jsonify({'success': True, 'tier': tier.to_dict(org_count=0)}), 201
+
+
+@user_bp.route('/tiers/<int:tier_id>', methods=['PUT'])
+@master_required
+def update_tier(tier_id):
+    db.session.bind = current_app.lab_engine
+    tier = db.session.get(Tier, tier_id)
+    if not tier:
+        return jsonify({'error': 'Tier not found.'}), 404
+    data = request.get_json() or {}
+
+    if 'name' in data:
+        new_name = (data.get('name') or '').strip()
+        if not new_name:
+            return jsonify({'error': 'Tier name cannot be empty.'}), 400
+        if Tier.query.filter(db.func.lower(Tier.name) == new_name.lower(), Tier.id != tier.id).first():
+            return jsonify({'error': 'Tier name already taken.'}), 409
+        tier.name = new_name
+
+    max_total = max(1, int(data.get('max_total_users') if data.get('max_total_users') is not None else tier.max_total_users))
+    max_admins = max(0, int(data.get('max_admins') if data.get('max_admins') is not None else tier.max_admins))
+    max_users = max(0, int(data.get('max_users') if data.get('max_users') is not None else tier.max_users))
+    if max_admins + max_users > max_total:
+        return jsonify({'error': f'Admins ({max_admins}) + Users ({max_users}) cannot exceed total authorised users ({max_total}).'}), 400
+
+    tier.max_total_users = max_total
+    tier.max_admins = max_admins
+    tier.max_users = max_users
+    db.session.commit()
+    org_count = Organization.query.filter_by(tier_id=tier.id).count()
+    return jsonify({'success': True, 'tier': tier.to_dict(org_count=org_count)})
+
+
+@user_bp.route('/tiers/<int:tier_id>', methods=['DELETE'])
+@master_required
+def delete_tier(tier_id):
+    db.session.bind = current_app.lab_engine
+    tier = db.session.get(Tier, tier_id)
+    if not tier:
+        return jsonify({'error': 'Tier not found.'}), 404
+    in_use = Organization.query.filter_by(tier_id=tier.id).count()
+    if in_use > 0:
+        return jsonify({'error': f'Cannot delete tier: currently assigned to {in_use} organisation(s). Reassign them first.'}), 409
+    db.session.delete(tier)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+# --- ORGANISATIONS CRUD (Master sees all; Admin sees own org) ---
+@user_bp.route('/organizations', methods=['GET'])
+@admin_required
+def list_organizations():
+    db.session.bind = current_app.lab_engine
+    tiers_by_id = {t.id: t for t in Tier.query.all()}
+    if is_session_master():
+        orgs = Organization.query.order_by(Organization.id.asc()).all()
+    else:
+        acting = _get_acting_db_user()
+        orgs = [db.session.get(Organization, acting.organization_id)] if (acting and acting.organization_id) else []
+        orgs = [o for o in orgs if o]
+    return jsonify([o.to_dict(tier=tiers_by_id.get(o.tier_id), stats=_org_seat_stats(o.id)) for o in orgs])
+
+
+@user_bp.route('/organizations', methods=['POST'])
+@master_required
+def create_organization():
+    db.session.bind = current_app.lab_engine
+    data = request.get_json() or {}
+    name = (data.get('name') or '').strip()
+    if not name:
+        return jsonify({'error': 'Organisation name is required.'}), 400
+    if Organization.query.filter(db.func.lower(Organization.name) == name.lower()).first():
+        return jsonify({'error': 'An organisation with this name already exists.'}), 409
+
+    tier_id = data.get('tier_id')
+    tier = db.session.get(Tier, int(tier_id)) if tier_id not in (None, '', 0, '0') else None
+    if not tier:
+        return jsonify({'error': 'Please select a valid Tier for this organisation.'}), 400
+
+    org = Organization(
+        name=name,
+        tier_id=tier.id,
+        allow_admin_manage_users=bool(data.get('allow_admin_manage_users', True)),
+        created_by=session.get('username') or 'lab_master',
+    )
+    db.session.add(org)
+    db.session.commit()
+
+    # Optional initial organisation admin created right when the organisation is set up
+    created_admin_info = None
+    init_admin = data.get('initial_admin')
+    if isinstance(init_admin, dict) and (init_admin.get('username') or '').strip():
+        if int(tier.max_admins or 0) >= 1 and int(tier.max_total_users or 0) >= 1:
+            raw_u = init_admin['username'].strip().lower()
+            uname = raw_u if raw_u.startswith('lab_') else f"lab_{raw_u}"
+            if not User.query.filter_by(username=uname).first():
+                temp_pw = (init_admin.get('password') or '').strip() or secrets.token_urlsafe(8)
+                email = (init_admin.get('email') or '').strip() or f"{uname}@medicio-lab.com"
+                admin_role = Role.query.filter_by(name='admin').first()
+                admin_user = User(
+                    username=uname,
+                    email=email,
+                    role='admin',
+                    roles_csv='admin',
+                    organization_id=org.id,
+                    is_active=True,
+                    must_change_password=True,
+                )
+                admin_user.set_password(temp_pw)
+                db.session.add(admin_user)
+                db.session.commit()
+                sync_user_permissions(admin_user, admin_role.default_permissions if admin_role else DEFAULT_PERMISSIONS)
+                db.session.commit()
+                created_admin_info = {'username': uname, 'temp_password': temp_pw}
+
+    return jsonify({
+        'success': True,
+        'organization': org.to_dict(tier=tier, stats=_org_seat_stats(org.id)),
+        'initial_admin': created_admin_info,
+    }), 201
+
+
+@user_bp.route('/organizations/<int:org_id>', methods=['PUT'])
+@master_required
+def update_organization(org_id):
+    db.session.bind = current_app.lab_engine
+    org = db.session.get(Organization, org_id)
+    if not org:
+        return jsonify({'error': 'Organisation not found.'}), 404
+    data = request.get_json() or {}
+
+    if 'name' in data:
+        new_name = (data.get('name') or '').strip()
+        if not new_name:
+            return jsonify({'error': 'Organisation name cannot be empty.'}), 400
+        if Organization.query.filter(db.func.lower(Organization.name) == new_name.lower(), Organization.id != org.id).first():
+            return jsonify({'error': 'Organisation name already taken.'}), 409
+        org.name = new_name
+
+    if 'tier_id' in data:
+        tid = data.get('tier_id')
+        tier = db.session.get(Tier, int(tid)) if tid not in (None, '', 0, '0') else None
+        if not tier:
+            return jsonify({'error': 'Please select a valid Tier.'}), 400
+        stats = _org_seat_stats(org.id)
+        if stats['total'] > int(tier.max_total_users or 0):
+            return jsonify({'error': f"Cannot switch to '{tier.name}': organisation already has {stats['total']} users (limit {tier.max_total_users})."}), 400
+        if stats['admins'] > int(tier.max_admins or 0):
+            return jsonify({'error': f"Cannot switch to '{tier.name}': organisation already has {stats['admins']} admins (limit {tier.max_admins})."}), 400
+        if stats['users'] > int(tier.max_users or 0):
+            return jsonify({'error': f"Cannot switch to '{tier.name}': organisation already has {stats['users']} standard users (limit {tier.max_users})."}), 400
+        org.tier_id = tier.id
+
+    if 'allow_admin_manage_users' in data:
+        org.allow_admin_manage_users = bool(data['allow_admin_manage_users'])
+
+    db.session.commit()
+    tier = db.session.get(Tier, org.tier_id) if org.tier_id else None
+    return jsonify({'success': True, 'organization': org.to_dict(tier=tier, stats=_org_seat_stats(org.id))})
+
+
+@user_bp.route('/organizations/<int:org_id>', methods=['DELETE'])
+@master_required
+def delete_organization(org_id):
+    db.session.bind = current_app.lab_engine
+    org = db.session.get(Organization, org_id)
+    if not org:
+        return jsonify({'error': 'Organisation not found.'}), 404
+    # Detach users cleanly before deleting org
+    User.query.filter_by(organization_id=org.id).update({'organization_id': None})
+    db.session.delete(org)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@user_bp.route('/profile/avatar', methods=['POST'])
+@login_required
+def update_user_avatar():
+    """Update the current user's profile avatar URL/data-URI."""
+    if is_session_master():
+        return jsonify({'success': True, 'avatar_url': (request.get_json() or {}).get('avatar_url', '')})
+    db.session.bind = current_app.lab_engine
+    user = db.session.get(User, session.get('user_id'))
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+    data = request.get_json() or {}
+    avatar = str(data.get('avatar_url') or '').strip()
+    if len(avatar) > 250000:
+        return jsonify({'error': 'Avatar image too large (max ~180KB).'}), 400
+    user.avatar_url = avatar
+    db.session.commit()
+    return jsonify({'success': True, 'avatar_url': user.avatar_url})

@@ -88,6 +88,11 @@ export default function PendingSamplesTab() {
       if (!(await collectOne(visitId))) throw new Error('Failed to update sample status.');
       window.showAlert(t('alerts.sample_collected', 'Sample marked as collected!'), 'success');
       setRefreshTick((n) => n + 1);
+      window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+      // Auto-redirect workflow: Collect -> Collected card on Dashboard
+      if (typeof window.navigateToDashboardCard === 'function') {
+        window.navigateToDashboardCard('collected');
+      }
     } catch {
       window.showAlert(t('alerts.sample_db_error', 'Database error while updating sample.'), 'error');
     }

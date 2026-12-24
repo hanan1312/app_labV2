@@ -1,14 +1,41 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
-import { useCurrentUser } from '../../lib/useCurrentUser';
+import { useCurrentUser, DEFAULT_DASHBOARD_CARDS } from '../../lib/useCurrentUser';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
+
+interface TierOption {
+  id: number;
+  name: string;
+  max_total_users: number;
+  max_admins: number;
+  max_users: number;
+}
+
+interface OrganizationItem {
+  id: number;
+  name: string;
+  tier_id: number | null;
+  tier_name: string;
+  max_total_users: number;
+  max_admins: number;
+  max_users: number;
+  allow_admin_manage_users: boolean;
+  created_by: string;
+  user_count: number;
+  admin_count: number;
+  regular_user_count: number;
+}
 
 interface SecurityUser {
   id: number;
   username: string;
   email: string;
   role: string;
+  roles?: string[];
+  organization_id?: number | null;
+  assigned_admin_id?: number | null;
   is_active: boolean;
   exempt_from_session_policy?: boolean;
   must_change_password: boolean;
@@ -23,6 +50,7 @@ interface RoleItem {
   name: string;
   color: string;
   default_permissions: string;
+  dashboard_cards?: string[];
   can_sign_in: boolean;
   is_builtin: boolean;
   user_count: number;
@@ -63,24 +91,38 @@ interface PermissionOption {
   label: string;
 }
 
+const DASHBOARD_CARD_META: Record<string, { label: string; icon: string; color: string }> = {
+  all_patients: { label: 'All Patients', icon: '👥', color: '#3b82f6' },
+  samples_waiting: { label: 'Samples Waiting For Collection', icon: '🧪', color: '#06b6d4' },
+  collected: { label: 'Collected', icon: '🧫', color: '#f97316' },
+  finished_results: { label: 'Finished Results', icon: '📋', color: '#14b8a6' },
+  delivered_results: { label: 'Delivered Results', icon: '✅', color: '#22c55e' },
+};
+
 function readTabPermissionOptions(): PermissionOption[] {
   return Array.from(document.querySelectorAll<HTMLElement>('.nav-tab[data-tab]'))
     .map((tab) => {
       const key = tab.getAttribute('data-tab') || '';
-      const label = tab.querySelector('span:last-child')?.textContent?.trim() || key;
+      const label = tab.querySelector('.nav-label')?.textContent?.trim()
+        || tab.querySelector('span:last-child')?.textContent?.trim()
+        || key;
       return { key, label };
     })
-    .filter((opt) => opt.key);
+    .filter((opt) => opt.key && opt.key !== 'tiers');
 }
 
 function getCurrentUserAccess() {
   const user = (window as any).currentUser;
+  const sim = (window as any)._viewAsSimulation;
   const isMaster =
-    String(user?.id || '').startsWith('master_') ||
-    (user?.role || '').toLowerCase() === 'lab_master' ||
-    (user?.username || '').toLowerCase() === 'lab_master';
+    !sim &&
+    (Boolean(user?.is_master) ||
+      String(user?.id || '').startsWith('master_') ||
+      (user?.role || '').toLowerCase() === 'lab_master' ||
+      (user?.username || '').toLowerCase() === 'lab_master');
+  const permsSource = sim ? (sim.permissions || []) : (user?.permissions || '').split(',');
   const myPermissions = new Set<string>(
-    (user?.permissions || '').split(',').map((p: string) => p.trim()).filter(Boolean)
+    permsSource.map((p: string) => p.trim()).filter(Boolean)
   );
   return { isMaster, myPermissions };
 }
@@ -101,13 +143,28 @@ const DEFAULT_POLICY: SecurityPolicy = {
 
 export default function SecurityRBACTab() {
   const { t } = useTranslations();
-  const { isAdmin } = useCurrentUser();
+  const { user: currentUser, isAdmin, isMaster } = useCurrentUser();
 
   const [activeSubTab, setActiveSubTab] = useState<'users' | 'roles' | 'policy'>(() => {
     const fromUrl = typeof window.getInitialSubTab === 'function' ? window.getInitialSubTab('security') : null;
     return fromUrl === 'roles' || fromUrl === 'policy' || fromUrl === 'users' ? fromUrl : 'users';
   });
   const [refreshTick, setRefreshTick] = useState(0);
+
+  // Organisations & Tiers (Master sees Organisations landing first; Admins skip directly to Security & Users)
+  const [tiers, setTiers] = useState<TierOption[]>([]);
+  const [organizations, setOrganizations] = useState<OrganizationItem[]>([]);
+  const [selectedOrgId, setSelectedOrgId] = useState<number | 'all' | null>(null);
+
+  // Organisation Modal (Master only)
+  const [orgModalOpen, setOrgModalOpen] = useState(false);
+  const [editingOrg, setEditingOrg] = useState<OrganizationItem | null>(null);
+  const [orgName, setOrgName] = useState('');
+  const [orgTierId, setOrgTierId] = useState<string>('');
+  const [orgAllowAdminManage, setOrgAllowAdminManage] = useState(true);
+  const [orgInitAdminUsername, setOrgInitAdminUsername] = useState('');
+  const [orgInitAdminEmail, setOrgInitAdminEmail] = useState('');
+  const [savingOrg, setSavingOrg] = useState(false);
 
   // Data
   const [users, setUsers] = useState<SecurityUser[]>([]);
@@ -122,18 +179,20 @@ export default function SecurityRBACTab() {
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
 
-  // Create User Modal
+  // Create User Modal (Multi-role checkboxes + Assigned Admin)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newEmpId, setNewEmpId] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newEmail, setNewEmail] = useState('');
-  const [newRole, setNewRole] = useState('user');
+  const [newRoles, setNewRoles] = useState<Set<string>>(new Set(['user']));
+  const [newAssignedAdminId, setNewAssignedAdminId] = useState<string>('');
   const [newExemptPolicy, setNewExemptPolicy] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  // Edit User Modal
+  // Edit User Modal (Multi-role checkboxes + Assigned Admin + Permissions)
   const [editUser, setEditUser] = useState<SecurityUser | null>(null);
-  const [editRole, setEditRole] = useState('');
+  const [editRoles, setEditRoles] = useState<Set<string>>(new Set(['user']));
+  const [editAssignedAdminId, setEditAssignedAdminId] = useState<string>('');
   const [editEmail, setEditEmail] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editExemptPolicy, setEditExemptPolicy] = useState(false);
@@ -141,13 +200,16 @@ export default function SecurityRBACTab() {
   const [modalOptions, setModalOptions] = useState<PermissionOption[]>([]);
   const [savingUser, setSavingUser] = useState(false);
 
-  // Role Modal
+  // Role Modal (Master only — includes Dashboard Cards checkboxes + Drag-and-Drop flow order!)
   const [roleModalOpen, setRoleModalOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<RoleItem | null>(null);
   const [roleName, setRoleName] = useState('');
   const [roleColor, setRoleColor] = useState('#5cbdb9');
   const [roleCanSignIn, setRoleCanSignIn] = useState(true);
   const [rolePerms, setRolePerms] = useState<Set<string>>(new Set());
+  const [roleCardOrder, setRoleCardOrder] = useState<string[]>([...DEFAULT_DASHBOARD_CARDS]);
+  const [roleCardEnabled, setRoleCardEnabled] = useState<Set<string>>(new Set(DEFAULT_DASHBOARD_CARDS));
+  const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
 
   // Policy & Recovery
@@ -160,24 +222,34 @@ export default function SecurityRBACTab() {
     window.dispatchEvent(new CustomEvent('lab:users-updated'));
   };
 
+  // Non-master Admins must always stay on 'users' sub-tab (Roles & Policy are Master-only)
+  useEffect(() => {
+    if (!isMaster && activeSubTab !== 'users') {
+      setActiveSubTab('users');
+    }
+  }, [isMaster, activeSubTab]);
+
   useEffect(() => {
     const onRefresh = () => setRefreshTick((n) => n + 1);
+    const onTiersUpdated = () => setRefreshTick((n) => n + 1);
     const onOpenUsers = () => {
       setActiveSubTab('users');
       window.setSubTabUrl?.('security', 'users');
       setRefreshTick((n) => n + 1);
     };
     const onSubTab = (e: Event) => {
-      const detail = (e as CustomEvent<{ tabName?: string; subtab?: string }>).detail;
-      if (detail?.tabName === 'security' && (detail.subtab === 'users' || detail.subtab === 'roles' || detail.subtab === 'policy')) {
-        setActiveSubTab(detail.subtab);
+      const d = (e as CustomEvent<{ tabName?: string; subtab?: string }>).detail;
+      if (d?.tabName === 'security' && (d.subtab === 'users' || d.subtab === 'roles' || d.subtab === 'policy')) {
+        setActiveSubTab(d.subtab);
       }
     };
     window.addEventListener('lab:refresh-security', onRefresh);
+    window.addEventListener('lab:tiers-updated', onTiersUpdated);
     window.addEventListener('lab:open-security-users', onOpenUsers);
     window.addEventListener('lab:subtab-changed', onSubTab);
     return () => {
       window.removeEventListener('lab:refresh-security', onRefresh);
+      window.removeEventListener('lab:tiers-updated', onTiersUpdated);
       window.removeEventListener('lab:open-security-users', onOpenUsers);
       window.removeEventListener('lab:subtab-changed', onSubTab);
     };
@@ -187,29 +259,41 @@ export default function SecurityRBACTab() {
     window.setSubTabUrl?.('security', activeSubTab, true);
   }, [activeSubTab]);
 
+  const effectiveOrgId: number | null = isMaster
+    ? (typeof selectedOrgId === 'number' ? selectedOrgId : null)
+    : (currentUser?.organizationId ?? (organizations[0]?.id ?? null));
+
   useEffect(() => {
     let cancelled = false;
+    const usersUrl =
+      isMaster && typeof selectedOrgId === 'number'
+        ? `/api/auth/users?organization_id=${selectedOrgId}`
+        : '/api/auth/users';
+
     Promise.all([
-      apiFetch('/api/auth/users').then((r) => (r.ok ? r.json() : Promise.reject())),
+      apiFetch(usersUrl).then((r) => (r.ok ? r.json() : Promise.reject())),
       isAdmin ? apiFetch('/api/auth/roles').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       apiFetch('/api/auth/policy').then((r) => (r.ok ? r.json() : DEFAULT_POLICY)),
       isAdmin ? apiFetch('/api/auth/reset-requests').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/hr/employees').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
+      isAdmin ? apiFetch('/api/auth/tiers').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
+      isAdmin ? apiFetch('/api/auth/organizations').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
     ])
-      .then(([uData, rData, pData, reqData, empData]) => {
+      .then(([uData, rData, pData, reqData, empData, tData, oData]) => {
         if (cancelled) return;
-        // const { isMaster } = getCurrentUserAccess();
         setUsers(
-          uData.filter(
+          (Array.isArray(uData) ? uData : []).filter(
             (u: SecurityUser) =>
               !u.username.toLowerCase().endsWith('_master') &&
               !u.role.toLowerCase().endsWith('_master')
           )
         );
-        setRoles(rData);
+        setRoles(Array.isArray(rData) ? rData : []);
         setPolicy({ ...DEFAULT_POLICY, ...pData });
-        setResetRequests(reqData);
-        setEmployees(empData);
+        setResetRequests(Array.isArray(reqData) ? reqData : []);
+        setEmployees(Array.isArray(empData) ? empData : []);
+        setTiers(Array.isArray(tData) ? tData : []);
+        setOrganizations(Array.isArray(oData) ? oData : []);
         setLoadError(false);
       })
       .catch(() => {
@@ -218,10 +302,18 @@ export default function SecurityRBACTab() {
     return () => {
       cancelled = true;
     };
-  }, [refreshTick, isAdmin]);
+  }, [refreshTick, isAdmin, isMaster, selectedOrgId]);
+
+  const activeOrg: OrganizationItem | null =
+    effectiveOrgId !== null
+      ? organizations.find((o) => o.id === effectiveOrgId) || null
+      : null;
+
+  // Whether current viewer can see/use the "Manage" button on users
+  const canShowManageBtn = isMaster || (isAdmin && (activeOrg ? activeOrg.allow_admin_manage_users : true));
 
   function getAvailablePermissionOptions() {
-    const { isMaster, myPermissions } = getCurrentUserAccess();
+    const { isMaster: realMaster, myPermissions } = getCurrentUserAccess();
     const allOptions = [
       ...readTabPermissionOptions(),
       { key: 'approve_results', label: t('alerts.approve_results_permission', 'Approve Pending Results (Check)') },
@@ -233,8 +325,7 @@ export default function SecurityRBACTab() {
         key: 'cameras',
         label: t('alerts.cameras_permission', 'Live Cameras Monitor (Split Window & Topbar Button)'),
       },
-      // Master-only permission: grants access to the topbar WhatsApp Pairing icon & separate pairing tab
-      ...(isMaster
+      ...(realMaster
         ? [
             {
               key: 'whatsapp_pairing',
@@ -243,7 +334,101 @@ export default function SecurityRBACTab() {
           ]
         : []),
     ];
-    return isMaster ? allOptions : allOptions.filter((opt) => myPermissions.has(opt.key));
+    return realMaster ? allOptions : allOptions.filter((opt) => myPermissions.has(opt.key));
+  }
+
+  // --- ORGANISATIONS ACTIONS (Master only) ---
+  function openCreateOrgModal() {
+    setEditingOrg(null);
+    setOrgName('');
+    setOrgTierId(tiers[0] ? String(tiers[0].id) : '');
+    setOrgAllowAdminManage(true);
+    setOrgInitAdminUsername('');
+    setOrgInitAdminEmail('');
+    setOrgModalOpen(true);
+  }
+
+  function openEditOrgModal(org: OrganizationItem) {
+    setEditingOrg(org);
+    setOrgName(org.name);
+    setOrgTierId(org.tier_id ? String(org.tier_id) : (tiers[0] ? String(tiers[0].id) : ''));
+    setOrgAllowAdminManage(org.allow_admin_manage_users);
+    setOrgInitAdminUsername('');
+    setOrgInitAdminEmail('');
+    setOrgModalOpen(true);
+  }
+
+  async function handleSaveOrg(e: FormEvent) {
+    e.preventDefault();
+    if (!orgName.trim()) {
+      window.showAlert('Organisation name is required.', 'error');
+      return;
+    }
+    if (!orgTierId) {
+      window.showAlert('Please create and select a Tier first in the Tiers tab.', 'error');
+      return;
+    }
+    setSavingOrg(true);
+    try {
+      const url = editingOrg ? `/api/auth/organizations/${editingOrg.id}` : '/api/auth/organizations';
+      const method = editingOrg ? 'PUT' : 'POST';
+      const bodyPayload: Record<string, unknown> = {
+        name: orgName.trim(),
+        tier_id: Number(orgTierId),
+        allow_admin_manage_users: orgAllowAdminManage,
+      };
+      if (!editingOrg && orgInitAdminUsername.trim()) {
+        bodyPayload.initial_admin = {
+          username: orgInitAdminUsername.trim(),
+          email: orgInitAdminEmail.trim(),
+        };
+      }
+      const res = await apiFetch(url, { method, body: JSON.stringify(bodyPayload) });
+      const data = await res.json();
+      if (!res.ok) {
+        window.showAlert(data.error || 'Failed to save organisation.', 'error');
+        return;
+      }
+      setOrgModalOpen(false);
+      if (data.initial_admin) {
+        window.alert(
+          `Organisation "${orgName.trim()}" created!\n\nInitial Admin Account: ${data.initial_admin.username}\nTemporary Password (shown once): ${data.initial_admin.temp_password}`
+        );
+      } else {
+        window.showAlert(editingOrg ? 'Organisation updated.' : `Organisation "${orgName.trim()}" created.`, 'success');
+      }
+      reload();
+    } catch {
+      window.showAlert('Network error saving organisation.', 'error');
+    } finally {
+      setSavingOrg(false);
+    }
+  }
+
+  async function handleDeleteOrg(org: OrganizationItem) {
+    if (!window.confirm(`Delete organisation "${org.name}"? Existing users will be detached from it.`)) return;
+    const res = await apiFetch(`/api/auth/organizations/${org.id}`, { method: 'DELETE' });
+    if (res.ok) {
+      window.showAlert(`Organisation "${org.name}" deleted.`, 'success');
+      if (selectedOrgId === org.id) setSelectedOrgId(null);
+      reload();
+    }
+  }
+
+  async function handleToggleOrgAdminManage(org: OrganizationItem) {
+    const res = await apiFetch(`/api/auth/organizations/${org.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ allow_admin_manage_users: !org.allow_admin_manage_users }),
+    });
+    if (res.ok) {
+      window.showAlert(
+        !org.allow_admin_manage_users
+          ? 'Manage Users button enabled for Organisation Admins.'
+          : 'Manage Users button hidden from Organisation Admins.',
+        'success'
+      );
+      reload();
+    }
   }
 
   // --- USERS ACTIONS ---
@@ -259,6 +444,11 @@ export default function SecurityRBACTab() {
   async function handleCreateUser(e: FormEvent) {
     e.preventDefault();
     if (!newUsername.trim()) return;
+    const selectedRolesArr = [...newRoles];
+    if (selectedRolesArr.length === 0) {
+      window.showAlert('Please select at least one role.', 'error');
+      return;
+    }
     setCreating(true);
     try {
       const res = await apiFetch('/api/auth/users', {
@@ -266,7 +456,10 @@ export default function SecurityRBACTab() {
         body: JSON.stringify({
           username: newUsername.trim(),
           email: newEmail.trim(),
-          role: newRole,
+          roles: selectedRolesArr,
+          role: selectedRolesArr.includes('admin') ? 'admin' : selectedRolesArr[0],
+          organization_id: effectiveOrgId,
+          assigned_admin_id: selectedRolesArr.includes('admin') ? null : (newAssignedAdminId ? Number(newAssignedAdminId) : null),
           employee_id: newEmpId ? Number(newEmpId) : null,
           exempt_from_session_policy: newExemptPolicy,
         }),
@@ -280,6 +473,8 @@ export default function SecurityRBACTab() {
       setNewEmpId('');
       setNewUsername('');
       setNewEmail('');
+      setNewRoles(new Set(['user']));
+      setNewAssignedAdminId('');
       setNewExemptPolicy(false);
       window.alert(
         `Account created: ${data.username}\n\nTemporary Password (shown once): ${data.temp_password}\n` +
@@ -296,7 +491,9 @@ export default function SecurityRBACTab() {
   function openUserDrawer(u: SecurityUser) {
     setModalOptions(getAvailablePermissionOptions());
     setEditUser(u);
-    setEditRole(u.role);
+    const uRoles = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role || 'user'];
+    setEditRoles(new Set(uRoles));
+    setEditAssignedAdminId(u.assigned_admin_id ? String(u.assigned_admin_id) : '');
     setEditEmail(u.email || '');
     setEditActive(u.is_active);
     setEditExemptPolicy(Boolean(u.exempt_from_session_policy));
@@ -310,13 +507,20 @@ export default function SecurityRBACTab() {
 
   async function handleSaveUser() {
     if (!editUser) return;
+    const selectedRolesArr = [...editRoles];
+    if (selectedRolesArr.length === 0) {
+      window.showAlert('Select at least one role for this user.', 'error');
+      return;
+    }
     setSavingUser(true);
     try {
       const [uRes, pRes] = await Promise.all([
         apiFetch(`/api/auth/users/${editUser.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            role: editRole,
+            roles: selectedRolesArr,
+            role: selectedRolesArr.includes('admin') ? 'admin' : selectedRolesArr[0],
+            assigned_admin_id: selectedRolesArr.includes('admin') ? null : (editAssignedAdminId ? Number(editAssignedAdminId) : null),
             email: editEmail,
             is_active: editActive,
             exempt_from_session_policy: editExemptPolicy,
@@ -327,7 +531,11 @@ export default function SecurityRBACTab() {
           body: JSON.stringify({ permissions: [...editPerms].join(',') }),
         }),
       ]);
-      if (!uRes.ok || !pRes.ok) throw new Error('Update failed');
+      if (!uRes.ok || !pRes.ok) {
+        const errJ = await uRes.json().catch(() => ({}));
+        window.showAlert(errJ.error || 'Failed to update user.', 'error');
+        return;
+      }
       window.showAlert('User updated!', 'success');
       setEditUser(null);
       reload();
@@ -395,7 +603,7 @@ export default function SecurityRBACTab() {
     }
   }
 
-  // --- ROLES ACTIONS ---
+  // --- ROLES ACTIONS (Master only) ---
   function openRoleModal(role: RoleItem | null) {
     setModalOptions(getAvailablePermissionOptions());
     setEditingRole(role);
@@ -403,7 +611,41 @@ export default function SecurityRBACTab() {
     setRoleColor(role?.color || '#5cbdb9');
     setRoleCanSignIn(role ? role.can_sign_in : true);
     setRolePerms(new Set(role?.default_permissions ? role.default_permissions.split(',').filter(Boolean) : []));
+
+    const savedCards = Array.isArray(role?.dashboard_cards) ? role!.dashboard_cards! : [...DEFAULT_DASHBOARD_CARDS];
+    const fullOrder = [...savedCards, ...DEFAULT_DASHBOARD_CARDS.filter((c) => !savedCards.includes(c))];
+    setRoleCardOrder(fullOrder);
+    setRoleCardEnabled(new Set(savedCards));
     setRoleModalOpen(true);
+  }
+
+  function moveRoleCard(cardId: string, dir: -1 | 1) {
+    setRoleCardOrder((prev) => {
+      const idx = prev.indexOf(cardId);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [item] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, item);
+      return copy;
+    });
+  }
+
+  function handleRoleCardDrop(targetCardId: string) {
+    if (!dragCardId || dragCardId === targetCardId) {
+      setDragCardId(null);
+      return;
+    }
+    setRoleCardOrder((prev) => {
+      const fromIdx = prev.indexOf(dragCardId);
+      const toIdx = prev.indexOf(targetCardId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
+    setDragCardId(null);
   }
 
   async function handleSaveRole(e: FormEvent) {
@@ -411,6 +653,7 @@ export default function SecurityRBACTab() {
     if (!roleName.trim()) return;
     setSavingRole(true);
     try {
+      const orderedEnabledCards = roleCardOrder.filter((id) => roleCardEnabled.has(id));
       const url = editingRole ? `/api/auth/roles/${editingRole.id}` : '/api/auth/roles';
       const method = editingRole ? 'PUT' : 'POST';
       const res = await apiFetch(url, {
@@ -420,6 +663,7 @@ export default function SecurityRBACTab() {
           color: roleColor,
           can_sign_in: roleCanSignIn,
           default_permissions: [...rolePerms].join(','),
+          dashboard_cards: orderedEnabledCards,
           reapply_to_users: true,
         }),
       });
@@ -469,7 +713,7 @@ export default function SecurityRBACTab() {
     reload();
   }
 
-  // --- POLICY ACTIONS ---
+  // --- POLICY ACTIONS (Master only) ---
   async function handleSavePolicy(e: FormEvent) {
     e.preventDefault();
     setSavingPolicy(true);
@@ -495,9 +739,10 @@ export default function SecurityRBACTab() {
 
   const filteredUsers = users.filter((u) => {
     const q = searchQuery.toLowerCase();
+    const uRoles = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role];
     const matchSearch =
       !q || u.username.toLowerCase().includes(q) || (u.employee_name || '').toLowerCase().includes(q);
-    const matchRole = roleFilter === 'all' || u.role === roleFilter;
+    const matchRole = roleFilter === 'all' || uRoles.includes(roleFilter);
     const matchStatus =
       statusFilter === 'all' ||
       (statusFilter === 'online' && u.is_online) ||
@@ -506,53 +751,298 @@ export default function SecurityRBACTab() {
     return matchSearch && matchRole && matchStatus;
   });
 
+  // Build Admin -> Indented Non-Admin hierarchy
+  const isUserAdmin = (u: SecurityUser) => {
+    const rl = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role];
+    return rl.some((r) => r.toLowerCase() === 'admin');
+  };
+  const adminUsersAll = users.filter(isUserAdmin);
+  const filteredAdmins = filteredUsers.filter(isUserAdmin);
+  const filteredNonAdmins = filteredUsers.filter((u) => !isUserAdmin(u));
+
+  const hierarchicalRows: Array<{ user: SecurityUser; indented: boolean; parentAdminName?: string }> = [];
+  const placedNonAdminIds = new Set<number>();
+
+  for (const adm of filteredAdmins) {
+    hierarchicalRows.push({ user: adm, indented: false });
+    for (const staff of filteredNonAdmins) {
+      if (staff.assigned_admin_id === adm.id) {
+        hierarchicalRows.push({ user: staff, indented: true, parentAdminName: adm.username });
+        placedNonAdminIds.add(staff.id);
+      }
+    }
+  }
+  // Any non-admin users whose assigned_admin_id is unset or filtered out still appear cleanly indented
+  for (const staff of filteredNonAdmins) {
+    if (!placedNonAdminIds.has(staff.id)) {
+      const parentAdm = adminUsersAll.find((a) => a.id === staff.assigned_admin_id);
+      hierarchicalRows.push({ user: staff, indented: true, parentAdminName: parentAdm?.username });
+    }
+  }
+
   const onlineCount = users.filter((u) => u.is_online).length;
   const firstLoginCount = users.filter((u) => u.must_change_password).length;
   const deactivatedCount = users.filter((u) => !u.is_active).length;
 
+  // Master lands on Organisations screen first (until clicking an org card or switching to Roles/Policy)
+  const showingOrganizationsLanding = isMaster && activeSubTab === 'users' && selectedOrgId === null;
+
+  const selectedTierForOrgModal = tiers.find((ti) => String(ti.id) === orgTierId) || null;
+
   return (
     <>
+      {/* ==================== HEADER ==================== */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1>{t('security.title', 'Security & Access')}</h1>
-          <p style={{ color: 'var(--muted)' }}>
-            {t('security.subtitle', 'Manage users, roles, recovery requests, and sign-in policy')}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            {isMaster && activeSubTab === 'users' && selectedOrgId !== null && (
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ padding: '6px 12px', fontSize: 12.5 }}
+                onClick={() => setSelectedOrgId(null)}
+              >
+                ← Organisations
+              </button>
+            )}
+            <h1 style={{ margin: 0 }}>
+              {showingOrganizationsLanding
+                ? '🏢 Organisations'
+                : activeOrg
+                ? `Security & Users — ${activeOrg.name}`
+                : t('security.title_users', 'Security & Users')}
+            </h1>
+            {activeOrg && !showingOrganizationsLanding && (
+              <span className="pill info" style={{ fontWeight: 700 }}>
+                💎 {activeOrg.tier_name} ({activeOrg.user_count} / {activeOrg.max_total_users})
+              </span>
+            )}
+          </div>
+          <p style={{ color: 'var(--muted)', marginTop: 4 }}>
+            {showingOrganizationsLanding
+              ? 'Select an organisation to manage its admins and staff users, or create a new organisation under a Tier.'
+              : 'Manage authorised admins, assigned staff users, roles, and access permissions.'}
           </p>
         </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          {(['users', 'roles', 'policy'] as const).map((tab) => (
+
+        {/* Sub-tabs: Roles & Policy ONLY shown to Master (remove worthless "Organisations" button on top right) */}
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {showingOrganizationsLanding && organizations.length > 0 && (
             <button
-              key={tab}
               type="button"
-              className={activeSubTab === tab ? 'btn' : 'btn ghost'}
-              style={activeSubTab === tab ? { background: 'var(--teal)', color: '#04121d' } : undefined}
-              onClick={() => {
-                setActiveSubTab(tab);
-                window.setSubTabUrl?.('security', tab);
-              }}
+              className="btn"
+              style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+              onClick={openCreateOrgModal}
             >
-              {tab === 'users' ? 'Users' : tab === 'roles' ? 'Roles' : 'Policy'}
+              + Add New Organisation
             </button>
-          ))}
+          )}
+          {isMaster && (
+            <>
+              {activeSubTab !== 'users' && (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => {
+                    setActiveSubTab('users');
+                    window.setSubTabUrl?.('security', 'users');
+                  }}
+                >
+                  ← {selectedOrgId === null ? 'Organisations' : 'Security & Users'}
+                </button>
+              )}
+              {(['roles', 'policy'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  type="button"
+                  className={activeSubTab === tab ? 'btn' : 'btn ghost'}
+                  style={activeSubTab === tab ? { background: 'var(--teal)', color: '#04121d' } : undefined}
+                  onClick={() => {
+                    setActiveSubTab(tab);
+                    window.setSubTabUrl?.('security', tab);
+                  }}
+                >
+                  {tab === 'roles' ? 'Roles' : 'Policy'}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       </div>
 
-      {/* ==================== TAB 1: USERS ==================== */}
-      {activeSubTab === 'users' && (
+      {/* ==================== MASTER LANDING: ORGANISATIONS ==================== */}
+      {showingOrganizationsLanding && (
+        <div>
+          {organizations.length === 0 ? (
+            <div
+              onClick={openCreateOrgModal}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') openCreateOrgModal(); }}
+              style={{
+                border: '2px dashed var(--teal)',
+                borderRadius: 16,
+                minHeight: 260,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 12,
+                cursor: 'pointer',
+                background: 'rgba(92, 189, 185, 0.05)',
+                padding: 32,
+              }}
+            >
+              <div style={{ fontSize: 38, lineHeight: 1 }}>🏢</div>
+              <button
+                type="button"
+                className="btn"
+                style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700, padding: '11px 22px', fontSize: 14 }}
+              >
+                + Add New Organisation
+              </button>
+              <span style={{ color: 'var(--muted)', fontSize: 13 }}>
+                Create an organisation and assign a Tier to govern its authorised admins &amp; users.
+              </span>
+              <button
+                type="button"
+                className="btn ghost"
+                style={{ fontSize: 12, marginTop: 6 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedOrgId('all');
+                }}
+              >
+                Or view all existing users directly →
+              </button>
+            </div>
+          ) : (
+            <>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 16 }}>
+                {organizations.map((org) => (
+                  <div
+                    key={org.id}
+                    className="glass-panel clickable-card"
+                    style={{
+                      padding: 20,
+                      borderRadius: 14,
+                      border: '1px solid var(--border-strong)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 14,
+                    }}
+                    onClick={(e) => {
+                      if (isInteractiveTarget(e)) return;
+                      setSelectedOrgId(org.id);
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                      <div>
+                        <h3 style={{ margin: 0, fontSize: 18, color: 'var(--text)' }}>🏢 {org.name}</h3>
+                        <div style={{ marginTop: 6, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="pill info" style={{ fontWeight: 700 }}>💎 {org.tier_name}</span>
+                          <span className={`pill ${org.allow_admin_manage_users ? 'ok' : 'ghost'}`} style={{ fontSize: 11 }}>
+                            {org.allow_admin_manage_users ? 'Admins Manage: ON' : 'Admins Manage: OFF'}
+                          </span>
+                        </div>
+                      </div>
+                      <span style={{ fontSize: 18, color: 'var(--teal)' }}>→</span>
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr 1fr',
+                        gap: 8,
+                        background: 'rgba(0,0,0,0.22)',
+                        padding: 12,
+                        borderRadius: 10,
+                        textAlign: 'center',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>Total Users</div>
+                        <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--teal)' }}>
+                          {org.user_count} / {org.max_total_users}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>Admins</div>
+                        <div style={{ fontSize: 17, fontWeight: 800, color: '#e8c07a' }}>
+                          {org.admin_count} / {org.max_admins}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 11, color: 'var(--muted)' }}>Staff</div>
+                        <div style={{ fontSize: 17, fontWeight: 800, color: 'var(--text)' }}>
+                          {org.regular_user_count} / {org.max_users}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 'auto' }}>
+                      <span style={{ fontSize: 12, color: 'var(--teal)', fontWeight: 600 }}>Open Security &amp; Users →</span>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          style={{ padding: '5px 10px', fontSize: 12 }}
+                          onClick={(e) => { e.stopPropagation(); openEditOrgModal(org); }}
+                        >
+                          ✏️ Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          style={{ padding: '5px 10px', fontSize: 12, color: 'var(--danger)' }}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteOrg(org); }}
+                        >
+                          🗑️
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div style={{ marginTop: 14, display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn ghost" style={{ fontSize: 12.5 }} onClick={() => setSelectedOrgId('all')}>
+                  View All Users Across System →
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 1: SECURITY & USERS ==================== */}
+      {activeSubTab === 'users' && !showingOrganizationsLanding && (
         <>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 12, marginBottom: 20 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 12, marginBottom: 20 }}>
             <div
               className="card clickable-card"
               style={{ padding: 14 }}
-              title="Click to show all users and view summary"
+              title="Click to show all users and view tier seat summary"
               onClick={() => {
                 setStatusFilter('all');
                 setDetail({
-                  title: 'Total System Users',
-                  badge: { label: `${users.length} Account(s)`, tone: 'info' },
-                  description: 'All staff accounts configured in the lab system (excluding hidden master accounts). Clicking this card also clears the status filter.',
+                  title: activeOrg ? `Total Users — ${activeOrg.name}` : 'Total System Users',
+                  badge: {
+                    label: activeOrg ? `${users.length} / ${activeOrg.max_total_users} Authorised` : `${users.length} Account(s)`,
+                    tone: 'info',
+                  },
+                  description: activeOrg
+                    ? `Seat quota governed by Tier "${activeOrg.tier_name}" (Admins: ${activeOrg.admin_count}/${activeOrg.max_admins}, Staff: ${activeOrg.regular_user_count}/${activeOrg.max_users}).`
+                    : 'All staff accounts configured in the lab system (excluding hidden master accounts).',
                   fields: [
-                    { label: 'Total Accounts', value: String(users.length) },
+                    { label: 'Created Users', value: String(users.length) },
+                    ...(activeOrg
+                      ? [
+                          { label: 'Authorised Limit (Tier)', value: `${activeOrg.max_total_users} (${activeOrg.tier_name})` },
+                          { label: 'Admins', value: `${activeOrg.admin_count} / ${activeOrg.max_admins}` },
+                          { label: 'Non-Admin Users', value: `${activeOrg.regular_user_count} / ${activeOrg.max_users}` },
+                        ]
+                      : []),
                     { label: 'Online Right Now', value: String(onlineCount) },
                     { label: 'Awaiting First Login', value: String(firstLoginCount) },
                     { label: 'Deactivated', value: String(deactivatedCount) },
@@ -561,8 +1051,23 @@ export default function SecurityRBACTab() {
               }}
             >
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>TOTAL USERS</div>
-              <div style={{ fontSize: 24, fontWeight: 700 }}>{users.length}</div>
+              <div style={{ fontSize: 24, fontWeight: 700 }}>
+                {activeOrg ? (
+                  <>
+                    <span>{users.length}</span>
+                    <span style={{ color: 'var(--muted)', fontSize: 17, fontWeight: 600 }}> / {activeOrg.max_total_users}</span>
+                  </>
+                ) : (
+                  users.length
+                )}
+              </div>
+              {activeOrg && (
+                <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                  Admins {activeOrg.admin_count}/{activeOrg.max_admins} · Staff {activeOrg.regular_user_count}/{activeOrg.max_users}
+                </div>
+              )}
             </div>
+
             <div
               className="card clickable-card"
               style={{ padding: 14 }}
@@ -582,7 +1087,7 @@ export default function SecurityRBACTab() {
                       { key: 'role', label: 'Role' },
                       { key: 'employee', label: 'Linked Employee' },
                     ],
-                    rows: onlineUsers.map((u) => ({ username: u.username, role: u.role, employee: u.employee_name || '—' })),
+                    rows: onlineUsers.map((u) => ({ username: u.username, role: (u.roles || [u.role]).join(', '), employee: u.employee_name || '—' })),
                     emptyText: 'No staff users are currently online.',
                   },
                 });
@@ -591,6 +1096,7 @@ export default function SecurityRBACTab() {
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>ONLINE NOW</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--ok)' }}>{onlineCount}</div>
             </div>
+
             <div
               className="card clickable-card"
               style={{ padding: 14 }}
@@ -610,7 +1116,7 @@ export default function SecurityRBACTab() {
                       { key: 'role', label: 'Role' },
                       { key: 'email', label: 'Email' },
                     ],
-                    rows: pending.map((u) => ({ username: u.username, role: u.role, email: u.email || '—' })),
+                    rows: pending.map((u) => ({ username: u.username, role: (u.roles || [u.role]).join(', '), email: u.email || '—' })),
                     emptyText: 'All users have completed first login.',
                   },
                 });
@@ -619,6 +1125,7 @@ export default function SecurityRBACTab() {
               <div style={{ fontSize: 11, color: 'var(--muted)' }}>AWAITING FIRST LOGIN</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--warn)' }}>{firstLoginCount}</div>
             </div>
+
             <div
               className="card clickable-card"
               style={{ padding: 14 }}
@@ -638,7 +1145,7 @@ export default function SecurityRBACTab() {
                       { key: 'role', label: 'Role' },
                       { key: 'employee', label: 'Linked Employee' },
                     ],
-                    rows: off.map((u) => ({ username: u.username, role: u.role, employee: u.employee_name || '—' })),
+                    rows: off.map((u) => ({ username: u.username, role: (u.roles || [u.role]).join(', '), employee: u.employee_name || '—' })),
                     emptyText: 'No accounts are currently deactivated.',
                   },
                 });
@@ -670,12 +1177,48 @@ export default function SecurityRBACTab() {
                 <option value="first_login">Awaiting First Login</option>
                 <option value="deactivated">Deactivated</option>
               </select>
+              {isMaster && activeOrg && (
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 12,
+                    color: 'var(--muted)',
+                    background: 'rgba(255,255,255,0.04)',
+                    padding: '6px 10px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    cursor: 'pointer',
+                  }}
+                  title="Toggle whether Organisation Admins can see and use the Manage button"
+                >
+                  <input
+                    type="checkbox"
+                    style={{ width: 15, height: 15, margin: 0, accentColor: 'var(--teal)' }}
+                    checked={activeOrg.allow_admin_manage_users}
+                    onChange={() => handleToggleOrgAdminManage(activeOrg)}
+                  />
+                  <span>Show Manage to Admins</span>
+                </label>
+              )}
               {isAdmin && (
                 <button
                   type="button"
                   className="btn"
-                  style={{ background: 'var(--teal)', color: '#04121d' }}
-                  onClick={() => setShowCreateModal(true)}
+                  style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+                  disabled={Boolean(activeOrg && activeOrg.max_total_users > 0 && activeOrg.user_count >= activeOrg.max_total_users)}
+                  title={
+                    activeOrg && activeOrg.max_total_users > 0 && activeOrg.user_count >= activeOrg.max_total_users
+                      ? `Tier limit reached (${activeOrg.user_count}/${activeOrg.max_total_users} authorised users)`
+                      : 'Add a new user and assign permissions by choosing their role(s)'
+                  }
+                  onClick={() => {
+                    const defaultNonAdmin = roles.find((r) => r.name.toLowerCase() !== 'admin')?.name || roles[0]?.name || 'user';
+                    setNewRoles(new Set([defaultNonAdmin]));
+                    setNewAssignedAdminId(adminUsersAll[0] ? String(adminUsersAll[0].id) : '');
+                    setShowCreateModal(true);
+                  }}
                 >
                   + New User
                 </button>
@@ -686,99 +1229,136 @@ export default function SecurityRBACTab() {
               <table style={{ width: '100%' }}>
                 <thead>
                   <tr>
-                    <th>User</th>
-                    <th>Role</th>
+                    <th>User (Admins &amp; Indented Staff)</th>
+                    <th>Roles</th>
                     <th>Status</th>
                     <th>Recovery Email</th>
-                    <th style={{ textAlign: 'right' }}>Action</th>
+                    {canShowManageBtn && <th style={{ textAlign: 'right' }}>Action</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredUsers.map((u) => (
-                    <tr
-                      key={u.id}
-                      className="clickable-row"
-                      title="Click to inspect user account & permissions"
-                      onClick={(e) => {
-                        if (isInteractiveTarget(e)) return;
-                        const permList = (u.permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
-                        setDetail({
-                          title: u.username,
-                          subtitle: u.employee_name ? `Linked Employee: ${u.employee_name}` : 'System User Account',
-                          badge: !u.is_active
-                            ? { label: 'Deactivated', tone: 'danger' }
-                            : u.is_online
-                              ? { label: 'Online', tone: 'ok' }
-                              : { label: 'Active', tone: 'info' },
-                          description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
-                          fields: [
-                            { label: 'Username', value: u.username },
-                            { label: 'Role', value: u.role },
-                            { label: 'Recovery Email', value: u.email || 'Not set' },
-                            { label: 'Linked Employee', value: u.employee_name || 'None' },
-                            { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
-                            { label: 'Online Status', value: u.is_online ? 'Online' : 'Offline' },
-                            {
-                              label: 'Login / Logout Hours Policy',
-                              value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
-                            },
-                            { label: `Authorized Screens (${permList.length})`, value: permList.join(', ') || 'None assigned', fullWidth: true },
-                          ],
-                          actions: isAdmin ? [{ label: '⚙️ Manage User & Permissions', primary: true, onClick: () => openUserDrawer(u) }] : undefined,
-                        });
-                      }}
-                    >
-                      <td>
-                        <strong>{u.username}</strong>
-                        {u.employee_name && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{u.employee_name}</div>}
-                      </td>
-                      <td>
-                        <span
-                          className="pill"
-                          style={{
-                            background: `${getRoleColor(u.role)}22`,
-                            color: getRoleColor(u.role),
-                            border: `1px solid ${getRoleColor(u.role)}66`,
-                          }}
-                        >
-                          {u.role}
-                        </span>
-                      </td>
-                      <td>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
-                          {!u.is_active ? (
-                            <span className="pill danger">Deactivated</span>
-                          ) : u.must_change_password ? (
-                            <span className="pill warn">First Login Pending</span>
-                          ) : u.is_online ? (
-                            <span className="pill ok">Online</span>
-                          ) : (
-                            <span className="pill ghost">Active</span>
-                          )}
-                          {u.exempt_from_session_policy && (
-                            <span
-                              className="pill"
-                              title="Exempt from HR Daily Logout & Login Hours Policy"
-                              style={{
-                                background: 'rgba(92,189,185,0.16)',
-                                color: 'var(--teal)',
-                                border: '1px solid rgba(92,189,185,0.45)',
-                                fontSize: 10,
-                              }}
-                            >
-                              🔓 Policy Exempt
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td style={{ color: 'var(--muted)', fontSize: 12 }}>{u.email || '—'}</td>
-                      <td style={{ textAlign: 'right' }}>
-                        <button type="button" className="btn ghost" onClick={() => openUserDrawer(u)} disabled={!isAdmin}>
-                          Manage
-                        </button>
+                  {hierarchicalRows.length === 0 ? (
+                    <tr>
+                      <td colSpan={canShowManageBtn ? 5 : 4} style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
+                        No users found in this organisation yet.
                       </td>
                     </tr>
-                  ))}
+                  ) : (
+                    hierarchicalRows.map(({ user: u, indented, parentAdminName }) => {
+                      const uRoles = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role];
+                      const adm = !indented;
+                      return (
+                        <tr
+                          key={u.id}
+                          className="clickable-row"
+                          style={
+                            adm
+                              ? { background: 'rgba(232, 192, 122, 0.06)' }
+                              : undefined
+                          }
+                          title="Click to inspect user account & permissions"
+                          onClick={(e) => {
+                            if (isInteractiveTarget(e)) return;
+                            const permList = (u.permissions || '').split(',').map((p) => p.trim()).filter(Boolean);
+                            setDetail({
+                              title: u.username,
+                              subtitle: u.employee_name ? `Linked Employee: ${u.employee_name}` : 'System User Account',
+                              badge: !u.is_active
+                                ? { label: 'Deactivated', tone: 'danger' }
+                                : u.is_online
+                                ? { label: 'Online', tone: 'ok' }
+                                : { label: 'Active', tone: 'info' },
+                              description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
+                              fields: [
+                                { label: 'Username', value: u.username },
+                                { label: 'Roles', value: uRoles.join(', ') },
+                                ...(parentAdminName ? [{ label: 'Assigned Admin', value: parentAdminName }] : []),
+                                { label: 'Recovery Email', value: u.email || 'Not set' },
+                                { label: 'Linked Employee', value: u.employee_name || 'None' },
+                                { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
+                                { label: 'Online Status', value: u.is_online ? 'Online' : 'Offline' },
+                                {
+                                  label: 'Login / Logout Hours Policy',
+                                  value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
+                                },
+                                { label: `Authorized Screens (${permList.length})`, value: permList.join(', ') || 'None assigned', fullWidth: true },
+                              ],
+                              actions: canShowManageBtn ? [{ label: '⚙️ Manage User & Permissions', primary: true, onClick: () => openUserDrawer(u) }] : undefined,
+                            });
+                          }}
+                        >
+                          <td style={indented ? { paddingLeft: 36 } : undefined}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                              {indented ? (
+                                <span style={{ color: 'var(--teal)', fontWeight: 700, fontSize: 14 }}>↳</span>
+                              ) : (
+                                <span title="Organisation Admin" style={{ fontSize: 14 }}>👑</span>
+                              )}
+                              <div>
+                                <strong>{u.username}</strong>
+                                {u.employee_name && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{u.employee_name}</div>}
+                                {indented && parentAdminName && (
+                                  <div style={{ fontSize: 10.5, color: 'var(--muted)' }}>under {parentAdminName}</div>
+                                )}
+                              </div>
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                              {uRoles.map((rname) => (
+                                <span
+                                  key={rname}
+                                  className="pill"
+                                  style={{
+                                    background: `${getRoleColor(rname)}22`,
+                                    color: getRoleColor(rname),
+                                    border: `1px solid ${getRoleColor(rname)}66`,
+                                  }}
+                                >
+                                  {rname}
+                                </span>
+                              ))}
+                            </div>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}>
+                              {!u.is_active ? (
+                                <span className="pill danger">Deactivated</span>
+                              ) : u.must_change_password ? (
+                                <span className="pill warn">First Login Pending</span>
+                              ) : u.is_online ? (
+                                <span className="pill ok">Online</span>
+                              ) : (
+                                <span className="pill ghost">Active</span>
+                              )}
+                              {u.exempt_from_session_policy && (
+                                <span
+                                  className="pill"
+                                  title="Exempt from HR Daily Logout & Login Hours Policy"
+                                  style={{
+                                    background: 'rgba(92,189,185,0.16)',
+                                    color: 'var(--teal)',
+                                    border: '1px solid rgba(92,189,185,0.45)',
+                                    fontSize: 10,
+                                  }}
+                                >
+                                  🔓 Policy Exempt
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td style={{ color: 'var(--muted)', fontSize: 12 }}>{u.email || '—'}</td>
+                          {canShowManageBtn && (
+                            <td style={{ textAlign: 'right' }}>
+                              <button type="button" className="btn ghost" onClick={() => openUserDrawer(u)}>
+                                Manage
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
             </div>
@@ -829,50 +1409,59 @@ export default function SecurityRBACTab() {
         </>
       )}
 
-      {/* ==================== TAB 2: ROLES ==================== */}
-      {activeSubTab === 'roles' && (
+      {/* ==================== TAB 2: ROLES (Master Only) ==================== */}
+      {activeSubTab === 'roles' && isMaster && (
         <div className="card" style={{ padding: 20 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-            <h3>System Roles</h3>
-            {isAdmin && (
-              <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} onClick={() => openRoleModal(null)}>
-                + New Role
-              </button>
-            )}
+            <div>
+              <h3 style={{ margin: 0 }}>System Roles (Master Only)</h3>
+              <p style={{ margin: '4px 0 0', color: 'var(--muted)', fontSize: 12.5 }}>
+                Configure permissions, visible Dashboard cards, and drag-and-drop card flow order per role.
+              </p>
+            </div>
+            <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} onClick={() => openRoleModal(null)}>
+              + New Role
+            </button>
           </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 16 }}>
-            {roles.map((r) => (
-              <div key={r.id} className="card" style={{ padding: 16, borderTop: `3px solid ${r.color}` }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <strong>{r.name}</strong>
-                  <span className={`pill ${r.can_sign_in ? 'ok' : 'danger'}`}>
-                    {r.can_sign_in ? 'Sign-in On' : 'Suspended'}
-                  </span>
-                </div>
-                <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 12 }}>
-                  {r.user_count} user(s) · {r.default_permissions ? r.default_permissions.split(',').filter(Boolean).length : 0} tab(s)
-                </div>
-                {isAdmin && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: 16 }}>
+            {roles.map((r) => {
+              const rCards = Array.isArray(r.dashboard_cards) ? r.dashboard_cards : DEFAULT_DASHBOARD_CARDS;
+              return (
+                <div key={r.id} className="card" style={{ padding: 16, borderTop: `3px solid ${r.color}` }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                    <strong>{r.name}</strong>
+                    <span className={`pill ${r.can_sign_in ? 'ok' : 'danger'}`}>
+                      {r.can_sign_in ? 'Sign-in On' : 'Suspended'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>
+                    {r.user_count} user(s) · {r.default_permissions ? r.default_permissions.split(',').filter(Boolean).length : 0} tab(s) · {rCards.length} dashboard card(s)
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
+                    {rCards.map((cid, idx) => (
+                      <span key={cid} className="pill ghost" style={{ fontSize: 10.5 }}>
+                        {idx + 1}. {DASHBOARD_CARD_META[cid]?.icon} {DASHBOARD_CARD_META[cid]?.label || cid}
+                      </span>
+                    ))}
+                  </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button type="button" className="btn ghost" onClick={() => openRoleModal(r)}>Edit</button>
                     <button type="button" className="btn ghost" onClick={() => handleToggleRoleSignIn(r)}>
                       {r.can_sign_in ? 'Suspend Sign-in' : 'Enable Sign-in'}
                     </button>
-                    {!r.is_builtin && (
-                      <button type="button" className="btn ghost" style={{ color: '#ef4444' }} onClick={() => handleDeleteRole(r)}>
-                        Delete
-                      </button>
-                    )}
+                    <button type="button" className="btn ghost" style={{ color: '#ef4444' }} onClick={() => handleDeleteRole(r)}>
+                      Delete
+                    </button>
                   </div>
-                )}
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* ==================== TAB 3: POLICY ==================== */}
-      {activeSubTab === 'policy' && (
+      {/* ==================== TAB 3: POLICY (Master Only) ==================== */}
+      {activeSubTab === 'policy' && isMaster && (
         <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 20, alignItems: 'start' }}>
           <form className="card" style={{ padding: 20 }} onSubmit={handleSavePolicy}>
             <h3 style={{ marginBottom: 16 }}>Password &amp; Sign-in Policy</h3>
@@ -880,55 +1469,55 @@ export default function SecurityRBACTab() {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 16 }}>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Min Password Length</label>
-                <input type="number" min={4} max={64} value={policy.pw_min_length} onChange={(e) => setPolicy({ ...policy, pw_min_length: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" min={4} max={64} value={policy.pw_min_length} onChange={(e) => setPolicy({ ...policy, pw_min_length: Number(e.target.value) })} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Password Expiry (days, 0 = never)</label>
-                <input type="number" min={0} value={policy.pw_expiry_days} onChange={(e) => setPolicy({ ...policy, pw_expiry_days: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" min={0} value={policy.pw_expiry_days} onChange={(e) => setPolicy({ ...policy, pw_expiry_days: Number(e.target.value) })} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Max Failed Attempts Before Lockout</label>
-                <input type="number" min={1} value={policy.lockout_max_attempts} onChange={(e) => setPolicy({ ...policy, lockout_max_attempts: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" min={1} value={policy.lockout_max_attempts} onChange={(e) => setPolicy({ ...policy, lockout_max_attempts: Number(e.target.value) })} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Lockout Duration (minutes)</label>
-                <input type="number" min={1} value={policy.lockout_duration_minutes} onChange={(e) => setPolicy({ ...policy, lockout_duration_minutes: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" min={1} value={policy.lockout_duration_minutes} onChange={(e) => setPolicy({ ...policy, lockout_duration_minutes: Number(e.target.value) })} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Idle Sign-out (minutes, 0 = off)</label>
-                <input type="number" min={0} value={policy.idle_logout_timeout} onChange={(e) => setPolicy({ ...policy, idle_logout_timeout: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" min={0} value={policy.idle_logout_timeout} onChange={(e) => setPolicy({ ...policy, idle_logout_timeout: Number(e.target.value) })} />
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Attendance Work Hours / Day</label>
-                <input type="number" step="0.5" min={1} max={24} value={policy.standard_work_hours_per_day} onChange={(e) => setPolicy({ ...policy, standard_work_hours_per_day: Number(e.target.value) })} disabled={!isAdmin} />
+                <input type="number" step="0.5" min={1} max={24} value={policy.standard_work_hours_per_day} onChange={(e) => setPolicy({ ...policy, standard_work_hours_per_day: Number(e.target.value) })} />
               </div>
             </div>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_letter_number} onChange={(e) => setPolicy({ ...policy, pw_require_letter_number: e.target.checked })} disabled={!isAdmin} />
+                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_letter_number} onChange={(e) => setPolicy({ ...policy, pw_require_letter_number: e.target.checked })} />
                 <span>Require letters and numbers</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_mixed_case} onChange={(e) => setPolicy({ ...policy, pw_require_mixed_case: e.target.checked })} disabled={!isAdmin} />
+                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_mixed_case} onChange={(e) => setPolicy({ ...policy, pw_require_mixed_case: e.target.checked })} />
                 <span>Require uppercase and lowercase letters</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_symbol} onChange={(e) => setPolicy({ ...policy, pw_require_symbol: e.target.checked })} disabled={!isAdmin} />
+                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.pw_require_symbol} onChange={(e) => setPolicy({ ...policy, pw_require_symbol: e.target.checked })} />
                 <span>Require at least one symbol</span>
               </label>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.show_demo_accounts} onChange={(e) => setPolicy({ ...policy, show_demo_accounts: e.target.checked })} disabled={!isAdmin} />
+                <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={policy.show_demo_accounts} onChange={(e) => setPolicy({ ...policy, show_demo_accounts: e.target.checked })} />
                 <span>Show demo accounts on sign-in page</span>
               </label>
             </div>
 
             <div style={{ marginBottom: 16 }}>
               <label style={{ fontSize: 12, color: 'var(--muted)' }}>Sign-in Page Notice</label>
-              <textarea rows={2} style={{ width: '100%' }} value={policy.login_notice} onChange={(e) => setPolicy({ ...policy, login_notice: e.target.value })} placeholder="e.g. Authorized lab personnel only." disabled={!isAdmin} />
+              <textarea rows={2} style={{ width: '100%' }} value={policy.login_notice} onChange={(e) => setPolicy({ ...policy, login_notice: e.target.value })} placeholder="e.g. Authorized lab personnel only." />
             </div>
 
-            <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} disabled={!isAdmin || savingPolicy}>
+            <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} disabled={savingPolicy}>
               {savingPolicy ? 'Saving...' : 'Save Policy'}
             </button>
           </form>
@@ -952,12 +1541,115 @@ export default function SecurityRBACTab() {
         </div>
       )}
 
+      {/* ==================== MODAL: ADD / EDIT ORGANISATION (Master) ==================== */}
+      {orgModalOpen && createPortal(
+        <div
+          className="modal"
+          style={{ display: 'flex', position: 'fixed', inset: 0, zIndex: 9999, alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.65)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setOrgModalOpen(false); }}
+        >
+          <div className="modal-content glass-panel" style={{ maxWidth: 500, width: '92%', padding: 24, borderRadius: 16, position: 'relative' }}>
+            <span className="close" onClick={() => setOrgModalOpen(false)}>&times;</span>
+            <h2 style={{ margin: '0 0 6px' }}>{editingOrg ? `Edit Organisation — ${editingOrg.name}` : '+ Add New Organisation'}</h2>
+            <p style={{ margin: '0 0 16px', fontSize: 12.5, color: 'var(--muted)' }}>
+              Assign a Tier from the Tiers tab to set how many Admins and Users can be created for this organisation.
+            </p>
+            <form onSubmit={handleSaveOrg} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div>
+                <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>Name of Organisation</label>
+                <input type="text" required style={{ width: '100%' }} value={orgName} onChange={(e) => setOrgName(e.target.value)} placeholder="e.g. Helix Cairo Central Branch" />
+              </div>
+
+              <div>
+                <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 4 }}>Tier (synced with Tiers tab)</label>
+                {tiers.length === 0 ? (
+                  <div style={{ padding: 12, borderRadius: 8, background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.4)', fontSize: 12.5, color: '#fde68a' }}>
+                    No tiers exist yet. Please open the <strong>Tiers</strong> tab in the left panel and create a tier first.
+                  </div>
+                ) : (
+                  <select required style={{ width: '100%' }} value={orgTierId} onChange={(e) => setOrgTierId(e.target.value)}>
+                    <option value="">— Select Tier —</option>
+                    {tiers.map((ti) => (
+                      <option key={ti.id} value={ti.id}>
+                        {ti.name} — {ti.max_total_users} total ({ti.max_admins} admins / {ti.max_users} users)
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {selectedTierForOrgModal && (
+                  <div style={{ marginTop: 8, padding: 10, borderRadius: 8, background: 'rgba(92,189,185,0.09)', fontSize: 12, color: 'var(--teal)' }}>
+                    Authorised capacity: <strong>{selectedTierForOrgModal.max_total_users}</strong> total ·{' '}
+                    <strong>{selectedTierForOrgModal.max_admins}</strong> Admin(s) ·{' '}
+                    <strong>{selectedTierForOrgModal.max_users}</strong> Non-Admin User(s)
+                  </div>
+                )}
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 16, height: 16, margin: '2px 0 0 0', accentColor: 'var(--teal)' }}
+                  checked={orgAllowAdminManage}
+                  onChange={(e) => setOrgAllowAdminManage(e.target.checked)}
+                />
+                <span style={{ fontSize: 13 }}>
+                  Show &ldquo;Manage&rdquo; button to Organisation Admins
+                  <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
+                    Master controls whether this organisation&apos;s admins can create/manage staff users.
+                  </span>
+                </span>
+              </label>
+
+              {!editingOrg && (
+                <div style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+                  <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--text)', marginBottom: 8 }}>
+                    Initial Organisation Admin (Optional)
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div>
+                      <label style={{ fontSize: 11.5, color: 'var(--muted)' }}>Admin Username</label>
+                      <input type="text" style={{ width: '100%' }} value={orgInitAdminUsername} onChange={(e) => setOrgInitAdminUsername(e.target.value)} placeholder="e.g. cairo_admin" />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11.5, color: 'var(--muted)' }}>Admin Email</label>
+                      <input type="email" style={{ width: '100%' }} value={orgInitAdminEmail} onChange={(e) => setOrgInitAdminEmail(e.target.value)} placeholder="admin@lab.com" />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 6 }}>
+                <button type="button" className="btn ghost" onClick={() => setOrgModalOpen(false)}>Cancel</button>
+                <button
+                  type="submit"
+                  className="btn"
+                  disabled={savingOrg || tiers.length === 0}
+                  style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+                >
+                  {savingOrg ? 'Saving...' : editingOrg ? 'Save Organisation' : 'Save Organisation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* ==================== MODAL: CREATE USER ==================== */}
-      {showCreateModal && (
-        <div className="modal" style={{ display: 'block' }}>
-          <div className="modal-content glass-panel" style={{ maxWidth: 420 }}>
+      {showCreateModal && createPortal(
+        <div
+          className="modal"
+          style={{ display: 'flex', position: 'fixed', inset: 0, zIndex: 9999, alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.65)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setShowCreateModal(false); }}
+        >
+          <div className="modal-content glass-panel" style={{ maxWidth: 460, width: '92%', maxHeight: '88vh', overflowY: 'auto', position: 'relative' }}>
             <span className="close" onClick={() => setShowCreateModal(false)}>&times;</span>
-            <h2 style={{ marginBottom: 16 }}>New User Account</h2>
+            <h2 style={{ marginBottom: 14 }}>New User Account</h2>
+            {activeOrg && (
+              <div style={{ fontSize: 12, color: 'var(--teal)', marginBottom: 12, padding: '8px 10px', borderRadius: 8, background: 'rgba(92,189,185,0.09)' }}>
+                Organisation: <strong>{activeOrg.name}</strong> · Seats: <strong>{activeOrg.user_count}/{activeOrg.max_total_users}</strong> (Admins {activeOrg.admin_count}/{activeOrg.max_admins}, Staff {activeOrg.regular_user_count}/{activeOrg.max_users})
+              </div>
+            )}
             <form onSubmit={handleCreateUser} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Link HR Employee (optional)</label>
@@ -977,13 +1669,65 @@ export default function SecurityRBACTab() {
                 <input type="email" style={{ width: '100%' }} value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 12, color: 'var(--muted)' }}>Role</label>
-                <select style={{ width: '100%' }} value={newRole} onChange={(e) => setNewRole(e.target.value)}>
-                  {roles.map((r) => (
-                    <option key={r.id} value={r.name}>{r.name}</option>
-                  ))}
-                </select>
+                <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
+                  Choose Role(s) to Assign Permissions — synced with Roles tab
+                </label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border)' }}>
+                  {roles.map((r) => {
+                    const checked = newRoles.has(r.name);
+                    const permCount = r.default_permissions ? r.default_permissions.split(',').filter(Boolean).length : 0;
+                    return (
+                      <label
+                        key={r.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '6px 10px',
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          fontSize: 12.5,
+                          background: checked ? `${r.color}24` : 'rgba(255,255,255,0.03)',
+                          border: `1px solid ${checked ? r.color : 'var(--border)'}`,
+                          color: checked ? r.color : 'var(--text)',
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="checkbox"
+                            style={{ width: 15, height: 15, margin: 0, accentColor: r.color }}
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = new Set(newRoles);
+                              if (e.target.checked) next.add(r.name);
+                              else next.delete(r.name);
+                              setNewRoles(next);
+                            }}
+                          />
+                          <strong>{r.name}</strong>
+                        </span>
+                        <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                          {permCount} permission{permCount === 1 ? '' : 's'}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
+
+              {!newRoles.has('admin') && adminUsersAll.length > 0 && (
+                <div>
+                  <label style={{ fontSize: 12, color: 'var(--muted)' }}>Assigned Under Admin</label>
+                  <select style={{ width: '100%' }} value={newAssignedAdminId} onChange={(e) => setNewAssignedAdminId(e.target.value)}>
+                    <option value="">— Auto / Default Admin —</option>
+                    {adminUsersAll.map((a) => (
+                      <option key={a.id} value={a.id}>{a.username}{a.employee_name ? ` (${a.employee_name})` : ''}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
                 <input
                   type="checkbox"
@@ -999,34 +1743,85 @@ export default function SecurityRBACTab() {
                   </span>
                 </span>
               </label>
-              <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} disabled={creating}>
+              <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} disabled={creating}>
                 {creating ? 'Creating...' : 'Create & Generate Temp Password'}
               </button>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* ==================== MODAL: MANAGE USER ==================== */}
-      {editUser && (
-        <div className="modal" style={{ display: 'block' }}>
-          <div className="modal-content glass-panel" style={{ maxWidth: 460, maxHeight: '85vh', overflowY: 'auto' }}>
+      {editUser && createPortal(
+        <div
+          className="modal"
+          style={{ display: 'flex', position: 'fixed', inset: 0, zIndex: 9999, alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.65)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setEditUser(null); }}
+        >
+          <div className="modal-content glass-panel" style={{ maxWidth: 500, width: '92%', maxHeight: '88vh', overflowY: 'auto', position: 'relative' }}>
             <span className="close" onClick={() => setEditUser(null)}>&times;</span>
             <h2 style={{ marginBottom: 14 }}>Manage — {editUser.username}</h2>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 14 }}>
-              <div>
-                <label style={{ fontSize: 12, color: 'var(--muted)' }}>Role</label>
-                <select style={{ width: '100%' }} value={editRole} onChange={(e) => setEditRole(e.target.value)}>
-                  {roles.map((r) => (
-                    <option key={r.id} value={r.name}>{r.name}</option>
-                  ))}
-                </select>
+            <div style={{ marginBottom: 12 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
+                Assigned Role(s) — check one or more
+              </label>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border)' }}>
+                {roles.map((r) => {
+                  const checked = editRoles.has(r.name);
+                  return (
+                    <label
+                      key={r.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '5px 10px',
+                        borderRadius: 999,
+                        cursor: 'pointer',
+                        fontSize: 12.5,
+                        background: checked ? `${r.color}28` : 'rgba(255,255,255,0.04)',
+                        border: `1px solid ${checked ? r.color : 'var(--border)'}`,
+                        color: checked ? r.color : 'var(--text)',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        style={{ width: 14, height: 14, margin: 0, accentColor: r.color }}
+                        checked={checked}
+                        onChange={(e) => {
+                          const next = new Set(editRoles);
+                          if (e.target.checked) next.add(r.name);
+                          else next.delete(r.name);
+                          setEditRoles(next);
+                        }}
+                      />
+                      <span>{r.name}</span>
+                    </label>
+                  );
+                })}
               </div>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: !editRoles.has('admin') && adminUsersAll.length > 0 ? '1fr 1fr' : '1fr', gap: 10, marginBottom: 14 }}>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)' }}>Recovery Email</label>
                 <input type="email" style={{ width: '100%' }} value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
               </div>
+              {!editRoles.has('admin') && adminUsersAll.length > 0 && (
+                <div>
+                  <label style={{ fontSize: 12, color: 'var(--muted)' }}>Assigned Under Admin</label>
+                  <select style={{ width: '100%' }} value={editAssignedAdminId} onChange={(e) => setEditAssignedAdminId(e.target.value)}>
+                    <option value="">— None —</option>
+                    {adminUsersAll
+                      .filter((a) => a.id !== editUser.id)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>{a.username}</option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, cursor: 'pointer' }}>
@@ -1071,7 +1866,7 @@ export default function SecurityRBACTab() {
             </div>
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} onClick={handleSaveUser} disabled={savingUser}>
+              <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} onClick={handleSaveUser} disabled={savingUser}>
                 Save Changes
               </button>
               <button type="button" className="btn ghost" onClick={() => handleIssueTempPassword(editUser)}>
@@ -1084,20 +1879,25 @@ export default function SecurityRBACTab() {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* ==================== MODAL: CREATE / EDIT ROLE ==================== */}
-      {roleModalOpen && (
-        <div className="modal" style={{ display: 'block' }}>
-          <div className="modal-content glass-panel" style={{ maxWidth: 440, maxHeight: '85vh', overflowY: 'auto' }}>
+      {/* ==================== MODAL: CREATE / EDIT ROLE (Master Only) ==================== */}
+      {roleModalOpen && isMaster && createPortal(
+        <div
+          className="modal"
+          style={{ display: 'flex', position: 'fixed', inset: 0, zIndex: 9999, alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.65)' }}
+          onClick={(e) => { if (e.target === e.currentTarget) setRoleModalOpen(false); }}
+        >
+          <div className="modal-content glass-panel" style={{ maxWidth: 540, width: '94%', maxHeight: '90vh', overflowY: 'auto', position: 'relative' }}>
             <span className="close" onClick={() => setRoleModalOpen(false)}>&times;</span>
             <h2 style={{ marginBottom: 14 }}>{editingRole ? `Edit Role — ${editingRole.name}` : 'New Role'}</h2>
-            <form onSubmit={handleSaveRole} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <form onSubmit={handleSaveRole} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               <div style={{ display: 'flex', gap: 10 }}>
                 <div style={{ flex: 1 }}>
                   <label style={{ fontSize: 12, color: 'var(--muted)' }}>Role Name</label>
-                  <input type="text" required disabled={Boolean(editingRole?.is_builtin)} style={{ width: '100%' }} value={roleName} onChange={(e) => setRoleName(e.target.value)} />
+                  <input type="text" required style={{ width: '100%' }} value={roleName} onChange={(e) => setRoleName(e.target.value)} placeholder="e.g. tech, receptionist, admin" />
                 </div>
                 <div>
                   <label style={{ fontSize: 12, color: 'var(--muted)' }}>Color</label>
@@ -1110,7 +1910,84 @@ export default function SecurityRBACTab() {
                 <span>Allow users with this role to sign in</span>
               </label>
 
-              <h4 style={{ fontSize: 13 }}>Default Tabs</h4>
+              {/* Dashboard Cards Visibility & Drag-and-Drop Flow Order */}
+              <div style={{ padding: 12, borderRadius: 10, background: 'rgba(92,189,185,0.06)', border: '1px solid var(--border-strong)' }}>
+                <h4 style={{ margin: '0 0 4px', fontSize: 13.5, color: 'var(--teal)' }}>
+                  📊 Dashboard Cards &amp; Workflow Order (Drag &amp; Drop)
+                </h4>
+                <p style={{ margin: '0 0 10px', fontSize: 11.5, color: 'var(--muted)' }}>
+                  Check which Dashboard cards this role can see, and drag the cards to arrange their left-to-right flow.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {roleCardOrder.map((cardId, idx) => {
+                    const meta = DASHBOARD_CARD_META[cardId] || { label: cardId, icon: '📌', color: '#5cbdb9' };
+                    const enabled = roleCardEnabled.has(cardId);
+                    return (
+                      <div
+                        key={cardId}
+                        draggable
+                        onDragStart={() => setDragCardId(cardId)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={() => handleRoleCardDrop(cardId)}
+                        onDragEnd={() => setDragCardId(null)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 10,
+                          padding: '8px 12px',
+                          borderRadius: 8,
+                          background: dragCardId === cardId ? 'rgba(92,189,185,0.22)' : 'rgba(0,0,0,0.25)',
+                          border: `1px solid ${enabled ? meta.color + '66' : 'var(--border)'}`,
+                          opacity: enabled ? 1 : 0.55,
+                          cursor: 'grab',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                          <span style={{ color: 'var(--muted)', fontSize: 14, userSelect: 'none' }} title="Drag to reorder">⋮⋮</span>
+                          <input
+                            type="checkbox"
+                            checked={enabled}
+                            onChange={(e) => {
+                              const next = new Set(roleCardEnabled);
+                              if (e.target.checked) next.add(cardId);
+                              else next.delete(cardId);
+                              setRoleCardEnabled(next);
+                            }}
+                            style={{ width: 15, height: 15, margin: 0, accentColor: meta.color }}
+                          />
+                          <span style={{ fontSize: 13, fontWeight: 600 }}>
+                            {meta.icon} {meta.label}
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span style={{ fontSize: 11, color: 'var(--muted)', marginRight: 4 }}>#{idx + 1}</span>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            style={{ padding: '2px 7px', fontSize: 11 }}
+                            disabled={idx === 0}
+                            onClick={() => moveRoleCard(cardId, -1)}
+                          >
+                            ↑
+                          </button>
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            style={{ padding: '2px 7px', fontSize: 11 }}
+                            disabled={idx === roleCardOrder.length - 1}
+                            onClick={() => moveRoleCard(cardId, 1)}
+                          >
+                            ↓
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <h4 style={{ fontSize: 13, margin: '4px 0 0' }}>Default Tab &amp; Feature Permissions</h4>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {modalOptions.map((opt) => (
                   <label key={opt.key} style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer' }}>
@@ -1130,12 +2007,13 @@ export default function SecurityRBACTab() {
                 ))}
               </div>
 
-              <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} disabled={savingRole}>
+              <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} disabled={savingRole}>
                 {savingRole ? 'Saving...' : 'Save & Apply to Users'}
               </button>
             </form>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
       <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>

@@ -78,6 +78,7 @@ interface ShiftsResponse {
   current_username: string;
   next_shift_number: number;
   next_shift_started_at: string;
+  auto_day_close_time?: string;
   live_preview: LivePreview;
   shifts: ShiftCloseRecord[];
 }
@@ -425,6 +426,72 @@ export default function ShiftCloseSection({
   const shifts = data?.shifts || [];
   const currentUsername = (user?.username || data?.current_username || '').toLowerCase();
 
+  const [autoCloseTime, setAutoCloseTime] = useState('');
+  const [savingAutoClose, setSavingAutoClose] = useState(false);
+  const [closingDay, setClosingDay] = useState(false);
+
+  useEffect(() => {
+    if (data && typeof data.auto_day_close_time === 'string') {
+      setAutoCloseTime(data.auto_day_close_time);
+    }
+  }, [data?.auto_day_close_time]);
+
+  async function handleSaveAutoCloseTime() {
+    setSavingAutoClose(true);
+    try {
+      const res = await apiFetch('/api/day-close/shifts/auto-close-time', {
+        method: 'PUT',
+        body: JSON.stringify({ auto_day_close_time: autoCloseTime.trim() }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        window.showAlert(json.error || 'Failed to save auto close time.', 'error');
+        return;
+      }
+      window.showAlert(
+        json.auto_day_close_time
+          ? `Automatic Day Close scheduled daily at ${json.auto_day_close_time} (Cairo time).`
+          : 'Automatic Day Close disabled (manual only).',
+        'success'
+      );
+    } catch {
+      window.showAlert('Network error saving auto close time.', 'error');
+    } finally {
+      setSavingAutoClose(false);
+    }
+  }
+
+  async function handleManualCloseDay() {
+    const confirmMsg =
+      shifts.length > 0
+        ? `Close the day now? This will consolidate ${shifts.length} shift(s), compare total shifts vs system figures, archive them into an expandable Day Close card, and reset the active shifts section.`
+        : 'Close the day now with 0 shifts submitted? System totals, tests done, and referrals will be archived into a new Day Close card.';
+    if (!window.confirm(confirmMsg)) return;
+    setClosingDay(true);
+    try {
+      const res = await apiFetch('/api/day-close/shifts/close-day', {
+        method: 'POST',
+        body: JSON.stringify({ date }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        window.showAlert(json.error || 'Failed to close day.', 'error');
+        return;
+      }
+      window.showAlert(
+        `Day closed (${json.record?.closed_at || ''}) — active shifts reset and stored in Closed Days Archive!`,
+        'success'
+      );
+      await loadShifts();
+      window.dispatchEvent(new CustomEvent('lab:day-close-archived', { detail: { record: json.record } }));
+      window.dispatchEvent(new CustomEvent('lab:refresh-day-close'));
+    } catch {
+      window.showAlert('Network error while closing day.', 'error');
+    } finally {
+      setClosingDay(false);
+    }
+  }
+
   return (
     <div
       className="glass-panel"
@@ -436,7 +503,7 @@ export default function ShiftCloseSection({
           'linear-gradient(135deg, rgba(45, 212, 191, 0.08) 0%, rgba(14, 165, 233, 0.05) 50%, var(--subpanel-bg) 100%)',
       }}
     >
-      {/* HEADER WITH PROMINENT "CLOSE SHIFT" BUTTON */}
+      {/* HEADER WITH PROMINENT "CLOSE SHIFT" + ADMIN "CLOSE DAY" & AUTO-CLOSE TIME */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -444,32 +511,84 @@ export default function ShiftCloseSection({
               🔐 {t('shift_close.section_title', 'Shift Close & Handover')}
             </h3>
             <span className="pill info" style={{ fontSize: 11 }}>
-              {shifts.length} {t('shift_close.shifts_closed_count', 'Shift(s) Closed')} · {date}
+              {shifts.length} Active Shift(s) · {date}
             </span>
           </div>
           <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
             {t(
               'shift_close.section_desc',
-              'Close your shift when handing over to the next colleague. Enter drawer cash, Visa & Wallet amounts, compare against system totals, and explain any +ve / -ve difference.'
+              'Each closed shift accumulates here until Admin clicks "Close Day" (or the automatic end-of-day close runs), which summarizes all shifts vs system totals into an expandable archived card and resets this section.'
             )}
           </p>
         </div>
 
-        <button
-          type="button"
-          className="btn"
-          onClick={openNewShiftModal}
-          style={{
-            background: 'linear-gradient(135deg, var(--teal), #0284c7)',
-            color: '#04121d',
-            fontWeight: 800,
-            padding: '10px 20px',
-            fontSize: 13.5,
-            boxShadow: '0 8px 22px -10px var(--accent-glow)',
-          }}
-        >
-          🔒 {t('shift_close.close_shift_btn', 'Close Shift')}
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          {isAdmin && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '5px 10px',
+                borderRadius: 10,
+                background: 'rgba(0,0,0,0.22)',
+                border: '1px solid var(--border)',
+              }}
+              title="Set daily Cairo time for automatic system Day Close (leave empty for manual only)"
+            >
+              <span style={{ fontSize: 11.5, color: 'var(--muted)', whiteSpace: 'nowrap' }}>⏰ Auto Close Day:</span>
+              <input
+                type="time"
+                value={autoCloseTime}
+                onChange={(e) => setAutoCloseTime(e.target.value)}
+                style={{ width: 110, padding: '4px 6px', fontSize: 12, height: 30 }}
+              />
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={savingAutoClose}
+                onClick={handleSaveAutoCloseTime}
+                style={{ padding: '4px 10px', fontSize: 11.5 }}
+              >
+                {savingAutoClose ? '…' : 'Save'}
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="btn"
+            onClick={openNewShiftModal}
+            style={{
+              background: 'linear-gradient(135deg, var(--teal), #0284c7)',
+              color: '#04121d',
+              fontWeight: 800,
+              padding: '10px 18px',
+              fontSize: 13.5,
+              boxShadow: '0 8px 22px -10px var(--accent-glow)',
+            }}
+          >
+            🔒 {t('shift_close.close_shift_btn', 'Close Shift')}
+          </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              className="btn"
+              disabled={closingDay}
+              onClick={handleManualCloseDay}
+              style={{
+                background: 'linear-gradient(135deg, #f59e0b, #ea580c)',
+                color: '#04121d',
+                fontWeight: 800,
+                padding: '10px 18px',
+                fontSize: 13.5,
+              }}
+            >
+              {closingDay ? 'Closing Day…' : `📋 Close Day${shifts.length > 0 ? ` (${shifts.length})` : ''}`}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* SUBMITTED SHIFT SUMMARIES */}

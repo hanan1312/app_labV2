@@ -1585,17 +1585,43 @@
 
     // Load /static/translations.json into PHRASE_MAP as well so every key in translations.json
     // also acts as a fallback phrase translation for hardcoded text matching its EN value.
-    fetch('/static/translations.json')
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json) => {
-            if (json) {
-                ingestTranslationsJson(json);
-                if (getActiveLang() === 'AR') {
-                    applyArabicUiTranslations('AR', document.body);
+    // When running inside an offline cached popup, hydrate from localStorage with zero network requests.
+    const _AR_TRANS_CACHE_KEY = 'lab_cached_translations_json';
+    try {
+        const cachedRaw = localStorage.getItem(_AR_TRANS_CACHE_KEY);
+        if (cachedRaw) {
+            const cachedJson = JSON.parse(cachedRaw);
+            if (cachedJson) ingestTranslationsJson(cachedJson);
+        }
+    } catch {}
+
+    const _isLocalOrLan = (() => {
+        try {
+            const h = (window.location.hostname || '').toLowerCase();
+            if (!h || h === 'localhost' || h === '127.0.0.1' || h === '::1' || h.endsWith('.local')) return true;
+            if (/^10\./.test(h) || /^192\.168\./.test(h) || /^172\.(1[6-9]|2\d|3[01])\./.test(h)) return true;
+        } catch {}
+        return false;
+    })();
+    const _isOfflineCtx = Boolean(
+        window.__OFFLINE_RESULTS_ENTRY_MODE__ ||
+        (!_isLocalOrLan && typeof navigator !== 'undefined' && navigator.onLine === false) ||
+        (window.opener && !window.opener.closed && window.opener._offlineModeActive)
+    );
+    if (!_isOfflineCtx) {
+        fetch('/static/translations.json')
+            .then((r) => (r.ok ? r.json() : null))
+            .then((json) => {
+                if (json) {
+                    try { localStorage.setItem(_AR_TRANS_CACHE_KEY, JSON.stringify(json)); } catch {}
+                    ingestTranslationsJson(json);
+                    if (getActiveLang() === 'AR') {
+                        applyArabicUiTranslations('AR', document.body);
+                    }
                 }
-            }
-        })
-        .catch(() => {});
+            })
+            .catch(() => {});
+    }
 
     window.applyArabicUiTranslations = applyArabicUiTranslations;
     window.translateUiPhraseToAr = translateExactOrKeep;
