@@ -32,6 +32,7 @@ interface SecurityUser {
   id: number;
   username: string;
   email: string;
+  has_recovery_email?: boolean;
   role: string;
   roles?: string[];
   organization_id?: number | null;
@@ -76,6 +77,10 @@ interface ResetRequest {
   username: string;
   status: string;
   handled_by: string | null;
+  recovery_email?: string;
+  has_recovery_email?: boolean;
+  is_active?: boolean;
+  is_locked?: boolean;
   created_at: string;
 }
 
@@ -179,21 +184,27 @@ export default function SecurityRBACTab() {
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
 
-  // Create User Modal (Multi-role checkboxes + Assigned Admin)
+  // Create User Modal (Multi-role checkboxes + Assigned Admin + Optional Temp Password)
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [newEmpId, setNewEmpId] = useState('');
   const [newUsername, setNewUsername] = useState('');
   const [newEmail, setNewEmail] = useState('');
+  const [newUseTempPassword, setNewUseTempPassword] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [newConfirmPassword, setNewConfirmPassword] = useState('');
   const [newRoles, setNewRoles] = useState<Set<string>>(new Set(['user']));
   const [newAssignedAdminId, setNewAssignedAdminId] = useState<string>('');
   const [newExemptPolicy, setNewExemptPolicy] = useState(false);
   const [creating, setCreating] = useState(false);
 
-  // Edit User Modal (Multi-role checkboxes + Assigned Admin + Permissions)
+  // Edit User Modal (Username + Recovery Email + Multi-role checkboxes + Password Reset + Permissions)
   const [editUser, setEditUser] = useState<SecurityUser | null>(null);
+  const [editUsername, setEditUsername] = useState('');
   const [editRoles, setEditRoles] = useState<Set<string>>(new Set(['user']));
   const [editAssignedAdminId, setEditAssignedAdminId] = useState<string>('');
   const [editEmail, setEditEmail] = useState('');
+  const [editNewPassword, setEditNewPassword] = useState('');
+  const [editConfirmPassword, setEditConfirmPassword] = useState('');
   const [editActive, setEditActive] = useState(true);
   const [editExemptPolicy, setEditExemptPolicy] = useState(false);
   const [editPerms, setEditPerms] = useState<Set<string>>(new Set());
@@ -269,12 +280,16 @@ export default function SecurityRBACTab() {
       isMaster && typeof selectedOrgId === 'number'
         ? `/api/auth/users?organization_id=${selectedOrgId}`
         : '/api/auth/users';
+    const resetReqsUrl =
+      isMaster && typeof selectedOrgId === 'number'
+        ? `/api/auth/reset-requests?organization_id=${selectedOrgId}`
+        : '/api/auth/reset-requests';
 
     Promise.all([
       apiFetch(usersUrl).then((r) => (r.ok ? r.json() : Promise.reject())),
       isAdmin ? apiFetch('/api/auth/roles').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       apiFetch('/api/auth/policy').then((r) => (r.ok ? r.json() : DEFAULT_POLICY)),
-      isAdmin ? apiFetch('/api/auth/reset-requests').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
+      isAdmin ? apiFetch(resetReqsUrl).then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/hr/employees').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/auth/tiers').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/auth/organizations').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
@@ -449,6 +464,16 @@ export default function SecurityRBACTab() {
       window.showAlert('Please select at least one role.', 'error');
       return;
     }
+    if (!newUseTempPassword) {
+      if (!newPassword.trim()) {
+        window.showAlert('Please enter a password, or enable "Generate Temp Password".', 'error');
+        return;
+      }
+      if (newPassword !== newConfirmPassword) {
+        window.showAlert('Passwords do not match.', 'error');
+        return;
+      }
+    }
     setCreating(true);
     try {
       const res = await apiFetch('/api/auth/users', {
@@ -456,6 +481,8 @@ export default function SecurityRBACTab() {
         body: JSON.stringify({
           username: newUsername.trim(),
           email: newEmail.trim(),
+          use_temp_password: newUseTempPassword,
+          password: newUseTempPassword ? undefined : newPassword.trim(),
           roles: selectedRolesArr,
           role: selectedRolesArr.includes('admin') ? 'admin' : selectedRolesArr[0],
           organization_id: effectiveOrgId,
@@ -473,13 +500,24 @@ export default function SecurityRBACTab() {
       setNewEmpId('');
       setNewUsername('');
       setNewEmail('');
+      setNewUseTempPassword(false);
+      setNewPassword('');
+      setNewConfirmPassword('');
       setNewRoles(new Set(['user']));
       setNewAssignedAdminId('');
       setNewExemptPolicy(false);
-      window.alert(
-        `Account created: ${data.username}\n\nTemporary Password (shown once): ${data.temp_password}\n` +
-          (data.email_sent ? 'Credentials were also emailed to the user.' : 'Share this password with the user. They will be forced to change it on first login.')
-      );
+      if (data.is_temp_password && data.temp_password) {
+        window.alert(
+          `Account created: ${data.username}\n\nTemporary Password (shown once): ${data.temp_password}\n` +
+            (data.email_sent ? 'Credentials were also emailed to the user.' : 'Share this password with the user. They will be asked to change it on first login.')
+        );
+      } else {
+        window.showAlert(
+          `Account created for ${data.username}!` +
+            (data.recovery_email ? ` Recovery email: ${data.recovery_email}.` : ''),
+          'success'
+        );
+      }
       reload();
     } catch {
       window.showAlert('Failed to connect to server.', 'error');
@@ -491,10 +529,13 @@ export default function SecurityRBACTab() {
   function openUserDrawer(u: SecurityUser) {
     setModalOptions(getAvailablePermissionOptions());
     setEditUser(u);
+    setEditUsername(u.username || '');
     const uRoles = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role || 'user'];
     setEditRoles(new Set(uRoles));
     setEditAssignedAdminId(u.assigned_admin_id ? String(u.assigned_admin_id) : '');
     setEditEmail(u.email || '');
+    setEditNewPassword('');
+    setEditConfirmPassword('');
     setEditActive(u.is_active);
     setEditExemptPolicy(Boolean(u.exempt_from_session_policy));
     setEditPerms(new Set(u.permissions ? u.permissions.split(',').filter(Boolean) : []));
@@ -512,27 +553,36 @@ export default function SecurityRBACTab() {
       window.showAlert('Select at least one role for this user.', 'error');
       return;
     }
+    if (editNewPassword.trim() && editNewPassword !== editConfirmPassword) {
+      window.showAlert('New passwords do not match.', 'error');
+      return;
+    }
     setSavingUser(true);
     try {
-      const [uRes, pRes] = await Promise.all([
-        apiFetch(`/api/auth/users/${editUser.id}`, {
-          method: 'PUT',
-          body: JSON.stringify({
-            roles: selectedRolesArr,
-            role: selectedRolesArr.includes('admin') ? 'admin' : selectedRolesArr[0],
-            assigned_admin_id: selectedRolesArr.includes('admin') ? null : (editAssignedAdminId ? Number(editAssignedAdminId) : null),
-            email: editEmail,
-            is_active: editActive,
-            exempt_from_session_policy: editExemptPolicy,
-          }),
+      const userPutReq = apiFetch(`/api/auth/users/${editUser.id}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          username: editUsername.trim(),
+          roles: selectedRolesArr,
+          role: selectedRolesArr.includes('admin') ? 'admin' : selectedRolesArr[0],
+          assigned_admin_id: selectedRolesArr.includes('admin') ? null : (editAssignedAdminId ? Number(editAssignedAdminId) : null),
+          email: editEmail.trim(),
+          is_active: editActive,
+          exempt_from_session_policy: editExemptPolicy,
+          apply_role_permissions: !canShowManageBtn,
+          new_password: editNewPassword.trim() || undefined,
         }),
-        apiFetch(`/api/auth/users/${editUser.id}/permissions`, {
-          method: 'PUT',
-          body: JSON.stringify({ permissions: [...editPerms].join(',') }),
-        }),
-      ]);
+      });
+      const permPutReq = canShowManageBtn
+        ? apiFetch(`/api/auth/users/${editUser.id}/permissions`, {
+            method: 'PUT',
+            body: JSON.stringify({ permissions: [...editPerms].join(',') }),
+          })
+        : Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
+
+      const [uRes, pRes] = await Promise.all([userPutReq, permPutReq]);
       if (!uRes.ok || !pRes.ok) {
-        const errJ = await uRes.json().catch(() => ({}));
+        const errJ = await (!uRes.ok ? uRes : pRes).json().catch(() => ({}));
         window.showAlert(errJ.error || 'Failed to update user.', 'error');
         return;
       }
@@ -546,6 +596,23 @@ export default function SecurityRBACTab() {
     }
   }
 
+  async function handleToggleUserActive(u: SecurityUser) {
+    const nextActive = !u.is_active;
+    const verb = nextActive ? 'Activate' : 'Deactivate';
+    if (!window.confirm(`${verb} account "${u.username}"?`)) return;
+    const res = await apiFetch(`/api/auth/users/${u.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ is_active: nextActive }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      window.showAlert(data.error || `Failed to ${verb.toLowerCase()} user.`, 'error');
+      return;
+    }
+    window.showAlert(`User ${u.username} ${nextActive ? 'activated' : 'deactivated'}.`, nextActive ? 'success' : 'warn');
+    reload();
+  }
+
   async function handleIssueTempPassword(u: SecurityUser) {
     if (!window.confirm(`Issue a new temporary password for ${u.username}?`)) return;
     const res = await apiFetch(`/api/auth/users/${u.id}`, {
@@ -556,16 +623,21 @@ export default function SecurityRBACTab() {
     if (res.ok && data.temp_password) {
       window.alert(`New temporary password for ${u.username}:\n\n${data.temp_password}\n\nThey must change it on next login.`);
       reload();
+    } else if (!res.ok) {
+      window.showAlert(data.error || 'Failed to issue temporary password.', 'error');
     }
   }
 
   async function handleDeleteUser(u: SecurityUser) {
-    if (!window.confirm(`Delete user ${u.username}?`)) return;
+    if (!window.confirm(`Delete user "${u.username}" permanently? This cannot be undone.`)) return;
     const res = await apiFetch(`/api/auth/users/${u.id}`, { method: 'DELETE' });
+    const data = await res.json().catch(() => ({}));
     if (res.ok) {
       window.showAlert('User deleted.', 'success');
       setEditUser(null);
       reload();
+    } else {
+      window.showAlert(data.error || 'Failed to delete user.', 'error');
     }
   }
 
@@ -582,18 +654,29 @@ export default function SecurityRBACTab() {
     }
   }
 
-  async function handleSetTempPassword(req: ResetRequest) {
-    const customPw = window.prompt(`Temporary password for ${req.username} (leave blank to auto-generate):`);
+  async function handleSetRecoveryPassword(req: ResetRequest, isTemp: boolean) {
+    const promptMsg = isTemp
+      ? `Optional temporary password for ${req.username} (leave blank to auto-generate):`
+      : `Enter a new password for ${req.username} (user can sign in directly without forced reset):`;
+    const customPw = window.prompt(promptMsg);
     if (customPw === null) return;
+    if (!isTemp && !customPw.trim()) {
+      window.showAlert('Please enter a password.', 'error');
+      return;
+    }
     setHandlingReqId(req.id);
     try {
       const res = await apiFetch(`/api/auth/reset-requests/${req.id}/temp-password`, {
         method: 'POST',
-        body: JSON.stringify({ temp_password: customPw.trim() }),
+        body: JSON.stringify({ temp_password: customPw.trim(), is_temp: isTemp }),
       });
       const data = await res.json();
       if (res.ok) {
-        window.alert(`Temporary password for ${req.username}:\n\n${data.temp_password}`);
+        if (isTemp) {
+          window.alert(`Temporary password for ${req.username}:\n\n${data.temp_password}\n\nThe user will be asked to change it on first login.`);
+        } else {
+          window.showAlert(`Password updated and account unlocked for ${req.username}.`, 'success');
+        }
         reload();
       } else {
         window.showAlert(data.error || 'Failed', 'error');
@@ -1033,7 +1116,9 @@ export default function SecurityRBACTab() {
                   },
                   description: activeOrg
                     ? `Seat quota governed by Tier "${activeOrg.tier_name}" (Admins: ${activeOrg.admin_count}/${activeOrg.max_admins}, Staff: ${activeOrg.regular_user_count}/${activeOrg.max_users}).`
-                    : 'All staff accounts configured in the lab system (excluding hidden master accounts).',
+                    : isMaster
+                      ? 'All staff accounts configured in the lab system (excluding hidden master accounts).'
+                      : 'All staff accounts configured in the lab system.',
                   fields: [
                     { label: 'Created Users', value: String(users.length) },
                     ...(activeOrg
@@ -1217,6 +1302,9 @@ export default function SecurityRBACTab() {
                     const defaultNonAdmin = roles.find((r) => r.name.toLowerCase() !== 'admin')?.name || roles[0]?.name || 'user';
                     setNewRoles(new Set([defaultNonAdmin]));
                     setNewAssignedAdminId(adminUsersAll[0] ? String(adminUsersAll[0].id) : '');
+                    setNewUseTempPassword(false);
+                    setNewPassword('');
+                    setNewConfirmPassword('');
                     setShowCreateModal(true);
                   }}
                 >
@@ -1233,13 +1321,13 @@ export default function SecurityRBACTab() {
                     <th>Roles</th>
                     <th>Status</th>
                     <th>Recovery Email</th>
-                    {canShowManageBtn && <th style={{ textAlign: 'right' }}>Action</th>}
+                    {isAdmin && <th style={{ textAlign: 'right' }}>Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {hierarchicalRows.length === 0 ? (
                     <tr>
-                      <td colSpan={canShowManageBtn ? 5 : 4} style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
+                      <td colSpan={isAdmin ? 5 : 4} style={{ textAlign: 'center', padding: 24, color: 'var(--muted)' }}>
                         No users found in this organisation yet.
                       </td>
                     </tr>
@@ -1247,6 +1335,10 @@ export default function SecurityRBACTab() {
                     hierarchicalRows.map(({ user: u, indented, parentAdminName }) => {
                       const uRoles = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role];
                       const adm = !indented;
+                      const isSelf = Boolean(currentUser && String(currentUser.id) === String(u.id));
+                      const canEditThisUser = isMaster || (!adm && isAdmin) || (canShowManageBtn && isAdmin);
+                      const canDeleteThisUser = !isSelf && (isMaster || (!adm && isAdmin));
+                      const canToggleActive = !isSelf && canEditThisUser;
                       return (
                         <tr
                           key={u.id}
@@ -1283,7 +1375,9 @@ export default function SecurityRBACTab() {
                                 },
                                 { label: `Authorized Screens (${permList.length})`, value: permList.join(', ') || 'None assigned', fullWidth: true },
                               ],
-                              actions: canShowManageBtn ? [{ label: '⚙️ Manage User & Permissions', primary: true, onClick: () => openUserDrawer(u) }] : undefined,
+                                actions: canEditThisUser
+                                ? [{ label: canShowManageBtn ? '⚙️ Manage User & Permissions' : '✏️ Edit User', primary: true, onClick: () => openUserDrawer(u) }]
+                                : undefined,
                             });
                           }}
                         >
@@ -1348,11 +1442,44 @@ export default function SecurityRBACTab() {
                             </div>
                           </td>
                           <td style={{ color: 'var(--muted)', fontSize: 12 }}>{u.email || '—'}</td>
-                          {canShowManageBtn && (
-                            <td style={{ textAlign: 'right' }}>
-                              <button type="button" className="btn ghost" onClick={() => openUserDrawer(u)}>
-                                Manage
-                              </button>
+                          {isAdmin && (
+                            <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                              <div style={{ display: 'inline-flex', gap: 6, alignItems: 'center', justifyContent: 'flex-end' }}>
+                                {canEditThisUser && (
+                                  <button
+                                    type="button"
+                                    className="btn ghost"
+                                    style={{ padding: '5px 10px', fontSize: 12 }}
+                                    onClick={() => openUserDrawer(u)}
+                                  >
+                                    {canShowManageBtn ? 'Edit / Manage' : 'Edit'}
+                                  </button>
+                                )}
+                                {canToggleActive && (
+                                  <button
+                                    type="button"
+                                    className="btn ghost"
+                                    style={{
+                                      padding: '5px 10px',
+                                      fontSize: 12,
+                                      color: u.is_active ? 'var(--warn)' : 'var(--ok)',
+                                    }}
+                                    onClick={() => handleToggleUserActive(u)}
+                                  >
+                                    {u.is_active ? 'Deactivate' : 'Activate'}
+                                  </button>
+                                )}
+                                {canDeleteThisUser && (
+                                  <button
+                                    type="button"
+                                    className="btn ghost"
+                                    style={{ padding: '5px 10px', fontSize: 12, color: '#ef4444' }}
+                                    onClick={() => handleDeleteUser(u)}
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           )}
                         </tr>
@@ -1366,12 +1493,16 @@ export default function SecurityRBACTab() {
 
           {isAdmin && (
             <div className="card" style={{ padding: 20, marginTop: 20 }}>
-              <h3 style={{ marginBottom: 12 }}>Password Recovery Requests</h3>
+              <h3 style={{ marginBottom: 4 }}>Account Recovery Requests</h3>
+              <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>
+                When a user cannot sign in, they can ask you for recovery or use their assigned recovery email.
+              </p>
               <div className="table-container glass-panel">
                 <table style={{ width: '100%' }}>
                   <thead>
                     <tr>
                       <th>Username</th>
+                      <th>Recovery Email</th>
                       <th>Status</th>
                       <th>Requested At</th>
                       <th style={{ textAlign: 'right' }}>Action</th>
@@ -1380,22 +1511,53 @@ export default function SecurityRBACTab() {
                   <tbody>
                     {resetRequests.length === 0 ? (
                       <tr>
-                        <td colSpan={4} style={{ textAlign: 'center', padding: 16, color: 'var(--muted)' }}>
-                          No password recovery requests.
+                        <td colSpan={5} style={{ textAlign: 'center', padding: 16, color: 'var(--muted)' }}>
+                          No account recovery requests.
                         </td>
                       </tr>
                     ) : (
                       resetRequests.map((req) => (
                         <tr key={req.id}>
-                          <td><strong>{req.username}</strong></td>
+                          <td>
+                            <strong>{req.username}</strong>
+                            {req.is_locked && <span className="pill danger" style={{ marginLeft: 6, fontSize: 10 }}>Locked</span>}
+                            {req.is_active === false && <span className="pill danger" style={{ marginLeft: 6, fontSize: 10 }}>Deactivated</span>}
+                          </td>
+                          <td style={{ color: 'var(--muted)', fontSize: 12 }}>
+                            {req.recovery_email || <span style={{ opacity: 0.7 }}>Not assigned</span>}
+                          </td>
                           <td><span className={`pill ${req.status === 'pending' ? 'warn' : 'ok'}`}>{req.status}</span></td>
-                          <td style={{ color: 'var(--muted)' }}>{req.created_at}</td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button type="button" className="btn ghost" onClick={() => handleSendResetEmail(req)} disabled={handlingReqId === req.id}>
+                          <td style={{ color: 'var(--muted)', fontSize: 12 }}>{req.created_at}</td>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <button
+                              type="button"
+                              className="btn ghost"
+                              style={{ padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => handleSendResetEmail(req)}
+                              disabled={handlingReqId === req.id || !req.has_recovery_email}
+                              title={req.has_recovery_email ? `Send reset link to ${req.recovery_email}` : 'No recovery email assigned to this user'}
+                            >
                               Send Reset Email
                             </button>
-                            <button type="button" className="btn ghost" style={{ marginLeft: 8 }} onClick={() => handleSetTempPassword(req)} disabled={handlingReqId === req.id}>
-                              Set Temp Password
+                            <button
+                              type="button"
+                              className="btn ghost"
+                              style={{ marginLeft: 6, padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => handleSetRecoveryPassword(req, false)}
+                              disabled={handlingReqId === req.id}
+                              title="Set a direct password and unlock account"
+                            >
+                              Set Password
+                            </button>
+                            <button
+                              type="button"
+                              className="btn ghost"
+                              style={{ marginLeft: 6, padding: '5px 10px', fontSize: 12 }}
+                              onClick={() => handleSetRecoveryPassword(req, true)}
+                              disabled={handlingReqId === req.id}
+                              title="Issue an optional temporary password (user must change on next login)"
+                            >
+                              Temp Password
                             </button>
                           </td>
                         </tr>
@@ -1665,8 +1827,87 @@ export default function SecurityRBACTab() {
                 <input type="text" required style={{ width: '100%' }} value={newUsername} onChange={(e) => setNewUsername(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 12, color: 'var(--muted)' }}>Recovery Email</label>
-                <input type="email" style={{ width: '100%' }} value={newEmail} onChange={(e) => setNewEmail(e.target.value)} />
+                <label style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  Recovery Email (optional — enables email recovery if user cannot log in)
+                </label>
+                <input
+                  type="email"
+                  placeholder="e.g. staff@lab.com"
+                  style={{ width: '100%' }}
+                  value={newEmail}
+                  onChange={(e) => setNewEmail(e.target.value)}
+                />
+              </div>
+
+              <div style={{ padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)' }}>
+                <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 8 }}>
+                  Password Setup
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginBottom: 10 }}>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      borderColor: !newUseTempPassword ? 'var(--teal)' : 'var(--border)',
+                      background: !newUseTempPassword ? 'rgba(92,189,185,0.18)' : 'transparent',
+                      color: !newUseTempPassword ? 'var(--teal)' : 'var(--muted)',
+                    }}
+                    onClick={() => setNewUseTempPassword(false)}
+                  >
+                    🔑 Set Password
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    style={{
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontWeight: 700,
+                      borderColor: newUseTempPassword ? 'var(--gold)' : 'var(--border)',
+                      background: newUseTempPassword ? 'rgba(232,192,122,0.16)' : 'transparent',
+                      color: newUseTempPassword ? 'var(--gold)' : 'var(--muted)',
+                    }}
+                    onClick={() => setNewUseTempPassword(true)}
+                  >
+                    ⏱️ Temp Password (Optional)
+                  </button>
+                </div>
+
+                {!newUseTempPassword ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                    <div>
+                      <label style={{ fontSize: 11, color: 'var(--muted)' }}>Password (min {policy.pw_min_length} chars)</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={policy.pw_min_length}
+                        placeholder="Enter password"
+                        style={{ width: '100%' }}
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, color: 'var(--muted)' }}>Confirm Password</label>
+                      <input
+                        type="password"
+                        required
+                        minLength={policy.pw_min_length}
+                        placeholder="Re-enter password"
+                        style={{ width: '100%' }}
+                        value={newConfirmPassword}
+                        onChange={(e) => setNewConfirmPassword(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.45 }}>
+                    A random one-time temporary password will be generated and shown once. The user will be asked to choose their own password on first login.
+                  </div>
+                )}
               </div>
               <div>
                 <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
@@ -1738,13 +1979,15 @@ export default function SecurityRBACTab() {
                 />
                 <span style={{ fontSize: 13 }}>
                   Exempt from Daily Logout / Login Hours Policy
-                  <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
-                    Master account is always exempt; all other users follow HR hours unless checked.
-                  </span>
+                  {isMaster && (
+                    <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
+                      Master account is always exempt; all other users follow HR hours unless checked.
+                    </span>
+                  )}
                 </span>
               </label>
               <button type="submit" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} disabled={creating}>
-                {creating ? 'Creating...' : 'Create & Generate Temp Password'}
+                {creating ? 'Creating...' : newUseTempPassword ? 'Create & Generate Temp Password' : 'Create User'}
               </button>
             </form>
           </div>
@@ -1761,7 +2004,17 @@ export default function SecurityRBACTab() {
         >
           <div className="modal-content glass-panel" style={{ maxWidth: 500, width: '92%', maxHeight: '88vh', overflowY: 'auto', position: 'relative' }}>
             <span className="close" onClick={() => setEditUser(null)}>&times;</span>
-            <h2 style={{ marginBottom: 14 }}>Manage — {editUser.username}</h2>
+            <h2 style={{ marginBottom: 14 }}>Edit User — {editUser.username}</h2>
+
+            <div style={{ marginBottom: 12 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)' }}>Username (lab_ prefix auto-added)</label>
+              <input
+                type="text"
+                style={{ width: '100%' }}
+                value={editUsername}
+                onChange={(e) => setEditUsername(e.target.value)}
+              />
+            </div>
 
             <div style={{ marginBottom: 12 }}>
               <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
@@ -1825,7 +2078,13 @@ export default function SecurityRBACTab() {
             </div>
 
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, cursor: 'pointer' }}>
-              <input type="checkbox" style={{ width: 16, height: 16, margin: 0 }} checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
+              <input
+                type="checkbox"
+                style={{ width: 16, height: 16, margin: 0 }}
+                checked={editActive}
+                disabled={Boolean(currentUser && String(currentUser.id) === String(editUser.id))}
+                onChange={(e) => setEditActive(e.target.checked)}
+              />
               <span>Account Active (uncheck to deactivate)</span>
             </label>
 
@@ -1840,39 +2099,67 @@ export default function SecurityRBACTab() {
               <span>
                 <span>Exempt from Daily Logout / Login Hours Policy</span>
                 <span style={{ display: 'block', fontSize: 11, color: 'var(--muted)' }}>
-                  Allow this user to stay signed in and log in outside HR scheduled hours (master account is always exempt).
+                  {isMaster
+                    ? 'Allow this user to stay signed in and log in outside HR scheduled hours (master account is always exempt).'
+                    : 'Allow this user to stay signed in and log in outside HR scheduled hours.'}
                 </span>
               </span>
             </label>
 
-            <h4 style={{ marginBottom: 8, fontSize: 13 }}>Tab Permissions</h4>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-              {modalOptions.map((opt) => (
-                <label key={opt.key} style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={editPerms.has(opt.key)}
-                    onChange={(e) => {
-                      const next = new Set(editPerms);
-                      if (e.target.checked) next.add(opt.key);
-                      else next.delete(opt.key);
-                      setEditPerms(next);
-                    }}
-                    style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
-                  />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
+            <div style={{ padding: 10, borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', marginBottom: 14 }}>
+              <label style={{ fontSize: 12, color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
+                Set New Password (optional — leave blank to keep current)
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input
+                  type="password"
+                  placeholder="New password"
+                  style={{ width: '100%' }}
+                  value={editNewPassword}
+                  onChange={(e) => setEditNewPassword(e.target.value)}
+                />
+                <input
+                  type="password"
+                  placeholder="Confirm password"
+                  style={{ width: '100%' }}
+                  value={editConfirmPassword}
+                  onChange={(e) => setEditConfirmPassword(e.target.value)}
+                />
+              </div>
             </div>
+
+            {canShowManageBtn && (
+              <>
+                <h4 style={{ marginBottom: 8, fontSize: 13 }}>Tab Permissions</h4>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
+                  {modalOptions.map((opt) => (
+                    <label key={opt.key} style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={editPerms.has(opt.key)}
+                        onChange={(e) => {
+                          const next = new Set(editPerms);
+                          if (e.target.checked) next.add(opt.key);
+                          else next.delete(opt.key);
+                          setEditPerms(next);
+                        }}
+                        style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
+                      />
+                      <span>{opt.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </>
+            )}
 
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn" style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }} onClick={handleSaveUser} disabled={savingUser}>
                 Save Changes
               </button>
               <button type="button" className="btn ghost" onClick={() => handleIssueTempPassword(editUser)}>
-                Issue Temp Password
+                Issue Temp Password (Optional)
               </button>
-              {editUser.role !== 'lab_master' && (
+              {editUser.role !== 'lab_master' && !(currentUser && String(currentUser.id) === String(editUser.id)) && (isMaster || !isUserAdmin(editUser)) && (
                 <button type="button" className="btn ghost" style={{ color: '#ef4444' }} onClick={() => handleDeleteUser(editUser)}>
                   Delete
                 </button>

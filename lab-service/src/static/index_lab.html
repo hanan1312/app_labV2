@@ -138,6 +138,10 @@
                                         <span>🔒</span>
                                         <span>Security &amp; Users</span>
                                     </button>
+                                    <button type="button" id="topbar-change-password-btn" class="topbar-menu-item" onclick="openChangePasswordModal()">
+                                        <span>🔑</span>
+                                        <span>Change Password</span>
+                                    </button>
                                     <button type="button" class="topbar-menu-item topbar-menu-logout" onclick="logout()">
                                         <span>🚪</span>
                                         <span>Logout</span>
@@ -380,39 +384,33 @@
                     </div>
                 </div>
             
-                <div id="receipt-modal" class="modal">
-                    <div class="modal-content" style="max-width: 450px; background: #fff; color: #000; border-radius: 8px; text-align: center; font-family: monospace;">
-                        <h2 style="margin-top: 10px; margin-bottom: 5px; color: #000;" data-i18n="receipt.title">OFFICIAL RECEIPT</h2>
-                        <p style="margin-bottom: 20px; font-size: 12px; color: #666;" data-i18n="receipt.subtitle">Medicio PathLabs</p>
-                        
-                        <div style="text-align: left; border-bottom: 1px dashed #ccc; padding-bottom: 10px; margin-bottom: 10px; font-size: 14px;">
-                            <p><strong data-i18n="receipt.patient">Patient:</strong> <span id="rec-name"></span></p>
-                            <p><strong data-i18n="receipt.pt_id">Pt ID:</strong> <span id="rec-pid"></span></p>
-                            <p><strong data-i18n="receipt.trans_id">Trans ID:</strong> <span id="rec-tid"></span></p>
-                            <p><strong data-i18n="receipt.date">Date:</strong> <span id="rec-date"></span></p>
-                        </div>
-            
-                        <table style="width: 100%; text-align: left; margin-bottom: 15px; font-size: 14px;">
-                            <thead>
-                                <tr style="border-bottom: 1px solid #000;">
-                                    <th data-i18n="receipt.test">Test</th>
-                                    <th style="text-align: right;" data-i18n="receipt.price">Price</th>
-                                </tr>
-                            </thead>
-                            <tbody id="rec-table-body"></tbody>
-                        </table>
-            
-                        <div style="text-align: right; font-size: 14px; border-top: 1px dashed #ccc; padding-top: 10px;">
-                            <p><span data-i18n="receipt.subtotal">Subtotal</span>: <span id="rec-subtotal"></span> EGP</p>
-                            <p><span data-i18n="receipt.discount">Discount</span>: <span id="rec-discount"></span>%</p>
-                            <p id="rec-fraction-discount-row" style="display: none;"><span data-i18n="receipt.fraction_discount">Fraction Discount</span>: -<span id="rec-fraction-discount"></span> EGP</p>
-                            <p><span data-i18n="receipt.method">Method</span>: <span id="rec-method"></span></p>
-                            <p id="rec-due-row" style="display: none;">Total Due: <span id="rec-due"></span> EGP</p>
-                            <h3 style="margin-top: 10px;"><span data-i18n="receipt.total_paid">TOTAL PAID:</span> <span id="rec-total"></span> EGP</h3>
-                            <p id="rec-remaining-row" style="display: none; color: #c0392b; font-weight: bold;">🚩 Remaining: <span id="rec-remaining"></span> EGP</p>
-                        </div>
-                        
-                        <button class="btn" style="margin-top: 25px; width: 100%; background: #000; color: #fff;" onclick="closeReceiptModal()" data-i18n="receipt.close">Close Window</button>
+                <!-- Change Own Password Modal (accessible to any user from the gear menu) -->
+                <div id="change-password-modal" class="modal">
+                    <div class="modal-content glass-panel" style="max-width: 420px;">
+                        <span class="close" onclick="closeChangePasswordModal()">&times;</span>
+                        <h2 style="margin-bottom: 6px;">🔑 Change Password</h2>
+                        <p style="font-size: 12.5px; color: var(--muted); margin-bottom: 16px;">
+                            Enter your current password and choose a new password for your account.
+                        </p>
+                        <div id="change-pw-error" style="display: none; padding: 10px 12px; border-radius: 8px; background: rgba(239, 107, 107, 0.14); border: 1px solid rgba(239, 107, 107, 0.4); color: #fca5a5; font-size: 12.5px; margin-bottom: 12px;"></div>
+                        <form id="change-own-password-form" onsubmit="submitChangeOwnPassword(event)" style="display: flex; flex-direction: column; gap: 12px;">
+                            <div>
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px;">Current Password</label>
+                                <input type="password" id="own-pw-current" required autocomplete="current-password" style="width: 100%;" placeholder="Enter current password">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px;">New Password</label>
+                                <input type="password" id="own-pw-new" required minlength="6" autocomplete="new-password" style="width: 100%;" placeholder="Enter new password">
+                            </div>
+                            <div>
+                                <label style="font-size: 12px; color: var(--muted); display: block; margin-bottom: 4px;">Confirm New Password</label>
+                                <input type="password" id="own-pw-confirm" required minlength="6" autocomplete="new-password" style="width: 100%;" placeholder="Re-enter new password">
+                            </div>
+                            <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px;">
+                                <button type="button" class="btn ghost" onclick="closeChangePasswordModal()">Cancel</button>
+                                <button type="submit" id="own-pw-submit-btn" class="btn" style="background: var(--teal); color: #04121d; font-weight: 700;">Update Password</button>
+                            </div>
+                        </form>
                     </div>
                 </div>
 
@@ -471,16 +469,53 @@
                      TestListTab's own "Parameters" button. -->
                 <!-- panels-modal (Test Panels CRUD) migrated to React — now rendered inline by
                      frontend-lab/src/islands/TestListTab, alongside the Add/Edit Test modal. -->
-                <div id="post-payment-modal" class="modal">
-                    <div class="modal-content glass-panel" style="max-width: 400px; text-align: center;">
-                        <span class="close" onclick="document.getElementById('post-payment-modal').style.display='none'">&times;</span>
-                        <div style="font-size: 40px; margin-bottom: 10px;">✅</div>
-                        <h2 style="color: var(--text); margin-bottom: 10px;" data-i18n="modals.transaction_complete">Transaction Complete</h2>
-                        <p style="color: var(--muted); margin-bottom: 25px;" data-i18n="modals.next_action">Select your next action for this patient.</p>
-                        
-                        <button class="btn" style="width: 100%; margin-bottom: 15px; background: var(--teal); color: #000;" onclick="printReceipt()">🖨️ <span data-i18n="modals.print_receipt">Print Financial Receipt</span></button>
-                        <button class="btn" style="width: 100%; margin-bottom: 15px; background: #3b82f6; color: white; border: none;" onclick="printBarcodes()">🏷️ <span data-i18n="modals.print_barcodes">Print Sample Barcodes</span></button>
-                        <button class="btn" style="width: 100%; background: #e8c07a; color: black; border: none;" onclick="printSamplingSheet()">📄 <span data-i18n="modals.print_sampling_sheet">Print Sampling Details Sheet</span></button>
+                <div id="post-payment-modal" class="modal" data-no-back="true">
+                    <div class="post-payment-layout">
+                        <div class="modal-content glass-panel post-payment-card">
+                            <span class="close" onclick="closePostPaymentModal()">&times;</span>
+                            <div style="font-size: 40px; margin-bottom: 10px;">✅</div>
+                            <h2 style="color: var(--text); margin-bottom: 10px;" data-i18n="modals.transaction_complete">Transaction Complete</h2>
+                            <p style="color: var(--muted); margin-bottom: 24px;" data-i18n="modals.next_action">Select your next action for this patient.</p>
+
+                            <button class="btn" style="width: 100%; margin-bottom: 12px; background: var(--teal); color: #000;" onclick="printReceipt()">🖨️ <span data-i18n="modals.print_receipt">Print Financial Receipt</span></button>
+                            <button class="btn" style="width: 100%; margin-bottom: 12px; background: #3b82f6; color: white; border: none;" onclick="printBarcodes()">🏷️ <span data-i18n="modals.print_barcodes">Print Sample Barcodes</span></button>
+                            <button class="btn" style="width: 100%; margin-bottom: 16px; background: #e8c07a; color: black; border: none;" onclick="printSamplingSheet()">📄 <span data-i18n="modals.print_sampling_sheet">Print Sampling Details Sheet</span></button>
+                            <button class="btn ghost" style="width: 100%;" onclick="closePostPaymentModal()" data-i18n="receipt.close">Close Window</button>
+                        </div>
+
+                        <div id="post-payment-receipt-card" class="modal-content post-payment-receipt-card">
+                            <div id="receipt-printable-area">
+                                <h2 style="margin-top: 4px; margin-bottom: 4px; color: #000;" data-i18n="receipt.title">OFFICIAL RECEIPT</h2>
+                                <p style="margin-bottom: 18px; font-size: 12px; color: #666;" data-i18n="receipt.subtitle">Medicio PathLabs</p>
+
+                                <div style="text-align: left; border-bottom: 1px dashed #ccc; padding-bottom: 10px; margin-bottom: 10px; font-size: 13.5px;">
+                                    <p><strong data-i18n="receipt.patient">Patient:</strong> <span id="rec-name"></span></p>
+                                    <p><strong data-i18n="receipt.pt_id">Pt ID:</strong> <span id="rec-pid"></span></p>
+                                    <p><strong data-i18n="receipt.trans_id">Trans ID:</strong> <span id="rec-tid"></span></p>
+                                    <p><strong data-i18n="receipt.date">Date:</strong> <span id="rec-date"></span></p>
+                                </div>
+
+                                <table style="width: 100%; text-align: left; margin-bottom: 14px; font-size: 13.5px; color: #000;">
+                                    <thead>
+                                        <tr style="border-bottom: 1px solid #000;">
+                                            <th style="color: #000;" data-i18n="receipt.test">Test</th>
+                                            <th style="text-align: right; color: #000;" data-i18n="receipt.price">Price</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="rec-table-body"></tbody>
+                                </table>
+
+                                <div style="text-align: right; font-size: 13.5px; border-top: 1px dashed #ccc; padding-top: 10px;">
+                                    <p><span data-i18n="receipt.subtotal">Subtotal</span>: <span id="rec-subtotal"></span> EGP</p>
+                                    <p><span data-i18n="receipt.discount">Discount</span>: <span id="rec-discount"></span>%</p>
+                                    <p id="rec-fraction-discount-row" style="display: none;"><span data-i18n="receipt.fraction_discount">Fraction Discount</span>: -<span id="rec-fraction-discount"></span> EGP</p>
+                                    <p><span data-i18n="receipt.method">Method</span>: <span id="rec-method"></span></p>
+                                    <p id="rec-due-row" style="display: none;">Total Due: <span id="rec-due"></span> EGP</p>
+                                    <h3 style="margin-top: 10px; color: #000;"><span data-i18n="receipt.total_paid">TOTAL PAID:</span> <span id="rec-total"></span> EGP</h3>
+                                    <p id="rec-remaining-row" style="display: none; color: #c0392b; font-weight: bold;">🚩 Remaining: <span id="rec-remaining"></span> EGP</p>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
                 <div id="alert-container"></div>

@@ -333,7 +333,7 @@
                         <input type="checkbox" id="remember-me"> Remember me
                     </label>
                     <a href="#" id="forgot-password-link" style="color: var(--gold); text-decoration: none;">
-                        Forgot Password?
+                        Can't log in / Recovery?
                     </a>
                 </div>
 
@@ -355,16 +355,39 @@
         </div>
     </div>
 
-    <!-- Forgot Password Modal -->
+    <!-- Account Recovery Modal -->
     <div id="forgot-modal" class="modal-backdrop">
-        <div class="login-container" style="max-width: 360px;">
-            <h2 style="color: var(--text); margin-bottom: 8px; font-size: 1.2rem;">Account Recovery</h2>
-            <p style="color: var(--muted); font-size: 0.8rem; margin-bottom: 16px;">
-                Enter your username to notify the administrator.
+        <div class="login-container" style="max-width: 400px;">
+            <h2 style="color: var(--text); margin-bottom: 6px; font-size: 1.2rem;">Account Recovery</h2>
+            <p style="color: var(--muted); font-size: 0.8rem; margin-bottom: 14px;">
+                Can't sign in? Request recovery from your administrator, or use the recovery email assigned to your account.
             </p>
+            <div id="forgot-modal-alert"></div>
             <div class="form-group">
                 <label for="forgot-username">Username</label>
                 <input type="text" id="forgot-username" placeholder="e.g. lab_john">
+            </div>
+            <div class="form-group" style="margin-bottom: 14px;">
+                <label>Recovery Method</label>
+                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px;">
+                    <label id="recovery-opt-admin" style="display:flex; align-items:center; gap:6px; padding:9px 10px; border-radius:9px; border:1px solid var(--gold); background:rgba(232,192,122,0.12); cursor:pointer; font-size:0.78rem; text-transform:none; letter-spacing:0; color:var(--text); margin:0;">
+                        <input type="radio" name="recovery-method" value="admin" checked style="width:auto; margin:0; accent-color:var(--gold);">
+                        <span>👤 Ask Admin</span>
+                    </label>
+                    <label id="recovery-opt-email" style="display:flex; align-items:center; gap:6px; padding:9px 10px; border-radius:9px; border:1px solid rgba(255,255,255,0.14); background:rgba(255,255,255,0.03); cursor:pointer; font-size:0.78rem; text-transform:none; letter-spacing:0; color:var(--text); margin:0;">
+                        <input type="radio" name="recovery-method" value="email" style="width:auto; margin:0; accent-color:var(--gold);">
+                        <span>✉️ Recovery Email</span>
+                    </label>
+                </div>
+            </div>
+            <div class="form-group" id="forgot-reason-group">
+                <label for="forgot-reason">Reason (optional)</label>
+                <select id="forgot-reason" style="width:100%; padding:10px 12px; border:1px solid rgba(255,255,255,0.12); background:rgba(0,0,0,0.3); color:var(--text); border-radius:10px; font-size:0.86rem;">
+                    <option value="Forgot password">Forgot password</option>
+                    <option value="Account locked">Account locked</option>
+                    <option value="Account deactivated">Account deactivated</option>
+                    <option value="Cannot sign in">Cannot sign in / other issue</option>
+                </select>
             </div>
             <button type="button" class="btn btn-primary" id="forgot-submit-btn">Send Recovery Request</button>
             <button type="button" class="btn" id="forgot-cancel-btn" style="background: transparent; color: var(--muted);">Cancel</button>
@@ -576,7 +599,18 @@
                     const targetUrl = data.redirect_url || (data.user && data.user.role_slug ? `/${data.user.role_slug}` : '/');
                     setTimeout(() => { window.location.href = targetUrl; }, 800);
                 } else {
-                    showAlert(data.error || data.message || 'Login failed', 'error');
+                    const errMsg = data.error || data.message || 'Login failed';
+                    showAlert(
+                        `${errMsg}<div style="margin-top:6px;"><a href="#" id="inline-recovery-link" style="color: var(--gold); text-decoration: underline; font-size: 0.8rem;">Need help logging in? Request Account Recovery</a></div>`,
+                        'error'
+                    );
+                    const inlineLink = document.getElementById('inline-recovery-link');
+                    if (inlineLink) {
+                        inlineLink.addEventListener('click', (ev) => {
+                            ev.preventDefault();
+                            openRecoveryModal();
+                        });
+                    }
                     if (response.status === 429 && data.locked_seconds) {
                         startLockoutCountdown(data.locked_seconds);
                     }
@@ -647,31 +681,80 @@
             }
         });
 
-        // --- Forgot Password Modal ---
+        // --- Account Recovery Modal ---
+        function updateRecoveryMethodUI() {
+            const method = document.querySelector('input[name="recovery-method"]:checked')?.value || 'admin';
+            const optAdmin = document.getElementById('recovery-opt-admin');
+            const optEmail = document.getElementById('recovery-opt-email');
+            const reasonGroup = document.getElementById('forgot-reason-group');
+            const submitBtn = document.getElementById('forgot-submit-btn');
+            if (optAdmin && optEmail) {
+                optAdmin.style.borderColor = method === 'admin' ? 'var(--gold)' : 'rgba(255,255,255,0.14)';
+                optAdmin.style.background = method === 'admin' ? 'rgba(232,192,122,0.12)' : 'rgba(255,255,255,0.03)';
+                optEmail.style.borderColor = method === 'email' ? 'var(--gold)' : 'rgba(255,255,255,0.14)';
+                optEmail.style.background = method === 'email' ? 'rgba(232,192,122,0.12)' : 'rgba(255,255,255,0.03)';
+            }
+            if (reasonGroup) reasonGroup.style.display = method === 'admin' ? 'block' : 'none';
+            if (submitBtn) {
+                submitBtn.textContent = method === 'email' ? 'Send Recovery Email' : 'Ask Administrator for Recovery';
+            }
+        }
+
+        function openRecoveryModal() {
+            document.getElementById('forgot-username').value = document.getElementById('username').value;
+            document.getElementById('forgot-modal-alert').innerHTML = '';
+            const adminRadio = document.querySelector('input[name="recovery-method"][value="admin"]');
+            if (adminRadio) adminRadio.checked = true;
+            updateRecoveryMethodUI();
+            document.getElementById('forgot-modal').style.display = 'flex';
+        }
+
+        document.querySelectorAll('input[name="recovery-method"]').forEach((r) => {
+            r.addEventListener('change', () => {
+                document.getElementById('forgot-modal-alert').innerHTML = '';
+                updateRecoveryMethodUI();
+            });
+        });
+
         document.getElementById('forgot-password-link').addEventListener('click', (e) => {
             e.preventDefault();
-            document.getElementById('forgot-username').value = document.getElementById('username').value;
-            document.getElementById('forgot-modal').style.display = 'flex';
+            openRecoveryModal();
         });
         document.getElementById('forgot-cancel-btn').addEventListener('click', () => {
             document.getElementById('forgot-modal').style.display = 'none';
         });
         document.getElementById('forgot-submit-btn').addEventListener('click', async () => {
             const username = document.getElementById('forgot-username').value.trim();
-            if (!username) return;
+            const method = document.querySelector('input[name="recovery-method"]:checked')?.value || 'admin';
+            const reason = (document.getElementById('forgot-reason')?.value || '').trim();
+            const modalAlert = document.getElementById('forgot-modal-alert');
+            if (!username) {
+                modalAlert.innerHTML = '<div class="alert alert-error">Please enter your username first.</div>';
+                return;
+            }
             const btn = document.getElementById('forgot-submit-btn');
             btn.disabled = true;
+            modalAlert.innerHTML = '';
             try {
                 const res = await fetch('/api/auth/forgot-password', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username })
+                    body: JSON.stringify({ username, method, reason })
                 });
                 const data = await res.json();
+                if (!res.ok && data.no_recovery_email) {
+                    modalAlert.innerHTML = `<div class="alert alert-error">${data.error}</div>`;
+                    const adminRadio = document.querySelector('input[name="recovery-method"][value="admin"]');
+                    if (adminRadio) {
+                        adminRadio.checked = true;
+                        updateRecoveryMethodUI();
+                    }
+                    return;
+                }
                 document.getElementById('forgot-modal').style.display = 'none';
-                showAlert(data.message || 'Recovery request sent.', res.ok ? 'success' : 'error');
+                showAlert(data.message || data.error || 'Recovery request sent.', res.ok ? 'success' : 'error');
             } catch {
-                showAlert('Network error. Please try again.', 'error');
+                modalAlert.innerHTML = '<div class="alert alert-error">Network error. Please try again.</div>';
             } finally {
                 btn.disabled = false;
             }

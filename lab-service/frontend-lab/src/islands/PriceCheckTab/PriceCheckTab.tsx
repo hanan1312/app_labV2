@@ -22,6 +22,7 @@ export default function PriceCheckTab() {
   // hides it from the list — same rationale as priceCheckSelectedTests in the original.
   const [selected, setSelected] = useState<Record<string, number>>({});
   const [discount, setDiscount] = useState(0);
+  const [fractionDiscount, setFractionDiscount] = useState('0');
 
   useEffect(() => {
     apiFetch('/api/tests')
@@ -56,11 +57,15 @@ export default function PriceCheckTab() {
     setSelected({});
     setSearch('');
     setDiscount(0);
+    setFractionDiscount('0');
   }
 
   const selectedNames = Object.keys(selected);
   const subtotal = selectedNames.reduce((sum, name) => sum + (selected[name] || 0), 0);
-  const total = subtotal - (subtotal * discount) / 100;
+  const afterPercent = subtotal - (subtotal * discount) / 100;
+  const rawFraction = Math.max(0, parseFloat(fractionDiscount) || 0);
+  const appliedFraction = Math.min(afterPercent, rawFraction);
+  const total = Math.max(0, Math.round((afterPercent - appliedFraction) * 100) / 100);
 
   return (
     <>
@@ -190,6 +195,30 @@ export default function PriceCheckTab() {
             ))}
           </select>
         </div>
+        <div style={{ width: 185 }}>
+          <label
+            htmlFor="price-check-fraction-discount"
+            style={{
+              fontSize: 12,
+              textTransform: 'uppercase',
+              color: 'var(--muted)',
+              marginBottom: 6,
+              display: 'block',
+            }}
+          >
+            {t('checkout.fraction_discount', 'Fraction Discount (EGP)')}
+          </label>
+          <input
+            id="price-check-fraction-discount"
+            type="number"
+            min="0"
+            step="0.01"
+            placeholder="0.00"
+            value={fractionDiscount}
+            onChange={(e) => setFractionDiscount(e.target.value)}
+            style={{ width: '100%' }}
+          />
+        </div>
         <div style={{ textAlign: 'right' }}>
           <div style={{ fontSize: 12, textTransform: 'uppercase', color: 'var(--muted)' }}>
             {t('price_check.total_price', 'Total Price')}
@@ -197,6 +226,13 @@ export default function PriceCheckTab() {
           <div style={{ fontSize: 30, fontWeight: 'bold', color: 'var(--ok)' }}>
             {total.toFixed(2)} EGP
           </div>
+          {(discount > 0 || appliedFraction > 0) && (
+            <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+              {discount > 0 ? `-${discount}%` : ''}
+              {discount > 0 && appliedFraction > 0 ? ' · ' : ''}
+              {appliedFraction > 0 ? `-${appliedFraction.toFixed(2)} EGP fraction` : ''}
+            </div>
+          )}
         </div>
       </div>
     </>

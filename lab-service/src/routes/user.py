@@ -4,7 +4,7 @@ import json
 import time
 from functools import wraps
 from flask import Blueprint, request, jsonify, session, current_app
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from src.models.user import (
     User, Employee, db, PasswordResetRequest, AdminNotification, Role,
     Tier, Organization, DEFAULT_DASHBOARD_CARDS,
@@ -112,6 +112,35 @@ def _get_acting_db_user():
         return db.session.get(User, int(uid))
     except Exception:
         return None
+
+
+def _is_placeholder_email(email):
+    val = (email or '').strip().lower()
+    if not val or '@' not in val:
+        return True
+    return val.endswith('@medicio-lab.com') or val.endswith('@local.com') or val.endswith('@master.local')
+
+
+def _real_recovery_email(user, emp=None):
+    cand = (emp.email if emp and emp.email else '') or ''
+    if not _is_placeholder_email(cand):
+        return cand.strip()
+    cand2 = (user.email if user and user.email else '') or ''
+    return '' if _is_placeholder_email(cand2) else cand2.strip()
+
+
+def _can_acting_admin_edit_target(acting, target):
+    """Master can edit any non-master user; Org Admins can always edit/deactivate/delete non-admin staff in their org."""
+    if is_session_master():
+        return True, None
+    if _is_master_user(target):
+        return False, 'Forbidden'
+    if acting and acting.organization_id and target.organization_id != acting.organization_id:
+        return False, 'Forbidden: user belongs to another organisation.'
+    if target.is_admin() and acting and target.id != acting.id:
+        if not _can_acting_admin_manage_org_users(target.organization_id):
+            return False, 'Master has disabled managing other Admins in this organisation.'
+    return True, None
 
 
 def _can_acting_admin_manage_org_users(target_org_id=None):
@@ -641,10 +670,12 @@ def get_settings_users():
             and (now_ts - pres.get('last_seen', 0)) <= PRESENCE_TIMEOUT_SECONDS
         )
         roles_list = u.get_roles_list()
+        rec_email = _real_recovery_email(u, emp)
         result.append({
             'id': u.id,
             'username': u.username,
-            'email': (emp.email if emp and emp.email else u.email) or '',
+            'email': rec_email,
+            'has_recovery_email': bool(rec_email),
             'role': u.role,
             'roles': roles_list,
             'organization_id': u.organization_id,
@@ -731,8 +762,28 @@ def add_settings_user():
     else:
         assigned_admin_id = None
 
-    temp_pw = (data.get('password') or '').strip() or secrets.token_urlsafe(8)
+    if 'use_temp_password' in data:
+        use_temp_password = bool(data.get('use_temp_password'))
+    else:
+        use_temp_password = not bool((data.get('password') or '').strip())
+
+    raw_pw = (data.get('password') or '').strip()
+    if use_temp_password:
+        chosen_pw = raw_pw or secrets.token_urlsafe(8)
+        must_change = True
+    else:
+        if not raw_pw:
+            return jsonify({'error': 'Password is required unless "Generate temporary password" is enabled.'}), 400
+        pw_err = validate_password_against_policy(raw_pw)
+        if pw_err:
+            return jsonify({'error': pw_err}), 400
+        chosen_pw = raw_pw
+        must_change = bool(data.get('must_change_password', False))
+
     recovery_email = (data.get('email') or '').strip()
+    if recovery_email and User.query.filter(db.func.lower(User.email) == recovery_email.lower()).first():
+        return jsonify({'error': f"Recovery email '{recovery_email}' is already assigned to another account."}), 400
+
     employee_id = data.get('employee_id')
 
     new_user = User(
@@ -745,9 +796,9 @@ def add_settings_user():
         employee_id=int(employee_id) if employee_id else None,
         is_active=True,
         exempt_from_session_policy=bool(data.get('exempt_from_session_policy', False)),
-        must_change_password=True,
+        must_change_password=must_change,
     )
-    new_user.set_password(temp_pw)
+    new_user.set_password(chosen_pw)
     db.session.add(new_user)
     db.session.commit()
 
@@ -765,20 +816,30 @@ def add_settings_user():
     email_sent = False
     if recovery_email and is_email_configured():
         try:
-            send_email(
-                recovery_email,
-                "Your Lab Account Credentials",
-                f"Hello,\n\nYour account has been created.\nUsername: {final_username}\nTemporary Password: {temp_pw}\n\nYou will be asked to set a new password on first login."
-            )
+            if use_temp_password:
+                body = (
+                    f"Hello,\n\nYour account has been created.\n"
+                    f"Username: {final_username}\nTemporary Password: {chosen_pw}\n\n"
+                    f"You will be asked to set a new password on first login."
+                )
+            else:
+                body = (
+                    f"Hello,\n\nYour lab account '{final_username}' has been created and this email address "
+                    f"has been assigned as your account recovery email.\n"
+                    f"Please obtain your password from your administrator to sign in."
+                )
+            send_email(recovery_email, "Your Lab Account Credentials", body)
             email_sent = True
         except Exception as e:
-            print(f"Failed to email temp password to {recovery_email}: {e}")
+            print(f"Failed to email account notification to {recovery_email}: {e}")
 
     return jsonify({
         'success': True,
         'id': new_user.id,
         'username': final_username,
-        'temp_password': temp_pw,
+        'is_temp_password': use_temp_password,
+        'temp_password': chosen_pw if use_temp_password else None,
+        'recovery_email': recovery_email,
         'email_sent': email_sent,
         'message': f'User {final_username} created.',
     }), 201
@@ -786,7 +847,7 @@ def add_settings_user():
 @user_bp.route('/users/<int:user_id>', methods=['PUT'])
 @admin_required
 def update_settings_user(user_id):
-    """Update a user's roles, assigned admin, recovery email, active state, or issue a new temp password."""
+    """Update a user's username, roles, assigned admin, recovery email, active state, or password."""
     db.session.bind = current_app.lab_engine
     user = db.session.get(User, user_id)
     if not user:
@@ -795,17 +856,31 @@ def update_settings_user(user_id):
         return jsonify({'error': 'Forbidden'}), 403
 
     acting = _get_acting_db_user()
-    if not is_session_master():
-        if acting and acting.organization_id and user.organization_id != acting.organization_id:
-            return jsonify({'error': 'Forbidden: user belongs to another organisation.'}), 403
-        if not _can_acting_admin_manage_org_users(user.organization_id):
-            return jsonify({'error': 'Master has disabled the Manage Users feature for Admins in this organisation.'}), 403
+    can_edit, edit_err = _can_acting_admin_edit_target(acting, user)
+    if not can_edit:
+        return jsonify({'error': edit_err}), 403
 
     data = request.get_json() or {}
     target_org_id = user.organization_id
     if is_session_master() and 'organization_id' in data:
         oid = data.get('organization_id')
         target_org_id = int(oid) if oid not in (None, '', 0, '0') else None
+
+    if 'username' in data and not _is_master_user(user):
+        raw_u = (data.get('username') or '').strip().lower()
+        if raw_u:
+            new_uname = raw_u if raw_u.startswith('lab_') else f"lab_{raw_u}"
+            if new_uname != user.username:
+                if User.query.filter(db.func.lower(User.username) == new_uname.lower(), User.id != user.id).first():
+                    return jsonify({'error': f"Username '{new_uname}' already exists."}), 400
+                old_uname = user.username
+                user.username = new_uname
+                if _is_placeholder_email(user.email):
+                    user.email = f"{new_uname}@medicio-lab.com"
+                if user.employee_id:
+                    emp = db.session.get(Employee, user.employee_id)
+                    if emp and emp.username == old_uname:
+                        emp.username = new_uname
 
     new_roles_list = None
     if 'roles' in data and isinstance(data['roles'], list) and data['roles']:
@@ -827,7 +902,10 @@ def update_settings_user(user_id):
         user.roles_csv = ','.join(new_roles_list)
         if new_is_admin:
             user.assigned_admin_id = None
-        if data.get('apply_role_permissions'):
+        should_sync_role_perms = bool(data.get('apply_role_permissions')) or (
+            not is_session_master() and not _can_acting_admin_manage_org_users(target_org_id)
+        )
+        if should_sync_role_perms:
             role_objs = Role.query.filter(Role.name.in_(new_roles_list)).all()
             merged = []
             for robj in role_objs:
@@ -835,6 +913,8 @@ def update_settings_user(user_id):
                     pt = p.strip()
                     if pt and pt not in merged:
                         merged.append(pt)
+            if not is_session_master():
+                merged = [p for p in merged if p != 'whatsapp_pairing']
             if merged:
                 sync_user_permissions(user, ','.join(merged))
 
@@ -851,60 +931,140 @@ def update_settings_user(user_id):
     if 'email' in data:
         new_email = (data['email'] or '').strip()
         if new_email:
+            if User.query.filter(db.func.lower(User.email) == new_email.lower(), User.id != user.id).first():
+                return jsonify({'error': f"Recovery email '{new_email}' is already assigned to another account."}), 400
             user.email = new_email
             if user.employee_id:
                 emp = db.session.get(Employee, user.employee_id)
                 if emp:
                     emp.email = new_email
+        else:
+            user.email = f"{user.username}@medicio-lab.com"
 
     if 'is_active' in data and not _is_master_user(user):
-        user.is_active = bool(data['is_active'])
+        new_active = bool(data['is_active'])
+        if not new_active and acting and acting.id == user.id:
+            return jsonify({'error': 'You cannot deactivate your own account.'}), 400
+        user.is_active = new_active
+        if new_active:
+            user.failed_login_attempts = 0
+            user.locked_until = None
+            _clear_failed_login(user.username)
 
     if 'exempt_from_session_policy' in data and not _is_master_user(user):
         user.exempt_from_session_policy = bool(data['exempt_from_session_policy'])
 
     issued_temp_pw = None
+    password_updated = False
     if data.get('issue_temp_password'):
         issued_temp_pw = secrets.token_urlsafe(8)
         user.set_password(issued_temp_pw)
         user.must_change_password = True
         user.failed_login_attempts = 0
         user.locked_until = None
+        _clear_failed_login(user.username)
+        password_updated = True
+    elif (data.get('new_password') or '').strip():
+        new_pw = (data.get('new_password') or '').strip()
+        pw_err = validate_password_against_policy(new_pw)
+        if pw_err:
+            return jsonify({'error': pw_err}), 400
+        user.set_password(new_pw)
+        user.must_change_password = bool(data.get('must_change_password', False))
+        user.failed_login_attempts = 0
+        user.locked_until = None
+        _clear_failed_login(user.username)
+        password_updated = True
 
     db.session.commit()
-    return jsonify({'success': True, 'temp_password': issued_temp_pw})
+    return jsonify({'success': True, 'temp_password': issued_temp_pw, 'password_updated': password_updated})
 
 
 @user_bp.route('/users/<int:user_id>', methods=['DELETE'])
 @admin_required
 def delete_settings_user(user_id):
-    """Delete a user from the Settings tab."""
+    """Delete a user from Security & Users."""
     db.session.bind = current_app.lab_engine
 
-    user = User.query.get(user_id)
+    user = db.session.get(User, user_id)
     if not user or _is_master_user(user):
         return jsonify({'error': 'Cannot delete this user'}), 403
 
+    acting = _get_acting_db_user()
+    if acting and acting.id == user.id:
+        return jsonify({'error': 'You cannot delete your own account.'}), 400
+
+    can_edit, edit_err = _can_acting_admin_edit_target(acting, user)
+    if not can_edit:
+        return jsonify({'error': edit_err}), 403
+
+    if not is_session_master() and user.is_admin():
+        return jsonify({'error': 'Only Master can delete another Admin account.'}), 403
+
+    UserPermission.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    PasswordResetRequest.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    for emp in Employee.query.filter_by(username=user.username).all():
+        emp.username = None
     db.session.delete(user)
     db.session.commit()
     return jsonify({'success': True})
 
-# 1. User clicks "Forgot Password" on login.html
+# 1. User clicks "Can't log in / Account Recovery" on login.html
 @user_bp.route('/forgot-password', methods=['POST'])
 def forgot_password():
     data = request.get_json() or {}
-    username = (data.get('username') or '').strip().lower()
-    if not username:
+    raw_username = (data.get('username') or '').strip().lower()
+    method = (data.get('method') or 'admin').strip().lower()
+    reason = (data.get('reason') or '').strip()[:200]
+    if not raw_username:
         return jsonify({'error': 'Username is required'}), 400
 
-    db.session.bind = current_app.lab_engine if username.startswith('lab_') else current_app.clinic_engine
-    user = db.session.query(User).filter_by(username=username).first()
+    is_clinic = raw_username.startswith('clnc_')
+    db.session.bind = current_app.clinic_engine if is_clinic else current_app.lab_engine
+    user = db.session.query(User).filter_by(username=raw_username).first()
+    if not user and not is_clinic and not raw_username.startswith('lab_'):
+        user = db.session.query(User).filter_by(username=f"lab_{raw_username}").first()
 
-    # Always return a generic success message so attackers can't enumerate usernames
-    if user:
-        req = PasswordResetRequest(user_id=user.id, username=user.username, status='pending')
+    if method == 'email':
+        emp = db.session.get(Employee, user.employee_id) if (user and user.employee_id) else None
+        rec_email = _real_recovery_email(user, emp) if user else ''
+        if not user or not rec_email:
+            return jsonify({
+                'error': 'No recovery email is assigned to this account. Please choose "Ask My Administrator" instead.',
+                'no_recovery_email': True,
+            }), 400
+
+        if not is_email_configured():
+            reason_txt = f" ({reason})" if reason else ""
+            req = PasswordResetRequest(user_id=user.id, username=user.username, status='pending')
+            notif = AdminNotification(
+                message=f"User '{user.username}' requested email recovery{reason_txt}, forwarded to administrator (SMTP not configured).",
+                type='info',
+                target_tab='security',
+                permission='security',
+                action='open-security-users',
+            )
+            db.session.add_all([req, notif])
+            db.session.commit()
+            return jsonify({
+                'success': True,
+                'method': 'admin_fallback',
+                'email_sent': False,
+                'message': 'Email sending is not configured on this server yet, so your recovery request was forwarded to your administrator.',
+            }), 200
+
+        token = secrets.token_urlsafe(32)
+        req = PasswordResetRequest(
+            user_id=user.id,
+            username=user.username,
+            status='email_sent',
+            reset_token=token,
+            token_expires_at=datetime.utcnow() + timedelta(hours=1),
+            handled_by='recovery_email',
+        )
+        user.recovery_pending = True
         notif = AdminNotification(
-            message=f"User '{user.username}' is requesting account retrieval (forgot password).",
+            message=f"User '{user.username}' initiated self-service recovery via assigned email ({rec_email}).",
             type='info',
             target_tab='security',
             permission='security',
@@ -913,23 +1073,94 @@ def forgot_password():
         db.session.add_all([req, notif])
         db.session.commit()
 
-    return jsonify({'success': True, 'message': 'Recovery request sent to the administrator.'}), 200
+        reset_link = f"{request.host_url.rstrip('/')}/reset-password/{token}"
+        try:
+            send_email(
+                rec_email,
+                "Account Password Recovery",
+                f"Hello {user.username},\n\nClick the link below to reset your password and recover access (valid for 1 hour):\n{reset_link}"
+            )
+        except Exception as e:
+            print(f"Failed to send recovery email to {rec_email}: {e}")
+            req.status = 'pending'
+            db.session.commit()
+            return jsonify({
+                'success': True,
+                'method': 'admin_fallback',
+                'email_sent': False,
+                'message': 'Could not deliver the recovery email right now. Your request has been forwarded to your administrator.',
+            }), 200
+
+        return jsonify({
+            'success': True,
+            'method': 'email',
+            'email_sent': True,
+            'message': 'A recovery link has been sent to your assigned recovery email.',
+        }), 200
+
+    # Default method == 'admin': notify the user's organisation administrator
+    if user:
+        reason_txt = f" — Reason: {reason}" if reason else ""
+        req = PasswordResetRequest(user_id=user.id, username=user.username, status='pending')
+        notif = AdminNotification(
+            message=f"User '{user.username}' is requesting account recovery from administrator{reason_txt}.",
+            type='info',
+            target_tab='security',
+            permission='security',
+            action='open-security-users',
+        )
+        db.session.add_all([req, notif])
+        db.session.commit()
+
+    return jsonify({'success': True, 'method': 'admin', 'message': 'Recovery request sent to your administrator.'}), 200
 
 
-# 2. Admin/Master views pending requests in SecurityRBACTab
+# 2. Admin/Master views pending requests in SecurityRBACTab (org-scoped for Admins)
 @user_bp.route('/reset-requests', methods=['GET'])
 @admin_required
 def get_reset_requests():
     db.session.bind = current_app.lab_engine
-    reqs = PasswordResetRequest.query.order_by(PasswordResetRequest.id.desc()).limit(50).all()
-    return jsonify([{
-        'id': r.id,
-        'user_id': r.user_id,
-        'username': r.username,
-        'status': r.status,
-        'handled_by': r.handled_by,
-        'created_at': r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '',
-    } for r in reqs])
+    org_id_param = request.args.get('organization_id', type=int)
+    acting = _get_acting_db_user()
+
+    reqs = PasswordResetRequest.query.order_by(PasswordResetRequest.id.desc()).limit(100).all()
+    user_ids = list({r.user_id for r in reqs if r.user_id})
+    users_by_id = {u.id: u for u in User.query.filter(User.id.in_(user_ids)).all()} if user_ids else {}
+    emp_ids = [u.employee_id for u in users_by_id.values() if u.employee_id]
+    emps_by_id = {e.id: e for e in Employee.query.filter(Employee.id.in_(emp_ids)).all()} if emp_ids else {}
+
+    now = datetime.utcnow()
+    out = []
+    for r in reqs:
+        u = users_by_id.get(r.user_id)
+        if not u:
+            continue
+        if _is_master_user(u) and not is_session_master():
+            continue
+        if is_session_master():
+            if org_id_param is not None and u.organization_id != org_id_param:
+                continue
+        elif acting and acting.organization_id and u.organization_id != acting.organization_id:
+            continue
+
+        emp = emps_by_id.get(u.employee_id) if u.employee_id else None
+        rec_email = _real_recovery_email(u, emp)
+        out.append({
+            'id': r.id,
+            'user_id': r.user_id,
+            'username': r.username,
+            'status': r.status,
+            'handled_by': r.handled_by,
+            'recovery_email': rec_email,
+            'has_recovery_email': bool(rec_email),
+            'is_active': bool(u.is_active),
+            'is_locked': bool(u.locked_until and u.locked_until > now),
+            'organization_id': u.organization_id,
+            'created_at': r.created_at.strftime('%Y-%m-%d %H:%M') if r.created_at else '',
+        })
+        if len(out) >= 50:
+            break
+    return jsonify(out)
 
 
 # 3A. Option 1: Admin/Master sends a password-reset email
@@ -937,13 +1168,23 @@ def get_reset_requests():
 @admin_required
 def send_reset_email(req_id):
     db.session.bind = current_app.lab_engine
-    req = PasswordResetRequest.query.get(req_id)
+    req = db.session.get(PasswordResetRequest, req_id)
     if not req:
         return jsonify({'error': 'Request not found'}), 404
 
-    user = User.query.get(req.user_id)
-    if not user or not user.email:
-        return jsonify({'error': 'User has no email address on file'}), 400
+    user = db.session.get(User, req.user_id)
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+
+    acting = _get_acting_db_user()
+    can_edit, edit_err = _can_acting_admin_edit_target(acting, user)
+    if not can_edit:
+        return jsonify({'error': edit_err}), 403
+
+    emp = db.session.get(Employee, user.employee_id) if user.employee_id else None
+    rec_email = _real_recovery_email(user, emp)
+    if not rec_email:
+        return jsonify({'error': 'No recovery email is assigned to this user.'}), 400
     if not is_email_configured():
         return jsonify({'error': 'SMTP email is not configured on the server'}), 501
 
@@ -953,41 +1194,66 @@ def send_reset_email(req_id):
     req.status = 'email_sent'
     req.handled_by = session.get('username')
     user.recovery_pending = True
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    _clear_failed_login(user.username)
     db.session.commit()
 
     reset_link = f"{request.host_url.rstrip('/')}/reset-password/{token}"
     send_email(
-        user.email,
+        rec_email,
         "Account Password Reset",
         f"Hello {user.username},\n\nClick the link below to create a new password (valid for 1 hour):\n{reset_link}"
     )
-    return jsonify({'success': True, 'message': f'Reset link sent to {user.email}'})
+    return jsonify({'success': True, 'message': f'Reset link sent to {rec_email}'})
 
 
-# 3B. Option 2 (Optional): Admin/Master sets a temporary password
+# 3B. Option 2: Admin/Master sets a password (direct or optional temporary password)
 @user_bp.route('/reset-requests/<int:req_id>/temp-password', methods=['POST'])
 @admin_required
 def set_temp_password(req_id):
     db.session.bind = current_app.lab_engine
-    req = PasswordResetRequest.query.get(req_id)
+    req = db.session.get(PasswordResetRequest, req_id)
     if not req:
         return jsonify({'error': 'Request not found'}), 404
 
-    user = User.query.get(req.user_id)
+    user = db.session.get(User, req.user_id)
     if not user:
         return jsonify({'error': 'User not found'}), 404
 
-    data = request.get_json() or {}
-    temp_pw = (data.get('temp_password') or '').strip() or secrets.token_urlsafe(8)
+    acting = _get_acting_db_user()
+    can_edit, edit_err = _can_acting_admin_edit_target(acting, user)
+    if not can_edit:
+        return jsonify({'error': edit_err}), 403
 
-    user.set_password(temp_pw)
-    user.must_change_password = True
+    data = request.get_json() or {}
+    is_temp = bool(data.get('is_temp', True))
+    raw_pw = (data.get('temp_password') or data.get('password') or '').strip()
+
+    if is_temp:
+        chosen_pw = raw_pw or secrets.token_urlsafe(8)
+        user.must_change_password = True
+        req.status = 'temp_password_set'
+    else:
+        if not raw_pw:
+            return jsonify({'error': 'Please enter a password.'}), 400
+        pw_err = validate_password_against_policy(raw_pw)
+        if pw_err:
+            return jsonify({'error': pw_err}), 400
+        chosen_pw = raw_pw
+        user.must_change_password = False
+        req.status = 'password_reset'
+
+    user.set_password(chosen_pw)
+    user.is_active = True
+    user.failed_login_attempts = 0
+    user.locked_until = None
     user.recovery_pending = True
-    req.status = 'temp_password_set'
+    _clear_failed_login(user.username)
     req.handled_by = session.get('username')
     db.session.commit()
 
-    return jsonify({'success': True, 'temp_password': temp_pw})
+    return jsonify({'success': True, 'temp_password': chosen_pw, 'is_temp': is_temp})
 
 
 # 4. User submits new password via the email link
@@ -1004,13 +1270,18 @@ def complete_password_reset():
     if not req or not req.token_expires_at or req.token_expires_at < datetime.utcnow():
         return jsonify({'error': 'Reset link is invalid or expired'}), 400
 
-    user = User.query.get(req.user_id)
+    user = db.session.get(User, req.user_id)
+    if not user:
+        return jsonify({'error': 'User account no longer exists'}), 404
     pw_error = validate_password_against_policy(new_password)
     if pw_error:
         return jsonify({'error': pw_error}), 400
     user.set_password(new_password)
     user.must_change_password = False
+    user.failed_login_attempts = 0
+    user.locked_until = None
     user.recovery_pending = True  # Next login will notify admin/master
+    _clear_failed_login(user.username)
     req.status = 'completed'
     req.reset_token = None
     db.session.commit()
@@ -1038,6 +1309,61 @@ def force_change_password():
     db.session.commit()
     role_slug = get_role_url_slug(role=user.role, is_master=_is_master_user(user))
     return jsonify({'success': True, 'redirect_url': f'/{role_slug}', 'role_slug': role_slug})
+
+
+@user_bp.route('/change-own-password', methods=['POST'])
+@login_required
+def change_own_password():
+    """Allow any logged-in user (including Master) to change their own password from the gear menu."""
+    data = request.get_json() or {}
+    current_password = data.get('current_password') or ''
+    new_password = data.get('new_password') or ''
+
+    if not current_password or not new_password:
+        return jsonify({'error': 'Current password and new password are required.'}), 400
+    if current_password == new_password:
+        return jsonify({'error': 'New password must be different from your current password.'}), 400
+
+    db.session.bind = current_app.lab_engine
+    pw_error = validate_password_against_policy(new_password)
+    if pw_error:
+        return jsonify({'error': pw_error}), 400
+
+    uid = str(session.get('user_id', ''))
+    if uid.startswith('master_'):
+        username = uid.replace('master_', '', 1)
+        json_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'admins.json')
+        try:
+            with open(json_path, 'r') as f:
+                master_admins = json.load(f)
+        except Exception:
+            return jsonify({'error': 'Could not read master credentials file.'}), 500
+
+        stored = master_admins.get(username)
+        if not stored or not check_password_hash(stored, current_password):
+            return jsonify({'error': 'Current password is incorrect.'}), 400
+
+        master_admins[username] = generate_password_hash(new_password)
+        tmp_path = json_path + '.tmp'
+        with open(tmp_path, 'w') as f:
+            json.dump(master_admins, f, indent=2)
+        os.replace(tmp_path, json_path)
+        log_activity('password_changed', resource='auth', description=f"{username} changed their password")
+        return jsonify({'success': True, 'message': 'Password updated successfully.'}), 200
+
+    workspace = session.get('workspace', 'lab')
+    db.session.bind = current_app.lab_engine if workspace == 'lab' else current_app.clinic_engine
+    user = db.session.get(User, int(session['user_id']))
+    if not user:
+        return jsonify({'error': 'User not found.'}), 404
+    if not user.check_password(current_password):
+        return jsonify({'error': 'Current password is incorrect.'}), 400
+
+    user.set_password(new_password)
+    user.must_change_password = False
+    db.session.commit()
+    log_activity('password_changed', resource='auth', description=f"{user.username} changed their password")
+    return jsonify({'success': True, 'message': 'Password updated successfully.'}), 200
 
 
 # 6. Admin/Master notification feed (polled by script_lab.js)

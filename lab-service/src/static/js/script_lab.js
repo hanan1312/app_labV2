@@ -3222,6 +3222,88 @@ function openSecurityFromGear() {
 }
 window.openSecurityFromGear = openSecurityFromGear;
 
+function openChangePasswordModal() {
+    const menu = document.getElementById('topbar-settings-menu');
+    if (menu) menu.style.display = 'none';
+    const modal = document.getElementById('change-password-modal');
+    if (!modal) return;
+    const cur = document.getElementById('own-pw-current');
+    const nw = document.getElementById('own-pw-new');
+    const cf = document.getElementById('own-pw-confirm');
+    const err = document.getElementById('change-pw-error');
+    if (cur) cur.value = '';
+    if (nw) nw.value = '';
+    if (cf) cf.value = '';
+    if (err) {
+        err.style.display = 'none';
+        err.textContent = '';
+    }
+    modal.style.display = 'block';
+    if (cur) setTimeout(() => cur.focus(), 50);
+}
+window.openChangePasswordModal = openChangePasswordModal;
+
+function closeChangePasswordModal() {
+    const modal = document.getElementById('change-password-modal');
+    if (modal) modal.style.display = 'none';
+}
+window.closeChangePasswordModal = closeChangePasswordModal;
+
+async function submitChangeOwnPassword(event) {
+    if (event) event.preventDefault();
+    const cur = (document.getElementById('own-pw-current')?.value || '');
+    const nw = (document.getElementById('own-pw-new')?.value || '');
+    const cf = (document.getElementById('own-pw-confirm')?.value || '');
+    const errBox = document.getElementById('change-pw-error');
+    const submitBtn = document.getElementById('own-pw-submit-btn');
+
+    const showErr = (msg) => {
+        if (errBox) {
+            errBox.textContent = msg;
+            errBox.style.display = 'block';
+        } else {
+            showAlert(msg, 'error');
+        }
+    };
+
+    if (errBox) errBox.style.display = 'none';
+    if (!cur || !nw) {
+        showErr('Please fill in all password fields.');
+        return;
+    }
+    if (nw !== cf) {
+        showErr('New password and confirmation do not match.');
+        return;
+    }
+
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Updating...';
+    }
+    try {
+        const res = await apiFetch('/api/auth/change-own-password', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ current_password: cur, new_password: nw }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            showErr(data.error || 'Could not change password.');
+            return;
+        }
+        closeChangePasswordModal();
+        showAlert(data.message || 'Password updated successfully!', 'success');
+    } catch {
+        showErr('Network error while updating password.');
+    } finally {
+        if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Update Password';
+        }
+    }
+}
+window.submitChangeOwnPassword = submitChangeOwnPassword;
+
 function updateUserInfo() {
     const userInfoDiv = document.getElementById('user-info');
     const avatarContent = document.getElementById('topbar-avatar-content');
@@ -5567,14 +5649,11 @@ async function processTransaction() {
         if (!response.ok) throw new Error("Failed to save transaction.");
 
         closePaymentModal();
-        const receiptModal = document.getElementById('receipt-modal');
-        if (receiptModal) receiptModal.style.display = 'none';
-
         showAlert(t('payment_successful', 'Payment Successful!'), 'success');
         generateReceipt();
         
         const postPaymentModal = document.getElementById('post-payment-modal');
-        if (postPaymentModal) postPaymentModal.style.display = 'block';
+        if (postPaymentModal) postPaymentModal.style.display = 'flex';
 
         // Auto-redirect workflow: Booked new test / order + Paid -> Samples Waiting For Collection
         navigateToDashboardCard('pending');
@@ -5949,7 +6028,8 @@ function confirmBarcodePrint() {
 // 1. Print Receipt
 function printReceipt() {
     let printWindow = window.open('', '_blank', 'width=400,height=600');
-    let content = document.querySelector('#receipt-modal .modal-content').innerHTML;
+    const sourceEl = document.getElementById('receipt-printable-area') || document.querySelector('#post-payment-receipt-card');
+    let content = sourceEl ? sourceEl.innerHTML : '';
     content = content.replace(/<button.*?>.*?<\/button>/g, ''); // Remove buttons
     
     let html = `<html><head><title>Print Receipt</title><style>
@@ -6076,17 +6156,21 @@ function generateReceipt() {
     document.getElementById('rec-due').textContent = pendingTransaction.final_payment.toFixed(2);
     document.getElementById('rec-remaining-row').style.display = remaining > 0 ? 'block' : 'none';
     document.getElementById('rec-remaining').textContent = remaining.toFixed(2);
-
-    document.getElementById('receipt-modal').style.display = 'block';
 }
 
 function closePaymentModal() {
     document.getElementById('payment-modal').style.display = 'none';
 }
 
-function closeReceiptModal() {
-    document.getElementById('receipt-modal').style.display = 'none';
+function closePostPaymentModal() {
+    const postModal = document.getElementById('post-payment-modal');
+    if (postModal) postModal.style.display = 'none';
     pendingTransaction = {}; // Clear memory
+}
+window.closePostPaymentModal = closePostPaymentModal;
+
+function closeReceiptModal() {
+    closePostPaymentModal();
 }
 
 // ==========================================
@@ -7142,8 +7226,6 @@ function logTabView(tabName) {
 (function initUniversalModalBackButtons() {
     const PREV_MODAL_MAP = {
         'payment-modal': 'book-test-modal',
-        'receipt-modal': 'payment-modal',
-        'post-payment-modal': 'receipt-modal',
         'barcode-preview-modal': 'post-payment-modal',
     };
 
@@ -7162,7 +7244,7 @@ function logTabView(tabName) {
             const prevEl = document.getElementById(prevId);
             if (prevEl) {
                 modalEl.style.display = 'none';
-                prevEl.style.display = 'block';
+                prevEl.style.display = prevId === 'post-payment-modal' ? 'flex' : 'block';
                 return;
             }
         }
@@ -7178,6 +7260,8 @@ function logTabView(tabName) {
 
     function ensureBackButton(modalEl) {
         if (!modalEl || modalEl.nodeType !== 1) return;
+        // Skip irreversible completion modals (e.g. Transaction Complete + Receipt)
+        if (modalEl.getAttribute('data-no-back') === 'true' || modalEl.id === 'post-payment-modal') return;
         const contentEl = modalEl.querySelector('.modal-content');
         if (!contentEl) return;
         if (contentEl.querySelector(':scope > .modal-back-bar, :scope > .modal-back-btn')) return;
