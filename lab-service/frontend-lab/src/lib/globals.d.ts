@@ -38,6 +38,12 @@ declare global {
       roles?: string[];
       permissions: string[];
       dashboard_cards?: string[];
+      role_features?: {
+        can_new_order_action?: boolean;
+        can_edit_patient_action?: boolean;
+        clickable_patient_records?: boolean;
+        clickable_dashboard_cards?: string[];
+      };
       organization_id?: number | null;
     } | null;
     navigateToDashboardCard?: (cardView: 'total' | 'pending' | 'collected' | 'finished_results' | 'delivered_results' | 'default') => void;

@@ -2242,6 +2242,51 @@ body.app-body.pairing-page {
     flex-shrink: 0;
 }
 .dash-pinned-card {
+    position: relative;
+}
+.dash-pinned-dots-btn {
+    padding: 3px 9px !important;
+    font-size: 18px !important;
+    line-height: 1 !important;
+    font-weight: 700;
+    border-radius: 8px;
+    min-width: 30px;
+}
+.dash-pinned-dots-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    min-width: 210px;
+    background: var(--surface, #161d26);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+    padding: 6px;
+    z-index: 600;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.dash-pinned-dots-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    padding: 8px 10px;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    border-radius: 7px;
+    font-size: 12.5px;
+    cursor: pointer;
+}
+.dash-pinned-dots-item:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+.dash-pinned-dots-item.danger {
+    color: #f87171;
+}
     display: flex;
     flex-direction: column;
     gap: 10px;

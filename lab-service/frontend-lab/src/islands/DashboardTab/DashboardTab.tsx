@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
@@ -42,6 +43,15 @@ interface TestSummaryRow {
   collected: number;
   total: number;
   lastActivity: string;
+}
+
+interface ManagedStaffUser {
+  id: number;
+  username: string;
+  role: string;
+  roles?: string[];
+  employee_name?: string | null;
+  is_active: boolean;
 }
 
 type ViewType = 'default' | 'total' | 'pending' | 'finished' | 'finished_results' | 'delivered_results' | 'tests';
@@ -169,9 +179,37 @@ function DemandChart({ data }: { data: [string, number][] }) {
 
 export default function DashboardTab() {
   const { t } = useTranslations();
-  const { user, isMaster } = useCurrentUser();
+  const { user, loading: userLoading, isAdmin, isMaster } = useCurrentUser();
   const tokens = useThemeTokens();
   const canViewFinancials = isMaster || Boolean(user?.permissions.includes('financial-overview'));
+  const visibleDashboardCards = useMemo(
+    () => (user ? (user.dashboardCards && user.dashboardCards.length >= 0 ? user.dashboardCards : DEFAULT_DASHBOARD_CARDS) : []),
+    [user]
+  );
+  // Roles that include the "All Patients" card support ordering tests; roles without it
+  // should not see graphs or Latest Registered Clients on the Dashboard unless an Admin
+  // explicitly grants a specific pinned graph to that user.
+  const roleCanOrderTests = !userLoading && Boolean(user) && (isMaster || isAdmin || visibleDashboardCards.includes('all_patients'));
+  const canNewOrderAction = isMaster || isAdmin || Boolean(user?.roleFeatures?.canNewOrderAction);
+  const canEditPatientAction = isMaster || isAdmin || Boolean(user?.roleFeatures?.canEditPatientAction);
+  const canClickPatientRecords = isMaster || isAdmin || Boolean(user?.roleFeatures?.clickablePatientRecords);
+  const clickableCardSet = useMemo(
+    () => new Set(user?.roleFeatures?.clickableDashboardCards || []),
+    [user?.roleFeatures?.clickableDashboardCards]
+  );
+  const isCardClickable = (cardId: string) => isMaster || isAdmin || clickableCardSet.has(cardId);
+  const viewToCardId = (v: ViewType) =>
+    v === 'total'
+      ? 'all_patients'
+      : v === 'pending'
+      ? 'samples_waiting'
+      : v === 'finished'
+      ? 'collected'
+      : v === 'finished_results'
+      ? 'finished_results'
+      : v === 'delivered_results'
+      ? 'delivered_results'
+      : 'all_patients';
 
   const [clients, setClients] = useState<ClientRow[]>([]);
   const [allVisits, setAllVisits] = useState<VisitRow[]>([]);
@@ -184,9 +222,18 @@ export default function DashboardTab() {
     dashboardPinnedIds: [],
     dashboardRange: '30d',
     hideDefaultDemandChart: false,
+    pinnedGraphUsers: {},
   });
   const [finAnalytics, setFinAnalytics] = useState<AnalyticsResponse | null>(null);
   const [showGraphPicker, setShowGraphPicker] = useState(false);
+
+  // Admin-only 3-dots menu & per-pinned-graph user visibility modal
+  const [openGraphMenuId, setOpenGraphMenuId] = useState<string | null>(null);
+  const [visibilityModalChart, setVisibilityModalChart] = useState<{ id: string; title: string } | null>(null);
+  const [managedUsers, setManagedUsers] = useState<ManagedStaffUser[]>([]);
+  const [loadingManagedUsers, setLoadingManagedUsers] = useState(false);
+  const [selectedGraphUserIds, setSelectedGraphUserIds] = useState<Set<number>>(new Set());
+  const [savingGraphVisibility, setSavingGraphVisibility] = useState(false);
 
   const [view, setView] = useState<ViewType>('default');
   const [page, setPage] = useState(1);
@@ -316,6 +363,7 @@ export default function DashboardTab() {
             dashboardPinnedIds: Array.isArray(saved.dashboardPinnedIds) ? saved.dashboardPinnedIds : [],
             dashboardRange: saved.dashboardRange || '30d',
             hideDefaultDemandChart: Boolean(saved.hideDefaultDemandChart),
+            pinnedGraphUsers: saved.pinnedGraphUsers && typeof saved.pinnedGraphUsers === 'object' ? saved.pinnedGraphUsers : {},
           });
         }
       })
@@ -325,9 +373,26 @@ export default function DashboardTab() {
     };
   }, [refreshTick]);
 
-  // Fetch financial analytics only when user has financial-overview permission and at least one graph is pinned
+  // Compute which pinned financial graphs are visible to the current user
+  const visiblePinnedIds = useMemo(() => {
+    const allPinned = graphPrefs.dashboardPinnedIds || [];
+    if (isMaster || isAdmin) return allPinned;
+    const pgu = graphPrefs.pinnedGraphUsers || {};
+    const myIdNum = user?.id != null ? Number(user.id) : NaN;
+    return allPinned.filter((chartId) => {
+      const configuredList = pgu[chartId];
+      if (Array.isArray(configuredList)) {
+        return Number.isFinite(myIdNum) && configuredList.includes(myIdNum);
+      }
+      // If Admin hasn't configured per-user visibility for this pinned graph yet,
+      // only roles that support ordering tests AND have financials permission see it.
+      return roleCanOrderTests && canViewFinancials;
+    });
+  }, [graphPrefs.dashboardPinnedIds, graphPrefs.pinnedGraphUsers, isMaster, isAdmin, user?.id, roleCanOrderTests, canViewFinancials]);
+
+  // Fetch financial analytics whenever at least one pinned graph is visible to this user
   useEffect(() => {
-    if (!canViewFinancials || graphPrefs.dashboardPinnedIds.length === 0) return;
+    if (visiblePinnedIds.length === 0) return;
     let cancelled = false;
     apiFetch(`/api/financial/overview-analytics?range=${graphPrefs.dashboardRange}`)
       .then((res) => (res.ok ? (res.json() as Promise<AnalyticsResponse>) : null))
@@ -338,7 +403,70 @@ export default function DashboardTab() {
     return () => {
       cancelled = true;
     };
-  }, [canViewFinancials, graphPrefs.dashboardPinnedIds, graphPrefs.dashboardRange, refreshTick]);
+  }, [visiblePinnedIds, graphPrefs.dashboardRange, refreshTick]);
+
+  // Close open 3-dots dropdown on outside click
+  useEffect(() => {
+    if (!openGraphMenuId) return;
+    const close = () => setOpenGraphMenuId(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [openGraphMenuId]);
+
+  async function openPinnedVisibilityModal(chartId: string, title: string) {
+    setOpenGraphMenuId(null);
+    setVisibilityModalChart({ id: chartId, title });
+    const existing = graphPrefs.pinnedGraphUsers?.[chartId];
+    setSelectedGraphUserIds(new Set(Array.isArray(existing) ? existing.map(Number) : []));
+    setLoadingManagedUsers(true);
+    try {
+      const res = await apiFetch('/api/auth/users');
+      if (res.ok) {
+        const list = (await res.json()) as ManagedStaffUser[];
+        const nonAdminStaff = (Array.isArray(list) ? list : []).filter((u) => {
+          const rl = Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role];
+          return !rl.some((r) => r.toLowerCase() === 'admin' || r.toLowerCase().endsWith('_master'));
+        });
+        setManagedUsers(nonAdminStaff);
+      }
+    } catch {
+      setManagedUsers([]);
+    } finally {
+      setLoadingManagedUsers(false);
+    }
+  }
+
+  async function handleSavePinnedVisibility() {
+    if (!visibilityModalChart) return;
+    setSavingGraphVisibility(true);
+    try {
+      const res = await apiFetch(
+        `/api/dashboard/pinned-graphs/${encodeURIComponent(visibilityModalChart.id)}/visibility`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ user_ids: [...selectedGraphUserIds] }),
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        window.showAlert(data.error || 'Failed to update graph visibility.', 'error');
+        return;
+      }
+      setGraphPrefs((prev) => ({
+        ...prev,
+        pinnedGraphUsers: data.pinnedGraphUsers || {
+          ...(prev.pinnedGraphUsers || {}),
+          [visibilityModalChart.id]: [...selectedGraphUserIds],
+        },
+      }));
+      window.showAlert('Pinned graph visibility updated!', 'success');
+      setVisibilityModalChart(null);
+    } catch {
+      window.showAlert('Error saving graph visibility.', 'error');
+    } finally {
+      setSavingGraphVisibility(false);
+    }
+  }
 
   async function saveDashboardGraphPrefs(
     patch: Partial<Pick<FinancialChartPrefs, 'dashboardPinnedIds' | 'dashboardRange' | 'hideDefaultDemandChart'>>
@@ -703,9 +831,9 @@ export default function DashboardTab() {
     <>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20, gap: 12, flexWrap: 'wrap' }}>
         <h2 style={{ color: 'var(--text)', margin: 0 }}>{t('dashboard.title', 'Laboratory Dashboard')}</h2>
-        {view === 'default' && (
+        {view === 'default' && (isAdmin || (roleCanOrderTests && canViewFinancials)) && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            {graphPrefs.hideDefaultDemandChart && !canViewFinancials && (
+            {graphPrefs.hideDefaultDemandChart && !canViewFinancials && isAdmin && (
               <button
                 type="button"
                 className="btn ghost"
@@ -735,7 +863,7 @@ export default function DashboardTab() {
       </div>
 
       <div className="dashboard-top-cards">
-        {(user?.dashboardCards && user.dashboardCards.length >= 0 ? user.dashboardCards : DEFAULT_DASHBOARD_CARDS).map((cardId) => {
+        {visibleDashboardCards.map((cardId) => {
           if (cardId === 'all_patients') {
             return (
               <button key={cardId} className={`stat-card-btn bg-blue ${view === 'total' ? 'active-card' : ''}`} onClick={() => openDrilldown('total')}>
@@ -796,8 +924,10 @@ export default function DashboardTab() {
       </div>
 
       {view === 'default' ? (
+        (roleCanOrderTests || visiblePinnedIds.length > 0) && (
         <div className="bento" style={{ marginTop: 24 }}>
-          <div className={`card ${graphPrefs.hideDefaultDemandChart && (!canViewFinancials || graphPrefs.dashboardPinnedIds.length === 0) ? 'col-12' : 'col-6'}`}>
+          {roleCanOrderTests && (
+          <div className={`card ${graphPrefs.hideDefaultDemandChart && visiblePinnedIds.length === 0 ? 'col-12' : 'col-6'}`}>
             <div className="card-h" style={{ gap: 8, flexWrap: 'wrap' }}>
               <h3 style={{ color: 'var(--text)', margin: 0 }}>{t('dashboard.latest_clients', 'Latest Registered Clients')}</h3>
               <button
@@ -838,27 +968,31 @@ export default function DashboardTab() {
                     latestClients.map((c) => (
                       <tr
                         key={c.id}
-                        className="clickable-row"
-                        title="Click to view patient details"
-                        onClick={(e) => {
-                          if (isInteractiveTarget(e)) return;
-                          setDetail({
-                            title: `${c.first_name} ${c.last_name}`,
-                            subtitle: `Patient ID: 2024${String(c.id).padStart(4, '0')}`,
-                            description: 'Recently registered patient. Use the actions below to book lab tests, open visit history, or edit their profile.',
-                            fields: [
-                              { label: 'Patient Code', value: `2024${String(c.id).padStart(4, '0')}` },
-                              { label: 'Phone', value: c.phone || 'N/A' },
-                              { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
-                              { label: 'Latest Activity', value: c.latestActivity ? window.formatCairoDateTime(c.latestActivity, false) : 'N/A' },
-                            ],
-                            actions: [
-                              { label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) },
-                              { label: '📑 Visit History', onClick: () => window.openPatientHistoryModal(c.id) },
-                              { label: '✏️ Edit Patient', onClick: () => window.quickEditPatient(c.id) },
-                            ],
-                          });
-                        }}
+                        className={canClickPatientRecords ? 'clickable-row' : undefined}
+                        title={canClickPatientRecords ? 'Click to view patient details' : undefined}
+                        onClick={
+                          canClickPatientRecords
+                            ? (e) => {
+                                if (isInteractiveTarget(e)) return;
+                                setDetail({
+                                  title: `${c.first_name} ${c.last_name}`,
+                                  subtitle: `Patient ID: 2024${String(c.id).padStart(4, '0')}`,
+                                  description: 'Recently registered patient. Use the actions below to book lab tests, open visit history, or edit their profile.',
+                                  fields: [
+                                    { label: 'Patient Code', value: `2024${String(c.id).padStart(4, '0')}` },
+                                    { label: 'Phone', value: c.phone || 'N/A' },
+                                    { label: 'Registered On', value: c.created_at ? window.formatCairoDateTime(c.created_at, false) : 'N/A' },
+                                    { label: 'Latest Activity', value: c.latestActivity ? window.formatCairoDateTime(c.latestActivity, false) : 'N/A' },
+                                  ],
+                                  actions: [
+                                    ...(canNewOrderAction ? [{ label: '📋 Book Test', primary: true, onClick: () => window.openBookTestModal(c.id) }] : []),
+                                    { label: '📑 Visit History', onClick: () => window.openPatientHistoryModal(c.id) },
+                                    ...(canEditPatientAction ? [{ label: '✏️ Edit Patient', onClick: () => window.quickEditPatient(c.id) }] : []),
+                                  ],
+                                });
+                              }
+                            : undefined
+                        }
                       >
                         <td>
                           <strong>2024{String(c.id).padStart(4, '0')}</strong>
@@ -870,13 +1004,15 @@ export default function DashboardTab() {
                           {c.latestActivity ? window.formatCairoDateTime(c.latestActivity, false) : 'N/A'}
                         </td>
                         <td style={{ textAlign: 'right' }}>
-                          <button
-                            className="btn"
-                            style={{ background: 'var(--teal)', color: '#04121d', padding: '6px 12px', fontSize: 11 }}
-                            onClick={() => window.openBookTestModal(c.id)}
-                          >
-                            {t('alerts.btn_book_test_short', '📋 Book Test')}
-                          </button>
+                          {canNewOrderAction && (
+                            <button
+                              className="btn"
+                              style={{ background: 'var(--teal)', color: '#04121d', padding: '6px 12px', fontSize: 11 }}
+                              onClick={() => window.openBookTestModal(c.id)}
+                            >
+                              {t('alerts.btn_book_test_short', '📋 Book Test')}
+                            </button>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -885,8 +1021,9 @@ export default function DashboardTab() {
               </table>
             </div>
           </div>
+          )}
 
-          {!graphPrefs.hideDefaultDemandChart && (
+          {roleCanOrderTests && !graphPrefs.hideDefaultDemandChart && (
             <div
               className="card col-6"
               style={{ cursor: canViewFinancials ? 'pointer' : 'default', transition: 'transform 0.2s' }}
@@ -900,17 +1037,19 @@ export default function DashboardTab() {
                   {canViewFinancials && (
                     <span style={{ fontSize: 11, color: 'var(--teal)' }}>{t('dashboard.click_for_financials', 'Click for Financials ➔')}</span>
                   )}
-                  <button
-                    type="button"
-                    className="fin-icon-action danger"
-                    title="Delete this graph from Main Dashboard"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteDefaultDemandChart();
-                    }}
-                  >
-                    🗑️
-                  </button>
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      className="fin-icon-action danger"
+                      title="Delete this graph from Main Dashboard"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteDefaultDemandChart();
+                      }}
+                    >
+                      🗑️
+                    </button>
+                  )}
                 </div>
               </div>
               <div style={{ position: 'relative', height: 220, width: '100%' }}>
@@ -919,8 +1058,7 @@ export default function DashboardTab() {
             </div>
           )}
 
-          {canViewFinancials &&
-            graphPrefs.dashboardPinnedIds.map((chartId) => {
+          {visiblePinnedIds.map((chartId) => {
               const meta = resolvePinnedChartMeta(chartId, graphPrefs);
               if (!meta) return null;
               const colClass = meta.span === 'full' ? 'col-12' : 'col-6';
@@ -931,34 +1069,71 @@ export default function DashboardTab() {
                 ytd: 'This Year',
                 all: 'All Time',
               };
+              const assignedIds = graphPrefs.pinnedGraphUsers?.[chartId];
+              const isMenuOpen = openGraphMenuId === chartId;
               return (
                 <div key={chartId} className={`card ${colClass} dash-pinned-card`}>
-                  <div className="card-h" style={{ gap: 8, flexWrap: 'wrap' }}>
-                    <div style={{ minWidth: 0 }}>
+                  <div className="card-h" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
                       <h3 style={{ color: 'var(--text)', margin: 0, fontSize: 15 }}>
                         {meta.icon} {meta.title}
                       </h3>
-                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
-                        {meta.subtitle} · {rangeLabels[graphPrefs.dashboardRange]}
+                      <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <span>{meta.subtitle} · {rangeLabels[graphPrefs.dashboardRange]}</span>
+                        {isAdmin && Array.isArray(assignedIds) && (
+                          <span className="pill info" style={{ fontSize: 10, padding: '1px 7px' }}>
+                            {assignedIds.length === 0 ? '🔒 Admins only' : `👥 ${assignedIds.length} user(s)`}
+                          </span>
+                        )}
                       </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn ghost"
-                        style={{ padding: '4px 10px', fontSize: 11 }}
-                        onClick={() => window.showTab('financial-overview')}
-                      >
-                        {t('dashboard.open_financials', 'Financials ➔')}
-                      </button>
-                      <button
-                        type="button"
-                        className="fin-icon-action danger"
-                        title="Remove this graph from Main Dashboard"
-                        onClick={() => handleRemovePinnedFromDashboard(chartId, meta.title)}
-                      >
-                        🗑️
-                      </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, position: 'relative' }}>
+                      {canViewFinancials && (
+                        <button
+                          type="button"
+                          className="btn ghost"
+                          style={{ padding: '4px 10px', fontSize: 11 }}
+                          onClick={() => window.showTab('financial-overview')}
+                        >
+                          {t('dashboard.open_financials', 'Financials ➔')}
+                        </button>
+                      )}
+                      {isAdmin && (
+                        <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            className="btn ghost dash-pinned-dots-btn"
+                            aria-label="Configure pinned graph visibility"
+                            title="Manage who can see this pinned graph"
+                            onClick={() => setOpenGraphMenuId(isMenuOpen ? null : chartId)}
+                          >
+                            ⋮
+                          </button>
+                          {isMenuOpen && (
+                            <div className="dash-pinned-dots-menu">
+                              <button
+                                type="button"
+                                className="dash-pinned-dots-item"
+                                onClick={() => openPinnedVisibilityModal(chartId, meta.title)}
+                              >
+                                <span>👥</span>
+                                <span>Manage Who Can See</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="dash-pinned-dots-item danger"
+                                onClick={() => {
+                                  setOpenGraphMenuId(null);
+                                  handleRemovePinnedFromDashboard(chartId, meta.title);
+                                }}
+                              >
+                                <span>🗑️</span>
+                                <span>Remove from Dashboard</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   {finAnalytics ? (
@@ -978,6 +1153,7 @@ export default function DashboardTab() {
               );
             })}
         </div>
+        )
       ) : (
         <>
           <div style={{ display: 'flex', gap: 15, alignItems: 'flex-end', flexWrap: 'wrap', marginBottom: 20, marginTop: 24 }}>
@@ -1272,7 +1448,7 @@ export default function DashboardTab() {
                 title={t('alerts.title_all_appointments', 'List of All Appointments')}
                 rows={totalView.pageItems}
                 startIndex={totalView.startIndex}
-                clickable
+                clickable={isCardClickable('all_patients')}
                 selected={selected}
                 onToggleRow={toggleRow}
                 onToggleAll={(checked) => toggleAll(totalView.pageItems.filter((r) => r.id != null).map((r) => r.id as number), checked)}
@@ -1304,7 +1480,7 @@ export default function DashboardTab() {
                 }
                 rows={pagedVisits.items}
                 startIndex={(pagedVisits.page - 1) * (pagedVisits.per_page || 100)}
-                clickable
+                clickable={isCardClickable(viewToCardId(view))}
                 selected={selected}
                 onToggleRow={toggleRow}
                 onToggleAll={(checked) => toggleAll(pagedVisits.items.filter((r) => r.id != null).map((r) => r.id as number), checked)}
@@ -1463,6 +1639,115 @@ export default function DashboardTab() {
             </div>
           </div>
         </div>
+      )}
+
+      {visibilityModalChart && isAdmin && createPortal(
+        <div
+          className="modal"
+          style={{ display: 'flex', position: 'fixed', inset: 0, zIndex: 9999, alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.65)' }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setVisibilityModalChart(null);
+          }}
+        >
+          <div className="modal-content glass-panel" style={{ maxWidth: 460, width: '92%', maxHeight: '85vh', overflowY: 'auto', position: 'relative' }}>
+            <span className="close" onClick={() => setVisibilityModalChart(null)}>&times;</span>
+            <h3 style={{ margin: '0 0 6px', color: 'var(--text)' }}>👥 Who Can See This Pinned Graph</h3>
+            <p style={{ margin: '0 0 14px', fontSize: 12.5, color: 'var(--muted)' }}>
+              <strong>{visibilityModalChart.title}</strong> — Admins always see pinned graphs. Select which of your users can see this graph on their Dashboard:
+            </p>
+
+            {loadingManagedUsers ? (
+              <p style={{ color: 'var(--muted)', padding: '16px 0', textAlign: 'center' }}>Loading users...</p>
+            ) : managedUsers.length === 0 ? (
+              <p style={{ color: 'var(--muted)', padding: '16px 0', textAlign: 'center' }}>
+                No non-admin users found in your organisation yet.
+              </p>
+            ) : (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                    {selectedGraphUserIds.size} of {managedUsers.length} user(s) selected
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                      onClick={() => setSelectedGraphUserIds(new Set(managedUsers.map((u) => u.id)))}
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost"
+                      style={{ padding: '3px 8px', fontSize: 11 }}
+                      onClick={() => setSelectedGraphUserIds(new Set())}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 300, overflowY: 'auto', padding: 10, borderRadius: 8, background: 'rgba(0,0,0,0.2)', border: '1px solid var(--border)', marginBottom: 14 }}>
+                  {managedUsers.map((u) => {
+                    const checked = selectedGraphUserIds.has(u.id);
+                    const rolesText = (Array.isArray(u.roles) && u.roles.length ? u.roles : [u.role]).join(', ');
+                    return (
+                      <label
+                        key={u.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          padding: '7px 10px',
+                          borderRadius: 8,
+                          cursor: 'pointer',
+                          background: checked ? 'rgba(92,189,185,0.16)' : 'rgba(255,255,255,0.03)',
+                          border: `1px solid ${checked ? 'var(--teal)' : 'var(--border)'}`,
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                          <input
+                            type="checkbox"
+                            style={{ width: 15, height: 15, margin: 0, accentColor: 'var(--teal)' }}
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = new Set(selectedGraphUserIds);
+                              if (e.target.checked) next.add(u.id);
+                              else next.delete(u.id);
+                              setSelectedGraphUserIds(next);
+                            }}
+                          />
+                          <span>
+                            <strong style={{ fontSize: 13 }}>{u.username}</strong>
+                            {u.employee_name && <span style={{ fontSize: 11.5, color: 'var(--muted)', marginLeft: 6 }}>({u.employee_name})</span>}
+                          </span>
+                        </span>
+                        <span className="pill ghost" style={{ fontSize: 10.5 }}>{rolesText}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button type="button" className="btn ghost" onClick={() => setVisibilityModalChart(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn"
+                style={{ background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+                disabled={savingGraphVisibility}
+                onClick={handleSavePinnedVisibility}
+              >
+                {savingGraphVisibility ? 'Saving...' : 'Save Visibility'}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />

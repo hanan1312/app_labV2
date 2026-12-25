@@ -585,6 +585,7 @@ class Role(db.Model):
     color = db.Column(db.String(20), default='#5cbdb9')
     default_permissions = db.Column(db.Text, default='')  # comma-separated tab/permission keys
     dashboard_cards_json = db.Column(db.Text, default='') # JSON array of ordered visible dashboard card IDs
+    role_features_json = db.Column(db.Text, default='')   # JSON object of optional per-role table actions & clickable records
     can_sign_in = db.Column(db.Boolean, default=True)
     is_builtin = db.Column(db.Boolean, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
@@ -603,6 +604,38 @@ class Role(db.Model):
             pass
         return list(DEFAULT_DASHBOARD_CARDS)
 
+    def get_role_features(self):
+        cards = self.get_dashboard_cards()
+        perms = {p.strip() for p in (self.default_permissions or '').split(',') if p.strip()}
+        is_admin_role = (self.name or '').strip().lower() == 'admin'
+        supports_patients = is_admin_role or ('all_patients' in cards) or ('clients' in perms)
+        defaults = {
+            'can_new_order_action': supports_patients,
+            'can_edit_patient_action': supports_patients,
+            'clickable_patient_records': supports_patients,
+            'clickable_dashboard_cards': list(cards) if supports_patients else [],
+        }
+        raw = (self.role_features_json or '').strip()
+        if not raw:
+            return defaults
+        try:
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict):
+                return defaults
+            raw_cards = parsed.get('clickable_dashboard_cards')
+            if isinstance(raw_cards, list):
+                clickable_cards = [c for c in raw_cards if c in DEFAULT_DASHBOARD_CARDS]
+            else:
+                clickable_cards = defaults['clickable_dashboard_cards']
+            return {
+                'can_new_order_action': bool(parsed.get('can_new_order_action', defaults['can_new_order_action'])),
+                'can_edit_patient_action': bool(parsed.get('can_edit_patient_action', defaults['can_edit_patient_action'])),
+                'clickable_patient_records': bool(parsed.get('clickable_patient_records', defaults['clickable_patient_records'])),
+                'clickable_dashboard_cards': clickable_cards,
+            }
+        except Exception:
+            return defaults
+
     def to_dict(self, user_count=0):
         return {
             'id': self.id,
@@ -610,6 +643,7 @@ class Role(db.Model):
             'color': self.color or '#5cbdb9',
             'default_permissions': self.default_permissions or '',
             'dashboard_cards': self.get_dashboard_cards(),
+            'role_features': self.get_role_features(),
             'can_sign_in': bool(self.can_sign_in),
             'is_builtin': bool(self.is_builtin),
             'user_count': user_count,

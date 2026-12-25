@@ -589,11 +589,15 @@ with app.app_context():
                 db.session.rollback()
 
         db.Model.metadata.create_all(bind=engine, tables=[Role.__table__])
-        try:
-            db.session.execute(text("ALTER TABLE roles ADD COLUMN dashboard_cards_json TEXT DEFAULT ''"))
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
+        for role_stmt in [
+            "ALTER TABLE roles ADD COLUMN dashboard_cards_json TEXT DEFAULT ''",
+            "ALTER TABLE roles ADD COLUMN role_features_json TEXT DEFAULT ''",
+        ]:
+            try:
+                db.session.execute(text(role_stmt))
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
 
         # Seed built-in roles ONLY when the roles table is completely empty,
         # so deleting or renaming default roles (e.g. 'user' -> 'tech') persists across restarts.
@@ -2984,13 +2988,35 @@ def get_transactions_summary():
 
 
 @app.route('/api/financial/overview-analytics', methods=['GET'])
-@require_permission('financial-overview')
 def get_financial_overview_analytics():
     """Comprehensive financial & relational analytics for the Financial Overview dashboard.
 
     Supports ?range=7d|30d|90d|ytd|all (default: 30d). All date boundaries use Africa/Cairo
     local time so today/week/month/year match every other financial screen in the app.
+    Accessible to users with 'financial-overview' permission, Admins/Master, OR any user
+    explicitly granted visibility to a pinned dashboard graph by their Admin.
     """
+    if 'user_id' not in session:
+        return jsonify({'error': 'Authentication required'}), 401
+    uid_raw = session.get('user_id')
+    is_admin_or_master = is_session_master() or (session.get('role') or '').lower() == 'admin'
+    if not is_admin_or_master:
+        has_fin_perm = False
+        try:
+            uid_int = int(uid_raw)
+            has_fin_perm = UserPermission.query.filter_by(user_id=uid_int, permission='financial-overview').first() is not None
+            if not has_fin_perm:
+                prefs = _load_chart_prefs_dict()
+                pinned_ids = set(prefs.get('dashboardPinnedIds') or [])
+                pgu = prefs.get('pinnedGraphUsers') or {}
+                has_shared_pin = any(
+                    cid in pinned_ids and isinstance(uids, list) and uid_int in [int(x) for x in uids if str(x).isdigit()]
+                    for cid, uids in pgu.items()
+                )
+                if not has_shared_pin:
+                    return jsonify({'error': 'Permission denied'}), 403
+        except Exception:
+            return jsonify({'error': 'Permission denied'}), 403
     range_key = (request.args.get('range') or '30d').strip().lower()
     if range_key not in ('7d', '30d', '90d', 'ytd', 'all'):
         range_key = '30d'
@@ -3465,6 +3491,7 @@ def _load_chart_prefs_dict():
         'dashboardPinnedIds': [],
         'dashboardRange': '30d',
         'hideDefaultDemandChart': False,
+        'pinnedGraphUsers': {},
     }
     if not raw.strip():
         return default_state
@@ -3475,6 +3502,20 @@ def _load_chart_prefs_dict():
         rng = parsed.get('dashboardRange')
         if rng not in ('7d', '30d', '90d', 'ytd', 'all'):
             rng = '30d'
+        raw_pgu = parsed.get('pinnedGraphUsers')
+        clean_pgu = {}
+        if isinstance(raw_pgu, dict):
+            for cid, uids in raw_pgu.items():
+                if isinstance(uids, list):
+                    clean_ids = []
+                    for x in uids:
+                        try:
+                            xi = int(x)
+                            if xi not in clean_ids:
+                                clean_ids.append(xi)
+                        except Exception:
+                            pass
+                    clean_pgu[str(cid)] = clean_ids
         return {
             'customCharts': parsed.get('customCharts') if isinstance(parsed.get('customCharts'), list) else [],
             'builtInOverrides': parsed.get('builtInOverrides') if isinstance(parsed.get('builtInOverrides'), dict) else {},
@@ -3482,6 +3523,7 @@ def _load_chart_prefs_dict():
             'dashboardPinnedIds': parsed.get('dashboardPinnedIds') if isinstance(parsed.get('dashboardPinnedIds'), list) else [],
             'dashboardRange': rng,
             'hideDefaultDemandChart': bool(parsed.get('hideDefaultDemandChart', False)),
+            'pinnedGraphUsers': clean_pgu,
         }
     except Exception:
         return default_state
@@ -3508,6 +3550,7 @@ def save_custom_financial_charts():
         'dashboardPinnedIds': data.get('dashboardPinnedIds') if isinstance(data.get('dashboardPinnedIds'), list) else existing['dashboardPinnedIds'],
         'dashboardRange': rng,
         'hideDefaultDemandChart': bool(data['hideDefaultDemandChart']) if 'hideDefaultDemandChart' in data else existing['hideDefaultDemandChart'],
+        'pinnedGraphUsers': existing['pinnedGraphUsers'],
     }
     config = LabConfig.get_config()
     config.custom_financial_charts = json.dumps(payload)
@@ -4213,6 +4256,67 @@ def save_dashboard_graph_prefs():
     config.custom_financial_charts = json.dumps(payload)
     db.session.commit()
     return jsonify({'success': True, **payload})
+
+
+@app.route('/api/dashboard/pinned-graphs/<path:chart_id>/visibility', methods=['PUT'])
+@admin_required
+def update_pinned_graph_visibility(chart_id):
+    """Allow Admin/Master to choose which of their users can see a specific pinned graph on the Dashboard."""
+    db.session.bind = app.lab_engine
+    data = request.get_json(silent=True) or {}
+    raw_ids = data.get('user_ids')
+    if not isinstance(raw_ids, list):
+        return jsonify({'error': 'user_ids must be a list of user IDs.'}), 400
+
+    requested_ids = []
+    for x in raw_ids:
+        try:
+            xi = int(x)
+            if xi not in requested_ids:
+                requested_ids.append(xi)
+        except Exception:
+            pass
+
+    existing = _load_chart_prefs_dict()
+    pgu = dict(existing.get('pinnedGraphUsers') or {})
+    current_allowed = set(pgu.get(chart_id) or [])
+
+    if is_session_master():
+        valid_users = {
+            u.id for u in User.query.all()
+            if not _is_master_user(u)
+        }
+        next_allowed = [uid for uid in requested_ids if uid in valid_users]
+    else:
+        acting_uid = session.get('user_id')
+        acting_user = db.session.get(User, int(acting_uid)) if acting_uid and not str(acting_uid).startswith('master_') else None
+        acting_org_id = acting_user.organization_id if acting_user else None
+
+        org_query = User.query
+        if acting_org_id is not None:
+            org_query = org_query.filter(User.organization_id == acting_org_id)
+        managed_user_ids = {
+            u.id for u in org_query.all()
+            if not _is_master_user(u)
+        }
+        preserved_other_orgs = [uid for uid in current_allowed if uid not in managed_user_ids]
+        selected_in_org = [uid for uid in requested_ids if uid in managed_user_ids]
+        next_allowed = preserved_other_orgs + [uid for uid in selected_in_org if uid not in preserved_other_orgs]
+
+    pgu[chart_id] = next_allowed
+    payload = {
+        **existing,
+        'pinnedGraphUsers': pgu,
+    }
+    config = LabConfig.get_config()
+    config.custom_financial_charts = json.dumps(payload)
+    db.session.commit()
+    return jsonify({
+        'success': True,
+        'chartId': chart_id,
+        'userIds': next_allowed,
+        'pinnedGraphUsers': pgu,
+    })
 
 # --- PAYMENTS (money OUT: bills, rent, ordered services) ---
 

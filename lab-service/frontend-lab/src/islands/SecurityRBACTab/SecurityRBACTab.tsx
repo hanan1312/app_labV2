@@ -46,12 +46,20 @@ interface SecurityUser {
   permissions: string;
 }
 
+interface RoleFeaturesPayload {
+  can_new_order_action: boolean;
+  can_edit_patient_action: boolean;
+  clickable_patient_records: boolean;
+  clickable_dashboard_cards: string[];
+}
+
 interface RoleItem {
   id: number;
   name: string;
   color: string;
   default_permissions: string;
   dashboard_cards?: string[];
+  role_features?: RoleFeaturesPayload;
   can_sign_in: boolean;
   is_builtin: boolean;
   user_count: number;
@@ -220,6 +228,11 @@ export default function SecurityRBACTab() {
   const [rolePerms, setRolePerms] = useState<Set<string>>(new Set());
   const [roleCardOrder, setRoleCardOrder] = useState<string[]>([...DEFAULT_DASHBOARD_CARDS]);
   const [roleCardEnabled, setRoleCardEnabled] = useState<Set<string>>(new Set(DEFAULT_DASHBOARD_CARDS));
+  const [roleCardClickable, setRoleCardClickable] = useState<Set<string>>(new Set(DEFAULT_DASHBOARD_CARDS));
+  const [roleCanNewOrder, setRoleCanNewOrder] = useState(true);
+  const [roleCanEditPatient, setRoleCanEditPatient] = useState(true);
+  const [roleClickableRecords, setRoleClickableRecords] = useState(true);
+  const [roleFeaturesCustomized, setRoleFeaturesCustomized] = useState(false);
   const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [savingRole, setSavingRole] = useState(false);
 
@@ -693,13 +706,43 @@ export default function SecurityRBACTab() {
     setRoleName(role?.name || '');
     setRoleColor(role?.color || '#5cbdb9');
     setRoleCanSignIn(role ? role.can_sign_in : true);
-    setRolePerms(new Set(role?.default_permissions ? role.default_permissions.split(',').filter(Boolean) : []));
+    const permsSet = new Set(role?.default_permissions ? role.default_permissions.split(',').filter(Boolean) : []);
+    setRolePerms(permsSet);
 
     const savedCards = Array.isArray(role?.dashboard_cards) ? role!.dashboard_cards! : [...DEFAULT_DASHBOARD_CARDS];
     const fullOrder = [...savedCards, ...DEFAULT_DASHBOARD_CARDS.filter((c) => !savedCards.includes(c))];
     setRoleCardOrder(fullOrder);
     setRoleCardEnabled(new Set(savedCards));
+
+    const defaultSupportsPatients =
+      (role?.name || '').toLowerCase() === 'admin' ||
+      savedCards.includes('all_patients') ||
+      permsSet.has('clients');
+    const rf = role?.role_features;
+    setRoleCanNewOrder(rf ? Boolean(rf.can_new_order_action) : defaultSupportsPatients);
+    setRoleCanEditPatient(rf ? Boolean(rf.can_edit_patient_action) : defaultSupportsPatients);
+    setRoleClickableRecords(rf ? Boolean(rf.clickable_patient_records) : defaultSupportsPatients);
+    setRoleCardClickable(
+      new Set(
+        rf && Array.isArray(rf.clickable_dashboard_cards)
+          ? rf.clickable_dashboard_cards
+          : defaultSupportsPatients
+          ? savedCards
+          : []
+      )
+    );
+    setRoleFeaturesCustomized(Boolean(role));
     setRoleModalOpen(true);
+  }
+
+  function syncRoleFeatureDefaultsIfAuto(nextCards: Set<string>, nextPerms: Set<string>, nextName?: string) {
+    if (roleFeaturesCustomized) return;
+    const rn = (nextName ?? roleName).trim().toLowerCase();
+    const supports = rn === 'admin' || nextCards.has('all_patients') || nextPerms.has('clients');
+    setRoleCanNewOrder(supports);
+    setRoleCanEditPatient(supports);
+    setRoleClickableRecords(supports);
+    setRoleCardClickable(supports ? new Set(nextCards) : new Set());
   }
 
   function moveRoleCard(cardId: string, dir: -1 | 1) {
@@ -737,6 +780,7 @@ export default function SecurityRBACTab() {
     setSavingRole(true);
     try {
       const orderedEnabledCards = roleCardOrder.filter((id) => roleCardEnabled.has(id));
+      const clickableEnabledCards = orderedEnabledCards.filter((id) => roleCardClickable.has(id));
       const url = editingRole ? `/api/auth/roles/${editingRole.id}` : '/api/auth/roles';
       const method = editingRole ? 'PUT' : 'POST';
       const res = await apiFetch(url, {
@@ -747,6 +791,12 @@ export default function SecurityRBACTab() {
           can_sign_in: roleCanSignIn,
           default_permissions: [...rolePerms].join(','),
           dashboard_cards: orderedEnabledCards,
+          role_features: {
+            can_new_order_action: roleCanNewOrder,
+            can_edit_patient_action: roleCanEditPatient,
+            clickable_patient_records: roleClickableRecords,
+            clickable_dashboard_cards: clickableEnabledCards,
+          },
           reapply_to_users: true,
         }),
       });
@@ -1606,9 +1656,25 @@ export default function SecurityRBACTab() {
                       {r.can_sign_in ? 'Sign-in On' : 'Suspended'}
                     </span>
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 10 }}>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 8 }}>
                     {r.user_count} user(s) · {r.default_permissions ? r.default_permissions.split(',').filter(Boolean).length : 0} tab(s) · {rCards.length} dashboard card(s)
                   </div>
+                  {r.role_features && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
+                      <span className={`pill ${r.role_features.can_new_order_action ? 'info' : 'ghost'}`} style={{ fontSize: 10 }}>
+                        New Order: {r.role_features.can_new_order_action ? 'On' : 'Off'}
+                      </span>
+                      <span className={`pill ${r.role_features.can_edit_patient_action ? 'info' : 'ghost'}`} style={{ fontSize: 10 }}>
+                        Edit Patient: {r.role_features.can_edit_patient_action ? 'On' : 'Off'}
+                      </span>
+                      <span className={`pill ${r.role_features.clickable_patient_records ? 'info' : 'ghost'}`} style={{ fontSize: 10 }}>
+                        Clickable Rows: {r.role_features.clickable_patient_records ? 'On' : 'Off'}
+                      </span>
+                      <span className="pill ghost" style={{ fontSize: 10 }}>
+                        Clickable Cards: {(r.role_features.clickable_dashboard_cards || []).length}/{rCards.length}
+                      </span>
+                    </div>
+                  )}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 12 }}>
                     {rCards.map((cid, idx) => (
                       <span key={cid} className="pill ghost" style={{ fontSize: 10.5 }}>
@@ -2218,7 +2284,8 @@ export default function SecurityRBACTab() {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                   {roleCardOrder.map((cardId, idx) => {
                     const meta = DASHBOARD_CARD_META[cardId] || { label: cardId, icon: '📌', color: '#5cbdb9' };
-                    const enabled = roleCardEnabled.has(cardId);
+                      const enabled = roleCardEnabled.has(cardId);
+                    const cardClickable = roleCardClickable.has(cardId);
                     return (
                       <div
                         key={cardId}
@@ -2238,6 +2305,7 @@ export default function SecurityRBACTab() {
                           border: `1px solid ${enabled ? meta.color + '66' : 'var(--border)'}`,
                           opacity: enabled ? 1 : 0.55,
                           cursor: 'grab',
+                          flexWrap: 'wrap',
                         }}
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
@@ -2250,6 +2318,7 @@ export default function SecurityRBACTab() {
                               if (e.target.checked) next.add(cardId);
                               else next.delete(cardId);
                               setRoleCardEnabled(next);
+                              syncRoleFeatureDefaultsIfAuto(next, rolePerms);
                             }}
                             style={{ width: 15, height: 15, margin: 0, accentColor: meta.color }}
                           />
@@ -2257,8 +2326,41 @@ export default function SecurityRBACTab() {
                             {meta.icon} {meta.label}
                           </span>
                         </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <span style={{ fontSize: 11, color: 'var(--muted)', marginRight: 4 }}>#{idx + 1}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          {enabled && (
+                            <label
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                fontSize: 11,
+                                color: cardClickable ? 'var(--teal)' : 'var(--muted)',
+                                cursor: 'pointer',
+                                padding: '2px 7px',
+                                borderRadius: 999,
+                                background: cardClickable ? 'rgba(92,189,185,0.14)' : 'rgba(255,255,255,0.04)',
+                                border: `1px solid ${cardClickable ? 'rgba(92,189,185,0.45)' : 'var(--border)'}`,
+                                margin: 0,
+                              }}
+                              title="Allow clicking patient/visit records inside this Dashboard card's table"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={cardClickable}
+                                onChange={(e) => {
+                                  setRoleFeaturesCustomized(true);
+                                  const next = new Set(roleCardClickable);
+                                  if (e.target.checked) next.add(cardId);
+                                  else next.delete(cardId);
+                                  setRoleCardClickable(next);
+                                }}
+                                style={{ width: 13, height: 13, margin: 0, accentColor: 'var(--teal)' }}
+                              />
+                              <span>🖱️ Clickable</span>
+                            </label>
+                          )}
+                          <span style={{ fontSize: 11, color: 'var(--muted)', marginRight: 2 }}>#{idx + 1}</span>
                           <button
                             type="button"
                             className="btn ghost"
@@ -2284,6 +2386,54 @@ export default function SecurityRBACTab() {
                 </div>
               </div>
 
+              {/* Optional Table Actions & Record Clickability Overrides */}
+              <div style={{ padding: 12, borderRadius: 10, background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)' }}>
+                <h4 style={{ margin: '0 0 4px', fontSize: 13.5, color: 'var(--text)' }}>
+                  ⚙️ Table Actions &amp; Clickable Patient Records (Optional)
+                </h4>
+                <p style={{ margin: '0 0 10px', fontSize: 11.5, color: 'var(--muted)' }}>
+                  By default, roles without the All Patients card or Patients tab have these disabled. Master can enable or disable any option per role.
+                </p>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={roleCanNewOrder}
+                      onChange={(e) => {
+                        setRoleFeaturesCustomized(true);
+                        setRoleCanNewOrder(e.target.checked);
+                      }}
+                      style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
+                    />
+                    <span>📋 Show &quot;New Order&quot; in table Action menu</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={roleCanEditPatient}
+                      onChange={(e) => {
+                        setRoleFeaturesCustomized(true);
+                        setRoleCanEditPatient(e.target.checked);
+                      }}
+                      style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
+                    />
+                    <span>✏️ Show &quot;Edit Patient&quot; in table Action menu</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0, cursor: 'pointer', fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={roleClickableRecords}
+                      onChange={(e) => {
+                        setRoleFeaturesCustomized(true);
+                        setRoleClickableRecords(e.target.checked);
+                      }}
+                      style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
+                    />
+                    <span>🖱️ Allow clickable patient records in tables</span>
+                  </label>
+                </div>
+              </div>
+
               <h4 style={{ fontSize: 13, margin: '4px 0 0' }}>Default Tab &amp; Feature Permissions</h4>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                 {modalOptions.map((opt) => (
@@ -2296,6 +2446,7 @@ export default function SecurityRBACTab() {
                         if (e.target.checked) next.add(opt.key);
                         else next.delete(opt.key);
                         setRolePerms(next);
+                        syncRoleFeatureDefaultsIfAuto(roleCardEnabled, next);
                       }}
                       style={{ width: 16, height: 16, margin: 0, accentColor: 'var(--teal)' }}
                     />

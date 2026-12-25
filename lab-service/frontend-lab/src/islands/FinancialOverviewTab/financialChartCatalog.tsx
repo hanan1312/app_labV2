@@ -161,6 +161,7 @@ export interface FinancialChartPrefs {
   dashboardPinnedIds: string[];
   dashboardRange: RangeKey;
   hideDefaultDemandChart: boolean;
+  pinnedGraphUsers?: Record<string, number[]>;
 }
 
 export function resolvePinnedChartMeta(

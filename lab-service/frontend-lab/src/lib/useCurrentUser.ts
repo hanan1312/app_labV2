@@ -15,6 +15,13 @@ export interface UserOrganizationInfo {
   regular_user_count: number;
 }
 
+export interface RoleFeatures {
+  canNewOrderAction: boolean;
+  canEditPatientAction: boolean;
+  clickablePatientRecords: boolean;
+  clickableDashboardCards: string[];
+}
+
 export interface CurrentUser {
   id: number | string;
   username: string;
@@ -25,6 +32,7 @@ export interface CurrentUser {
   isSimulated?: boolean;
   permissions: string[];
   dashboardCards: string[];
+  roleFeatures: RoleFeatures;
   organizationId: number | null;
   organization: UserOrganizationInfo | null;
   avatarUrl: string;
@@ -37,6 +45,38 @@ export const DEFAULT_DASHBOARD_CARDS = [
   'finished_results',
   'delivered_results',
 ];
+
+function parseRoleFeatures(
+  raw: {
+    can_new_order_action?: boolean;
+    can_edit_patient_action?: boolean;
+    clickable_patient_records?: boolean;
+    clickable_dashboard_cards?: string[];
+  } | null | undefined,
+  cards: string[],
+  perms: string[],
+  isAdminOrMaster: boolean
+): RoleFeatures {
+  const supportsPatients = isAdminOrMaster || cards.includes('all_patients') || perms.includes('clients');
+  if (raw && typeof raw === 'object') {
+    return {
+      canNewOrderAction: typeof raw.can_new_order_action === 'boolean' ? raw.can_new_order_action : supportsPatients,
+      canEditPatientAction: typeof raw.can_edit_patient_action === 'boolean' ? raw.can_edit_patient_action : supportsPatients,
+      clickablePatientRecords: typeof raw.clickable_patient_records === 'boolean' ? raw.clickable_patient_records : supportsPatients,
+      clickableDashboardCards: Array.isArray(raw.clickable_dashboard_cards)
+        ? raw.clickable_dashboard_cards
+        : supportsPatients
+        ? [...cards]
+        : [],
+    };
+  }
+  return {
+    canNewOrderAction: supportsPatients,
+    canEditPatientAction: supportsPatients,
+    clickablePatientRecords: supportsPatients,
+    clickableDashboardCards: supportsPatients ? [...cards] : [],
+  };
+}
 
 export function useCurrentUser() {
   const [realUser, setRealUser] = useState<CurrentUser | null>(null);
@@ -65,19 +105,24 @@ export function useCurrentUser() {
             : (data.role || '').toLowerCase() === 'admin'
             ? 'admin'
             : 'user';
+        const parsedPerms = typeof data.permissions === 'string'
+          ? data.permissions.split(',').map((p: string) => p.trim()).filter(Boolean)
+          : data.permissions || [];
+        const parsedCards = Array.isArray(data.dashboard_cards)
+          ? data.dashboard_cards
+          : DEFAULT_DASHBOARD_CARDS;
+        const parsedRoles = Array.isArray(data.roles) && data.roles.length ? data.roles : [data.role || 'user'];
+        const isAdmOrMaster = isMaster || (data.role || '').toLowerCase() === 'admin' || parsedRoles.some((r: string) => r.toLowerCase() === 'admin');
         setRealUser({
           id: data.id,
           username: data.username,
           role: isMaster ? 'master' : data.role,
-          roles: Array.isArray(data.roles) && data.roles.length ? data.roles : [data.role || 'user'],
+          roles: parsedRoles,
           roleSlug,
           isMaster,
-          permissions: typeof data.permissions === 'string'
-            ? data.permissions.split(',').map((p: string) => p.trim()).filter(Boolean)
-            : data.permissions || [],
-          dashboardCards: Array.isArray(data.dashboard_cards)
-            ? data.dashboard_cards
-            : DEFAULT_DASHBOARD_CARDS,
+          permissions: parsedPerms,
+          dashboardCards: parsedCards,
+          roleFeatures: parseRoleFeatures(data.role_features, parsedCards, parsedPerms, isAdmOrMaster),
           organizationId: data.organization_id ?? null,
           organization: data.organization ?? null,
           avatarUrl: data.avatar_url || '',
@@ -104,22 +149,27 @@ export function useCurrentUser() {
   void simTick;
   const sim = realUser?.isMaster ? window._viewAsSimulation : null;
   const user: CurrentUser | null = sim
-    ? {
-        id: sim.id,
-        username: sim.username,
-        role: sim.role,
-        roles: Array.isArray(sim.roles) && sim.roles.length ? sim.roles : [sim.role || 'user'],
-        roleSlug: (sim.role || 'user').toLowerCase(),
-        isMaster: false,
-        isSimulated: true,
-        permissions: Array.isArray(sim.permissions) ? sim.permissions : [],
-        dashboardCards: Array.isArray(sim.dashboard_cards)
-          ? sim.dashboard_cards
-          : DEFAULT_DASHBOARD_CARDS,
-        organizationId: sim.organization_id ?? null,
-        organization: null,
-        avatarUrl: '',
-      }
+    ? (() => {
+        const simPerms = Array.isArray(sim.permissions) ? sim.permissions : [];
+        const simCards = Array.isArray(sim.dashboard_cards) ? sim.dashboard_cards : DEFAULT_DASHBOARD_CARDS;
+        const simRoles = Array.isArray(sim.roles) && sim.roles.length ? sim.roles : [sim.role || 'user'];
+        const simIsAdm = (sim.role || '').toLowerCase() === 'admin' || simRoles.some((r) => r.toLowerCase() === 'admin');
+        return {
+          id: sim.id,
+          username: sim.username,
+          role: sim.role,
+          roles: simRoles,
+          roleSlug: (sim.role || 'user').toLowerCase(),
+          isMaster: false,
+          isSimulated: true,
+          permissions: simPerms,
+          dashboardCards: simCards,
+          roleFeatures: parseRoleFeatures(sim.role_features, simCards, simPerms, simIsAdm),
+          organizationId: sim.organization_id ?? null,
+          organization: null,
+          avatarUrl: '',
+        };
+      })()
     : realUser;
 
   const isMaster = Boolean(user?.isMaster);

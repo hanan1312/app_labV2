@@ -4,6 +4,7 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import VisitsTable, { type VisitRow } from '../DashboardTab/VisitsTable';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 
 interface PagedVisits {
   items: VisitRow[];
@@ -26,6 +27,8 @@ const filterInputStyle = {
 
 export default function PendingSamplesTab() {
   const { t } = useTranslations();
+  const { user, isMaster, isAdmin } = useCurrentUser();
+  const canClickRecords = isMaster || isAdmin || Boolean(user?.roleFeatures?.clickablePatientRecords);
 
   const [data, setData] = useState<PagedVisits>(EMPTY);
   const [page, setPage] = useState(1);
@@ -201,7 +204,7 @@ export default function PendingSamplesTab() {
         title={t('alerts.title_pending_appointments', 'List of Pending Appointments')}
         rows={data.items}
         startIndex={(data.page - 1) * (data.per_page || 100)}
-        clickable
+        clickable={canClickRecords}
         selected={selected}
         onToggleRow={toggleRow}
         onToggleAll={toggleAll}

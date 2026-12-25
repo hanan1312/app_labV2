@@ -6622,6 +6622,7 @@ function switchRole(selection, isInitialLoad = false) {
                 roles: Array.isArray(foundUser.roles) ? foundUser.roles : [foundUser.role || 'user'],
                 permissions: perms,
                 dashboard_cards: Array.isArray(foundUser.dashboard_cards) ? foundUser.dashboard_cards : undefined,
+                role_features: foundUser.role_features || undefined,
                 organization_id: foundUser.organization_id ?? null,
             };
         }
@@ -6638,6 +6639,7 @@ function switchRole(selection, isInitialLoad = false) {
                 roles: [foundRole.name],
                 permissions: perms,
                 dashboard_cards: Array.isArray(foundRole.dashboard_cards) ? foundRole.dashboard_cards : undefined,
+                role_features: foundRole.role_features || undefined,
                 organization_id: null,
             };
         }

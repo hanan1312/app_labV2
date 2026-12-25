@@ -93,6 +93,57 @@ def _resolve_dashboard_cards_for_roles(roles_list):
     return ordered
 
 
+def _resolve_role_features_for_roles(roles_list):
+    """Merge per-role table action & clickable-record settings across a user's assigned role(s)."""
+    full_access = {
+        'can_new_order_action': True,
+        'can_edit_patient_action': True,
+        'clickable_patient_records': True,
+        'clickable_dashboard_cards': list(DEFAULT_DASHBOARD_CARDS),
+    }
+    if not roles_list:
+        return full_access
+    if any((r or '').strip().lower() == 'admin' for r in roles_list):
+        return full_access
+    role_objs = Role.query.filter(Role.name.in_(roles_list)).all()
+    if not role_objs:
+        return full_access
+    merged_cards = []
+    can_new_order = False
+    can_edit_patient = False
+    clickable_records = False
+    for robj in role_objs:
+        rf = robj.get_role_features()
+        if rf.get('can_new_order_action'):
+            can_new_order = True
+        if rf.get('can_edit_patient_action'):
+            can_edit_patient = True
+        if rf.get('clickable_patient_records'):
+            clickable_records = True
+        for cid in rf.get('clickable_dashboard_cards') or []:
+            if cid not in merged_cards:
+                merged_cards.append(cid)
+    return {
+        'can_new_order_action': can_new_order,
+        'can_edit_patient_action': can_edit_patient,
+        'clickable_patient_records': clickable_records,
+        'clickable_dashboard_cards': merged_cards,
+    }
+
+
+def _sanitize_role_features_payload(raw):
+    if not isinstance(raw, dict):
+        return ''
+    raw_cards = raw.get('clickable_dashboard_cards')
+    clean_cards = [c for c in raw_cards if c in DEFAULT_DASHBOARD_CARDS] if isinstance(raw_cards, list) else []
+    return json.dumps({
+        'can_new_order_action': bool(raw.get('can_new_order_action', False)),
+        'can_edit_patient_action': bool(raw.get('can_edit_patient_action', False)),
+        'clickable_patient_records': bool(raw.get('clickable_patient_records', False)),
+        'clickable_dashboard_cards': clean_cards,
+    })
+
+
 def _org_seat_stats(org_id):
     if not org_id:
         return {'total': 0, 'admins': 0, 'users': 0}
@@ -507,6 +558,12 @@ def get_current_user():
                 'organization': None,
                 'avatar_url': '',
                 'dashboard_cards': list(DEFAULT_DASHBOARD_CARDS),
+                'role_features': {
+                    'can_new_order_action': True,
+                    'can_edit_patient_action': True,
+                    'clickable_patient_records': True,
+                    'clickable_dashboard_cards': list(DEFAULT_DASHBOARD_CARDS),
+                },
                 # 🚨 CRITICAL FIX 1: Give the master account full permissions explicitly
                 'permissions': 'dashboard,patients,tests,samples,reports,financial,warehouse,settings,transactions,whatsapp,whatsapp_pairing,approve_results,cameras,security,activity-log,system-logs,tiers'
             }), 200
@@ -538,6 +595,16 @@ def get_current_user():
                 list(DEFAULT_DASHBOARD_CARDS)
                 if user_is_master
                 else _resolve_dashboard_cards_for_roles(user.get_roles_list())
+            )
+            user_data['role_features'] = (
+                {
+                    'can_new_order_action': True,
+                    'can_edit_patient_action': True,
+                    'clickable_patient_records': True,
+                    'clickable_dashboard_cards': list(DEFAULT_DASHBOARD_CARDS),
+                }
+                if user_is_master
+                else _resolve_role_features_for_roles(user.get_roles_list())
             )
             org_dict = None
             if user.organization_id:
@@ -689,6 +756,7 @@ def get_settings_users():
             'employee_name': emp.name if emp else None,
             'permissions': ','.join(perms_by_user.get(u.id, [])),
             'dashboard_cards': _resolve_dashboard_cards_for_roles(roles_list),
+            'role_features': _resolve_role_features_for_roles(roles_list),
         })
     return jsonify(result)
 
@@ -1429,11 +1497,14 @@ def create_role():
     else:
         clean_cards = list(DEFAULT_DASHBOARD_CARDS)
 
+    role_features_json = _sanitize_role_features_payload(data.get('role_features')) if 'role_features' in data else ''
+
     role = Role(
         name=name,
         color=(data.get('color') or '#5cbdb9').strip(),
         default_permissions=','.join(raw_default_perms),
         dashboard_cards_json=json.dumps(clean_cards),
+        role_features_json=role_features_json,
         can_sign_in=bool(data.get('can_sign_in', True)),
         is_builtin=False,
     )
@@ -1473,6 +1544,8 @@ def update_role(role_id):
     if 'dashboard_cards' in data and isinstance(data['dashboard_cards'], list):
         clean_cards = [c for c in data['dashboard_cards'] if c in DEFAULT_DASHBOARD_CARDS]
         role.dashboard_cards_json = json.dumps(clean_cards)
+    if 'role_features' in data and isinstance(data['role_features'], dict):
+        role.role_features_json = _sanitize_role_features_payload(data['role_features'])
     if 'default_permissions' in data:
         new_perms_list = [p.strip() for p in (data['default_permissions'] or '').split(',') if p.strip()]
         role.default_permissions = ','.join(new_perms_list)

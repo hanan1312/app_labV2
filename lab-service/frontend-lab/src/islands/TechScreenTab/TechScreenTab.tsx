@@ -4,11 +4,14 @@ import { useTranslations } from '../../lib/i18n';
 import { PaginationControls } from '../../lib/PaginationControls';
 import VisitsTable, { type VisitRow } from '../DashboardTab/VisitsTable';
 import { onNavTabClick } from '../../lib/onNavTabClick';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 
 type ViewType = 'pending' | 'finished' | null;
 
 export default function TechScreenTab() {
   const { t } = useTranslations();
+  const { user, isMaster, isAdmin } = useCurrentUser();
+  const canClickRecords = isMaster || isAdmin || Boolean(user?.roleFeatures?.clickablePatientRecords);
 
   const [allVisits, setAllVisits] = useState<VisitRow[]>([]);
   const [view, setView] = useState<ViewType>(null);
@@ -164,7 +167,7 @@ export default function TechScreenTab() {
             title={view === 'pending' ? t('tech_screen.pending_card', 'Samples Waiting For Collection') : t('tech_screen.finished_card', 'Collected (Waiting for Reports)')}
             rows={pageItems}
             startIndex={startIndex}
-            clickable
+            clickable={canClickRecords}
             selected={selected}
             onToggleRow={toggleRow}
             onToggleAll={toggleAll}

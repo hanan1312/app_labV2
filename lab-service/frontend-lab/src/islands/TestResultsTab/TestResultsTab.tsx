@@ -45,8 +45,9 @@ const filterInputStyle = {
 
 export default function TestResultsTab() {
   const { t } = useTranslations();
-  const { user, isAdmin } = useCurrentUser();
+  const { user, isAdmin, isMaster } = useCurrentUser();
   const canApprove = isAdmin || (user?.permissions.includes('approve_results') ?? false);
+  const canClickRecords = isMaster || isAdmin || Boolean(user?.roleFeatures?.clickablePatientRecords);
 
   const [data, setData] = useState<PagedVisits>(EMPTY);
   const [page, setPage] = useState(1);
@@ -636,11 +637,15 @@ export default function TestResultsTab() {
                   <tr
                     key={v.id}
                     className={isActivelyRetrying ? 'suspended-resending-row' : undefined}
-                    onClick={(e) => {
-                      if (!(e.target as HTMLElement).closest('.no-row-click')) window.openVisitResultsModal(v.id);
-                    }}
+                    onClick={
+                      canClickRecords
+                        ? (e) => {
+                            if (!(e.target as HTMLElement).closest('.no-row-click')) window.openVisitResultsModal(v.id);
+                          }
+                        : undefined
+                    }
                     style={{
-                      cursor: 'pointer',
+                      cursor: canClickRecords ? 'pointer' : undefined,
                       background: isHighlighted
                         ? 'rgba(16, 185, 129, 0.16)'
                         : isFailedHighlighted
@@ -656,7 +661,7 @@ export default function TestResultsTab() {
                             ? 'inset 4px 0 0 #f59e0b'
                             : undefined,
                     }}
-                    title={t('alerts.view_results_title', 'View results')}
+                    title={canClickRecords ? t('alerts.view_results_title', 'View results') : undefined}
                   >
                     {showCheckbox && (
                       <td className="no-row-click">

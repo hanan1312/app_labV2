@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import { useSkinConfig, statusInfo, type SkinConfig } from '../../lib/skinConfig';
+import { useCurrentUser } from '../../lib/useCurrentUser';
 
 export interface VisitRow {
   id?: number; // absent for the "total" view's unbooked-client placeholder rows
@@ -49,7 +50,19 @@ function statusBadge(row: VisitRow, skin: SkinConfig | null, t: TFunc): { pillCl
   return { pillClass: s.colorClass, text: s.label };
 }
 
-function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCollectSample: (visitId: string) => void }) {
+function RowActions({
+  row,
+  t,
+  onCollectSample,
+  allowNewOrder,
+  allowEditPatient,
+}: {
+  row: VisitRow;
+  t: TFunc;
+  onCollectSample: (visitId: string) => void;
+  allowNewOrder: boolean;
+  allowEditPatient: boolean;
+}) {
   const dropdownContentStyle: CSSProperties = {
     display: 'none',
     position: 'absolute',
@@ -63,6 +76,7 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
 
   switch (row.status) {
     case 'registered':
+      if (!allowNewOrder) return null;
       return (
         <button className="btn" style={{ background: 'var(--teal)', color: '#04121d' }} onClick={() => window.openBookTestModal(row.patient_id)}>
           {t('alerts.btn_order_now', 'Order Now')}
@@ -73,7 +87,9 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
         <div className="action-dropdown" style={{ position: 'relative', display: 'inline-block' }}>
           <button className="btn ghost">{t('alerts.action_menu_label', 'Action ▾')}</button>
           <div className="action-dropdown-content" style={dropdownContentStyle}>
-            <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
+            {allowNewOrder && (
+              <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
+            )}
             <button
               onClick={() =>
                 typeof window.openResultsEntry === 'function'
@@ -86,7 +102,9 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>
               {t('alerts.btn_upload_pdf_report', '📤 Upload PDF Report')}
             </button>
-            <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            {allowEditPatient && (
+              <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            )}
           </div>
         </div>
       );
@@ -113,8 +131,12 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>
               {t('alerts.btn_upload_additional_pdf', '📤 Upload Additional PDF')}
             </button>
-            <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
-            <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            {allowNewOrder && (
+              <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
+            )}
+            {allowEditPatient && (
+              <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            )}
           </div>
         </div>
       );
@@ -136,8 +158,12 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>
               {t('alerts.btn_upload_pdf_report', '📤 Upload PDF Report')}
             </button>
-            <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
-            <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            {allowNewOrder && (
+              <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
+            )}
+            {allowEditPatient && (
+              <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            )}
           </div>
         </div>
       );
@@ -152,8 +178,12 @@ function RowActions({ row, t, onCollectSample }: { row: VisitRow; t: TFunc; onCo
             <button onClick={() => window.openUploadModal(row.visit_id, row.patient_id, row.patient_name)}>
               {t('alerts.btn_upload_additional_pdf', '📤 Upload Additional PDF')}
             </button>
-            <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
-            <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            {allowNewOrder && (
+              <button onClick={() => window.openBookTestModal(row.patient_id)}>{t('alerts.btn_new_order', '📋 New Order')}</button>
+            )}
+            {allowEditPatient && (
+              <button onClick={() => window.quickEditPatient(row.patient_id)}>{t('alerts.btn_edit_patient', '✏️ Edit Patient')}</button>
+            )}
           </div>
         </div>
       );
@@ -214,6 +244,9 @@ export default function VisitsTable({
   t: TFunc;
 }) {
   const { skin } = useSkinConfig();
+  const { user, isMaster, isAdmin } = useCurrentUser();
+  const allowNewOrder = isMaster || isAdmin || Boolean(user?.roleFeatures?.canNewOrderAction);
+  const allowEditPatient = isMaster || isAdmin || Boolean(user?.roleFeatures?.canEditPatientAction);
   const [retryingAllSuspended, setRetryingAllSuspended] = useState(
     () => Boolean((window as unknown as { _suspendedResendingActive?: boolean })._suspendedResendingActive)
   );
@@ -435,7 +468,13 @@ export default function VisitsTable({
                       )}
                     </td>
                     <td className="no-row-click" style={{ textAlign: 'right' }}>
-                      <RowActions row={row} t={t} onCollectSample={onCollectSample} />
+                      <RowActions
+                        row={row}
+                        t={t}
+                        onCollectSample={onCollectSample}
+                        allowNewOrder={allowNewOrder}
+                        allowEditPatient={allowEditPatient}
+                      />
                     </td>
                   </tr>
                 );
