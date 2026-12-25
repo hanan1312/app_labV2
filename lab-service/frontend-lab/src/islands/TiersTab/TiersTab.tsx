@@ -29,6 +29,7 @@ export default function TiersTab() {
   const [maxTotalStr, setMaxTotalStr] = useState('10');
   const [maxAdminsStr, setMaxAdminsStr] = useState('2');
   const [maxUsersStr, setMaxUsersStr] = useState('8');
+  const [usersManuallyEdited, setUsersManuallyEdited] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const reload = () => {
@@ -73,6 +74,7 @@ export default function TiersTab() {
     setMaxTotalStr('10');
     setMaxAdminsStr('2');
     setMaxUsersStr('8');
+    setUsersManuallyEdited(false);
     setModalOpen(true);
   };
 
@@ -82,6 +84,7 @@ export default function TiersTab() {
     setMaxTotalStr(String(tier.max_total_users));
     setMaxAdminsStr(String(tier.max_admins));
     setMaxUsersStr(String(tier.max_users));
+    setUsersManuallyEdited(false);
     setModalOpen(true);
   };
 
@@ -92,15 +95,29 @@ export default function TiersTab() {
   const sanitizeDigits = (raw: string) => raw.replace(/\D+/g, '').slice(0, 5);
 
   const handleTotalChange = (raw: string) => {
-    setMaxTotalStr(sanitizeDigits(raw));
+    const clean = sanitizeDigits(raw);
+    setMaxTotalStr(clean);
+    if (!usersManuallyEdited && clean !== '' && maxAdminsStr !== '') {
+      const nextTotal = parseInt(clean, 10) || 0;
+      const curAdmins = parseInt(maxAdminsStr, 10) || 0;
+      setMaxUsersStr(String(Math.max(0, nextTotal - curAdmins)));
+    }
   };
 
   const handleAdminsChange = (raw: string) => {
-    setMaxAdminsStr(sanitizeDigits(raw));
+    const clean = sanitizeDigits(raw);
+    setMaxAdminsStr(clean);
+    if (!usersManuallyEdited && clean !== '' && maxTotalStr !== '') {
+      const curTotal = parseInt(maxTotalStr, 10) || 0;
+      const nextAdmins = parseInt(clean, 10) || 0;
+      setMaxUsersStr(String(Math.max(0, curTotal - nextAdmins)));
+    }
   };
 
   const handleUsersChange = (raw: string) => {
-    setMaxUsersStr(sanitizeDigits(raw));
+    const clean = sanitizeDigits(raw);
+    setMaxUsersStr(clean);
+    setUsersManuallyEdited(clean !== '');
   };
 
   const handleSave = async (e: React.FormEvent) => {
