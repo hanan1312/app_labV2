@@ -896,7 +896,7 @@ export default function SecurityRBACTab() {
     const matchStatus =
       statusFilter === 'all' ||
       (statusFilter === 'online' && u.is_active && !u.must_change_password && u.is_online) ||
-      (statusFilter === 'offline' && u.is_active && !u.must_change_password && !u.is_online) ||
+      (statusFilter === 'offline' && u.is_active && !u.must_change_password && !u.is_online && !u.exempt_from_session_policy) ||
       (statusFilter === 'first_login' && u.is_active && u.must_change_password) ||
       (statusFilter === 'deactivated' && !u.is_active) ||
       (statusFilter === 'policy_exempt' && Boolean(u.exempt_from_session_policy));
@@ -1432,8 +1432,12 @@ export default function SecurityRBACTab() {
                               subtitle: u.employee_name ? `Linked Employee: ${u.employee_name}` : 'System User Account',
                               badge: !u.is_active
                                 ? { label: 'Deactivated', tone: 'danger' }
+                                : u.must_change_password
+                                ? { label: 'First Login Pending', tone: 'warn' }
                                 : u.is_online
                                 ? { label: 'Active', tone: 'ok' }
+                                : u.exempt_from_session_policy
+                                ? { label: 'Policy Exempt', tone: 'info' }
                                 : { label: 'Under Log In/Out Policy', tone: 'info' },
                               description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
                               fields: [
@@ -1443,7 +1447,18 @@ export default function SecurityRBACTab() {
                                 { label: 'Recovery Email', value: u.email || 'Not set' },
                                 { label: 'Linked Employee', value: u.employee_name || 'None' },
                                 { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
-                                { label: 'Status', value: u.is_online ? 'Active' : 'Under Log In/Out Policy' },
+                                {
+                                  label: 'Status',
+                                  value: !u.is_active
+                                    ? 'Deactivated'
+                                    : u.must_change_password
+                                    ? 'First Login Pending'
+                                    : u.is_online
+                                    ? 'Active'
+                                    : u.exempt_from_session_policy
+                                    ? 'Policy Exempt'
+                                    : 'Under Log In/Out Policy',
+                                },
                                 {
                                   label: 'Login / Logout Hours Policy',
                                   value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
@@ -1497,9 +1512,9 @@ export default function SecurityRBACTab() {
                                 <span className="pill warn">First Login Pending</span>
                               ) : u.is_online ? (
                                 <span className="pill ok">Active</span>
-                              ) : (
+                              ) : !u.exempt_from_session_policy ? (
                                 <span className="pill ghost">Under Log In/Out Policy</span>
-                              )}
+                              ) : null}
                               {u.exempt_from_session_policy && (
                                 <span
                                   className="pill"

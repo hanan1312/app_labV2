@@ -740,6 +740,8 @@ def get_settings_users():
     emps_by_id = {e.id: e for e in Employee.query.all()}
     emps_by_username = {e.username: e for e in emps_by_id.values() if e.username}
     now_ts = time.time()
+    if acting and acting.username:
+        PRESENCE_STORE[acting.username] = {'status': 'online', 'last_seen': now_ts}
 
     result = []
     for u in users:
