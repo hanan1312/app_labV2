@@ -366,7 +366,7 @@ def get_biometric_config():
 
 
 @biometric_bp.route('/api/biometric/config', methods=['POST'])
-@_require_any_permission('settings')
+@_require_any_permission('settings', 'hr-management')
 def save_biometric_config():
     data = request.get_json(silent=True) or {}
     config = LabConfig.get_config()
@@ -430,7 +430,7 @@ def save_biometric_config():
 
 
 @biometric_bp.route('/api/biometric/regenerate-token', methods=['POST'])
-@_require_any_permission('settings')
+@_require_any_permission('settings', 'hr-management')
 def regenerate_biometric_token():
     config = LabConfig.get_config()
     config.fp_api_token = 'fp_live_' + secrets.token_hex(18)
@@ -488,7 +488,7 @@ def save_employee_biometric_mappings():
 
 
 @biometric_bp.route('/api/biometric/test-connection', methods=['POST'])
-@_require_any_permission('settings')
+@_require_any_permission('settings', 'hr-management')
 def test_biometric_connection():
     data = request.get_json(silent=True) or {}
     config = LabConfig.get_config()

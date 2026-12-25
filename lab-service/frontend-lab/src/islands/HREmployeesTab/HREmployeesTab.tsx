@@ -4,6 +4,7 @@ import { apiFetch } from '../../lib/apiFetch';
 import { useTranslations } from '../../lib/i18n';
 import { Avatar } from '../../lib/Avatar';
 import AttendanceDrillDownModal from './AttendanceDrillDownModal';
+import ClockInOutSettingsPanel from '../SettingsTab/ClockInOutSettingsPanel';
 import { RecordDetailModal, isInteractiveTarget, type RecordDetailData } from '../../lib/RecordDetailModal';
 
 interface Employee {
@@ -107,6 +108,8 @@ export default function HREmployeesTab() {
 
   const [drillDown, setDrillDown] = useState<{ open: boolean; empId: number | null }>({ open: false, empId: null });
   const [detail, setDetail] = useState<RecordDetailData | null>(null);
+  const [biometricModalOpen, setBiometricModalOpen] = useState(false);
+  const [biometricResetSignal, setBiometricResetSignal] = useState(0);
   const [biometricMode, setBiometricMode] = useState<{
     attendance_mode: string;
     fp_allow_manual_override: boolean;
@@ -495,10 +498,8 @@ export default function HREmployeesTab() {
               type="button"
               className="btn ghost"
               onClick={() => {
-                window.showTab('settings');
-                setTimeout(() => {
-                  window.dispatchEvent(new CustomEvent('lab:subtab-changed', { detail: { tabName: 'settings', subtab: 'clock-in-out' } }));
-                }, 60);
+                setBiometricResetSignal((n) => n + 1);
+                setBiometricModalOpen(true);
               }}
               title="Click to configure Manual vs. Fingerprint Biometric Clock In/Out"
               style={{
@@ -1057,6 +1058,29 @@ export default function HREmployeesTab() {
         onClose={() => setDrillDown({ open: false, empId: null })}
         onMutated={refetch}
       />
+      {biometricModalOpen && (
+        <div
+          id="hr-biometric-settings-modal"
+          className="modal"
+          style={{ display: 'block', zIndex: 10050 }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setBiometricModalOpen(false);
+          }}
+        >
+          <div
+            className="modal-content glass-panel"
+            style={{ maxWidth: 960, width: '94vw', maxHeight: '88vh', overflowY: 'auto' }}
+          >
+            <span className="close" onClick={() => setBiometricModalOpen(false)}>
+              &times;
+            </span>
+            <h2 style={{ marginBottom: 14, color: 'var(--text)' }}>
+              👆 {t('settings.subtab_clock_in_out', 'Clock In / Out Configuration')}
+            </h2>
+            <ClockInOutSettingsPanel canEdit={true} resetSignal={biometricResetSignal} />
+          </div>
+        </div>
+      )}
       <RecordDetailModal detail={detail} onClose={() => setDetail(null)} />
     </>
   );

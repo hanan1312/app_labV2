@@ -699,6 +699,19 @@ PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api
     '/api/auth/reset-password','/api/auth/policy','/api/biometric/punch',}
 
 
+def _session_has_permission(permission_name):
+    user_id = session.get('user_id')
+    if is_session_master():
+        return True
+    if not user_id:
+        return False
+    candidates = {permission_name, permission_name.replace('_', '-'), permission_name.replace('-', '_')}
+    return UserPermission.query.filter(
+        UserPermission.user_id == user_id,
+        UserPermission.permission.in_(candidates),
+    ).first() is not None
+
+
 def require_permission(permission_name):
     """Gate a route by the same permission strings setupUIForRole() already uses client-side
     to show/hide sidebar tabs (data-tab="hr-management" <-> permission "hr-management", etc.)
@@ -710,15 +723,7 @@ def require_permission(permission_name):
     def decorator(f):
         @wraps(f)
         def decorated_function(*args, **kwargs):
-            user_id = session.get('user_id')
-            if is_session_master():
-                return f(*args, **kwargs)
-            candidates = {permission_name, permission_name.replace('_', '-'), permission_name.replace('-', '_')}
-            has_permission = UserPermission.query.filter(
-                UserPermission.user_id == user_id,
-                UserPermission.permission.in_(candidates),
-            ).first() is not None
-            if not has_permission:
+            if not _session_has_permission(permission_name):
                 return jsonify({'error': 'Permission denied'}), 403
             return f(*args, **kwargs)
         return decorated_function
@@ -990,10 +995,17 @@ def get_lab_settings():
             pass
     return jsonify(payload)
 
+HR_SESSION_POLICY_FIELDS = {'force_logout_time', 'login_resume_time', 'idle_logout_timeout'}
+
+
 @app.route('/api/lab/settings', methods=['POST'])
-@require_permission('settings')
 def save_lab_settings():
-    data = request.json
+    data = request.json or {}
+    has_settings_perm = _session_has_permission('settings')
+    is_hr_policy_only = bool(data) and set(data.keys()).issubset(HR_SESSION_POLICY_FIELDS)
+    if not has_settings_perm:
+        if not (is_hr_policy_only and _session_has_permission('hr-management')):
+            return jsonify({'error': 'Permission denied'}), 403
     config = LabConfig.get_config()
     config.lab_name = data.get('lab_name', config.lab_name)
     config.lab_subtitle = data.get('lab_subtitle', config.lab_subtitle)

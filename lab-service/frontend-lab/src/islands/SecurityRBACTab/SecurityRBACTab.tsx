@@ -1328,7 +1328,7 @@ export default function SecurityRBACTab() {
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="all">All Statuses</option>
                 <option value="online">Active</option>
-                <option value="offline">Offline</option>
+                <option value="offline">Under Log In/Out Policy</option>
                 <option value="first_login">First Login Pending</option>
                 <option value="deactivated">Deactivated</option>
                 <option value="policy_exempt">Policy Exempt</option>
@@ -1434,7 +1434,7 @@ export default function SecurityRBACTab() {
                                 ? { label: 'Deactivated', tone: 'danger' }
                                 : u.is_online
                                 ? { label: 'Active', tone: 'ok' }
-                                : { label: 'Offline', tone: 'info' },
+                                : { label: 'Under Log In/Out Policy', tone: 'info' },
                               description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
                               fields: [
                                 { label: 'Username', value: u.username },
@@ -1443,7 +1443,7 @@ export default function SecurityRBACTab() {
                                 { label: 'Recovery Email', value: u.email || 'Not set' },
                                 { label: 'Linked Employee', value: u.employee_name || 'None' },
                                 { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
-                                { label: 'Status', value: u.is_online ? 'Active' : 'Offline' },
+                                { label: 'Status', value: u.is_online ? 'Active' : 'Under Log In/Out Policy' },
                                 {
                                   label: 'Login / Logout Hours Policy',
                                   value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
@@ -1498,7 +1498,7 @@ export default function SecurityRBACTab() {
                               ) : u.is_online ? (
                                 <span className="pill ok">Active</span>
                               ) : (
-                                <span className="pill ghost">Offline</span>
+                                <span className="pill ghost">Under Log In/Out Policy</span>
                               )}
                               {u.exempt_from_session_policy && (
                                 <span
