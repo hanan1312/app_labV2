@@ -497,21 +497,36 @@ export default function SettingsTab() {
   }
 
   async function handleSaveSubTab(tab: SettingsSubTab) {
-    if (!canEdit) return;
+    if (tab !== 'appearance' && !canEdit) return;
     if (tab === 'master-ip' && !isMaster) return;
     if (!isSubTabDirty(tab)) {
       window.showAlert(t('settings.no_changes_to_save', 'No new edits to save in this tab.'), 'info');
       return;
     }
 
-    // Any logged-in user can save their personal Appearance theme from the gear -> Appearance screen
+    // Any logged-in user (regular user or Admin) can save their personal Appearance theme
     if (tab === 'appearance' && !canEdit) {
       setSavingTab(tab);
       try {
-        localStorage.setItem('theme', settings.theme);
-        window.applyThemeToDOM?.(settings.theme);
-        setSavedSnapshot((prev) => ({ ...prev, theme: settings.theme }));
+        const res = await apiFetch('/api/lab/settings/theme', {
+          method: 'POST',
+          body: JSON.stringify({ theme: settings.theme }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          window.showAlert(body.error || t('alerts.settings_save_failed', 'Failed to save appearance.'), 'error');
+          return;
+        }
+        const savedTheme = body.theme || settings.theme;
+        localStorage.setItem('theme', savedTheme);
+        window.applyThemeToDOM?.(savedTheme);
+        const nextSnap: LabSettings = { ...savedSnapshotRef.current, theme: savedTheme };
+        savedSnapshotRef.current = nextSnap;
+        setSavedSnapshot(nextSnap);
+        setSettings((prev) => ({ ...prev, theme: savedTheme }));
         window.showAlert(t('alerts.appearance_saved_personal', 'Appearance preference saved!'), 'success');
+      } catch {
+        window.showAlert(t('alerts.server_connect_error', 'Error connecting to server.'), 'error');
       } finally {
         setSavingTab(null);
       }

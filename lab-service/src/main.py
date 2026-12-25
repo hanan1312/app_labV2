@@ -158,6 +158,7 @@ with app.app_context():
         for statement in [
             "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0",
             "ALTER TABLE users ADD COLUMN recovery_pending BOOLEAN DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN theme_preference VARCHAR(40) DEFAULT ''",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -613,6 +614,7 @@ with app.app_context():
         for statement in [
             "ALTER TABLE users ADD COLUMN must_change_password BOOLEAN DEFAULT 0",
             "ALTER TABLE users ADD COLUMN recovery_pending BOOLEAN DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN theme_preference VARCHAR(40) DEFAULT ''",
         ]:
             try:
                 db.session.execute(text(statement))
@@ -961,6 +963,15 @@ def get_lab_settings():
     payload = config.to_dict()
     payload['current_client_ip'] = get_client_ip()
     payload['is_master'] = is_session_master()
+    # Apply logged-in user's personal saved Appearance theme when set
+    uid = session.get('user_id')
+    if uid and not str(uid).startswith('master_'):
+        try:
+            u = db.session.get(User, int(uid))
+            if u and (u.theme_preference or '').strip() in VALID_THEMES:
+                payload['theme'] = u.theme_preference.strip()
+        except Exception:
+            pass
     return jsonify(payload)
 
 @app.route('/api/lab/settings', methods=['POST'])
@@ -1200,13 +1211,23 @@ VALID_THEMES = {'dark', 'light', 'midnight-teal', 'royal-obsidian', 'emerald-noi
 
 @app.route('/api/lab/settings/theme', methods=['POST'])
 def save_theme_preference():
+    if 'user_id' not in session:
+        return jsonify({'error': 'Authentication required'}), 401
     data = request.json or {}
-    theme = data.get('theme')
+    theme = (data.get('theme') or '').strip()
     if theme not in VALID_THEMES:
         return jsonify({'error': 'Invalid theme'}), 400
-    config = LabConfig.get_config()
-    config.theme = theme
-    db.session.commit()
+    uid = session.get('user_id')
+    if is_session_master() or str(uid).startswith('master_'):
+        config = LabConfig.get_config()
+        config.theme = theme
+        db.session.commit()
+    else:
+        u = db.session.get(User, int(uid))
+        if not u:
+            return jsonify({'error': 'User not found'}), 404
+        u.theme_preference = theme
+        db.session.commit()
     return jsonify({'success': True, 'theme': theme})
 
 
