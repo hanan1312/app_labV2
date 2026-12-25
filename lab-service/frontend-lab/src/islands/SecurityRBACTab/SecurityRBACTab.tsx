@@ -888,9 +888,11 @@ export default function SecurityRBACTab() {
     const matchRole = roleFilter === 'all' || uRoles.includes(roleFilter);
     const matchStatus =
       statusFilter === 'all' ||
-      (statusFilter === 'online' && u.is_online) ||
-      (statusFilter === 'first_login' && u.must_change_password) ||
-      (statusFilter === 'deactivated' && !u.is_active);
+      (statusFilter === 'online' && u.is_active && !u.must_change_password && u.is_online) ||
+      (statusFilter === 'offline' && u.is_active && !u.must_change_password && !u.is_online) ||
+      (statusFilter === 'first_login' && u.is_active && u.must_change_password) ||
+      (statusFilter === 'deactivated' && !u.is_active) ||
+      (statusFilter === 'policy_exempt' && Boolean(u.exempt_from_session_policy));
     return matchSearch && matchRole && matchStatus;
   });
 
@@ -1319,8 +1321,10 @@ export default function SecurityRBACTab() {
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="all">All Statuses</option>
                 <option value="online">Active</option>
-                <option value="first_login">Awaiting First Login</option>
+                <option value="offline">Offline</option>
+                <option value="first_login">First Login Pending</option>
                 <option value="deactivated">Deactivated</option>
+                <option value="policy_exempt">Policy Exempt</option>
               </select>
               {isMaster && activeOrg && (
                 <label
