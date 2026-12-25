@@ -92,6 +92,19 @@ interface ResetRequest {
   created_at: string;
 }
 
+interface HolidayLoginReq {
+  id: number;
+  user_id: number;
+  username: string;
+  holiday_date: string;
+  holiday_name: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewed_by?: string;
+  reviewed_at?: string | null;
+  created_at?: string | null;
+}
+
 interface EmployeeOption {
   id: number;
   name: string;
@@ -184,6 +197,8 @@ export default function SecurityRBACTab() {
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [resetRequests, setResetRequests] = useState<ResetRequest[]>([]);
+  const [holidayRequests, setHolidayRequests] = useState<HolidayLoginReq[]>([]);
+  const [handlingHolidayReqId, setHandlingHolidayReqId] = useState<number | null>(null);
   const [policy, setPolicy] = useState<SecurityPolicy>(DEFAULT_POLICY);
   const [loadError, setLoadError] = useState(false);
 
@@ -297,17 +312,22 @@ export default function SecurityRBACTab() {
       isMaster && typeof selectedOrgId === 'number'
         ? `/api/auth/reset-requests?organization_id=${selectedOrgId}`
         : '/api/auth/reset-requests';
+    const holidayReqsUrl =
+      isMaster && typeof selectedOrgId === 'number'
+        ? `/api/auth/holiday-login-requests?organization_id=${selectedOrgId}`
+        : '/api/auth/holiday-login-requests';
 
     Promise.all([
       apiFetch(usersUrl).then((r) => (r.ok ? r.json() : Promise.reject())),
       isAdmin ? apiFetch('/api/auth/roles').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       apiFetch('/api/auth/policy').then((r) => (r.ok ? r.json() : DEFAULT_POLICY)),
       isAdmin ? apiFetch(resetReqsUrl).then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
+      isAdmin ? apiFetch(holidayReqsUrl).then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/hr/employees').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/auth/tiers').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
       isAdmin ? apiFetch('/api/auth/organizations').then((r) => (r.ok ? r.json() : [])) : Promise.resolve([]),
     ])
-      .then(([uData, rData, pData, reqData, empData, tData, oData]) => {
+      .then(([uData, rData, pData, reqData, holReqData, empData, tData, oData]) => {
         if (cancelled) return;
         setUsers(
           (Array.isArray(uData) ? uData : []).filter(
@@ -319,6 +339,7 @@ export default function SecurityRBACTab() {
         setRoles(Array.isArray(rData) ? rData : []);
         setPolicy({ ...DEFAULT_POLICY, ...pData });
         setResetRequests(Array.isArray(reqData) ? reqData : []);
+        setHolidayRequests(Array.isArray(holReqData) ? holReqData : []);
         setEmployees(Array.isArray(empData) ? empData : []);
         setTiers(Array.isArray(tData) ? tData : []);
         setOrganizations(Array.isArray(oData) ? oData : []);
@@ -703,6 +724,28 @@ export default function SecurityRBACTab() {
       }
     } finally {
       setHandlingReqId(null);
+    }
+  }
+
+  async function handleHolidayRequestDecision(req: HolidayLoginReq, decision: 'approve' | 'reject') {
+    setHandlingHolidayReqId(req.id);
+    try {
+      const res = await apiFetch(`/api/auth/holiday-login-requests/${req.id}/${decision}`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        window.showAlert(
+          decision === 'approve'
+            ? `Approved holiday login for ${req.username} on ${req.holiday_date}.`
+            : `Rejected / revoked holiday login for ${req.username} on ${req.holiday_date}.`,
+          decision === 'approve' ? 'success' : 'warn'
+        );
+        reload();
+        window.dispatchEvent(new CustomEvent('lab:refresh-hr'));
+      } else {
+        window.showAlert(data.error || 'Failed to update holiday request.', 'error');
+      }
+    } finally {
+      setHandlingHolidayReqId(null);
     }
   }
 
@@ -1580,6 +1623,79 @@ export default function SecurityRBACTab() {
               </table>
             </div>
           </div>
+
+          {isAdmin && (
+            <div className="card" style={{ padding: 20, marginTop: 20 }}>
+              <h3 style={{ marginBottom: 4 }}>🏖️ Holiday Login Access Requests</h3>
+              <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>
+                Users who are not exempt from login/logout days cannot sign in on assigned HR holidays unless you approve their request here.
+              </p>
+              <div className="table-container glass-panel">
+                <table style={{ width: '100%' }}>
+                  <thead>
+                    <tr>
+                      <th>Username</th>
+                      <th>Holiday</th>
+                      <th>Reason</th>
+                      <th>Status</th>
+                      <th>Requested At</th>
+                      <th style={{ textAlign: 'right' }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {holidayRequests.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} style={{ textAlign: 'center', padding: 16, color: 'var(--muted)' }}>
+                          No holiday login requests.
+                        </td>
+                      </tr>
+                    ) : (
+                      holidayRequests.map((req) => (
+                        <tr key={req.id}>
+                          <td><strong>{req.username}</strong></td>
+                          <td style={{ fontSize: 12 }}>
+                            <strong>{req.holiday_date}</strong>
+                            {req.holiday_name ? <span style={{ color: 'var(--muted)' }}> — {req.holiday_name}</span> : null}
+                          </td>
+                          <td style={{ color: 'var(--muted)', fontSize: 12 }}>{req.reason || '—'}</td>
+                          <td>
+                            <span className={`pill ${req.status === 'approved' ? 'ok' : req.status === 'rejected' ? 'danger' : 'warn'}`}>
+                              {req.status}
+                            </span>
+                          </td>
+                          <td style={{ color: 'var(--muted)', fontSize: 12 }}>{req.created_at || '—'}</td>
+                          <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            {req.status !== 'approved' && (
+                              <button
+                                type="button"
+                                className="btn"
+                                style={{ padding: '5px 11px', fontSize: 12, background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+                                onClick={() => handleHolidayRequestDecision(req, 'approve')}
+                                disabled={handlingHolidayReqId === req.id}
+                              >
+                                ✓ Approve
+                              </button>
+                            )}
+                            {req.status !== 'rejected' && (
+                              <button
+                                type="button"
+                                className="btn ghost"
+                                style={{ marginLeft: 6, padding: '5px 11px', fontSize: 12, color: 'var(--danger)' }}
+                                onClick={() => handleHolidayRequestDecision(req, 'reject')}
+                                disabled={handlingHolidayReqId === req.id}
+                              >
+                                {req.status === 'approved' ? 'Revoke' : '✕ Reject'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {isAdmin && (
             <div className="card" style={{ padding: 20, marginTop: 20 }}>

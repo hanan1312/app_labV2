@@ -22,13 +22,13 @@ export default function TiersTab() {
   const [loading, setLoading] = useState(true);
   const [refreshTick, setRefreshTick] = useState(0);
 
-  // Add/Edit modal state
+  // Add/Edit modal state (kept as strings so numeric fields can be fully erased & retyped)
   const [modalOpen, setModalOpen] = useState(false);
   const [editingTier, setEditingTier] = useState<TierRecord | null>(null);
   const [name, setName] = useState('');
-  const [maxTotal, setMaxTotal] = useState(10);
-  const [maxAdmins, setMaxAdmins] = useState(2);
-  const [maxUsers, setMaxUsers] = useState(8);
+  const [maxTotalStr, setMaxTotalStr] = useState('10');
+  const [maxAdminsStr, setMaxAdminsStr] = useState('2');
+  const [maxUsersStr, setMaxUsersStr] = useState('8');
   const [saving, setSaving] = useState(false);
 
   const reload = () => {
@@ -70,41 +70,37 @@ export default function TiersTab() {
   const openCreateModal = () => {
     setEditingTier(null);
     setName('');
-    setMaxTotal(10);
-    setMaxAdmins(2);
-    setMaxUsers(8);
+    setMaxTotalStr('10');
+    setMaxAdminsStr('2');
+    setMaxUsersStr('8');
     setModalOpen(true);
   };
 
   const openEditModal = (tier: TierRecord) => {
     setEditingTier(tier);
     setName(tier.name);
-    setMaxTotal(tier.max_total_users);
-    setMaxAdmins(tier.max_admins);
-    setMaxUsers(tier.max_users);
+    setMaxTotalStr(String(tier.max_total_users));
+    setMaxAdminsStr(String(tier.max_admins));
+    setMaxUsersStr(String(tier.max_users));
     setModalOpen(true);
   };
 
-  const handleTotalChange = (val: number) => {
-    const nextTotal = Math.max(1, Number.isFinite(val) ? Math.floor(val) : 1);
-    setMaxTotal(nextTotal);
-    const nextAdmins = Math.min(maxAdmins, nextTotal);
-    setMaxAdmins(nextAdmins);
-    setMaxUsers(Math.max(0, nextTotal - nextAdmins));
+  const parsedTotal = maxTotalStr === '' ? 0 : parseInt(maxTotalStr, 10) || 0;
+  const parsedAdmins = maxAdminsStr === '' ? 0 : parseInt(maxAdminsStr, 10) || 0;
+  const parsedUsers = maxUsersStr === '' ? 0 : parseInt(maxUsersStr, 10) || 0;
+
+  const sanitizeDigits = (raw: string) => raw.replace(/\D+/g, '').slice(0, 5);
+
+  const handleTotalChange = (raw: string) => {
+    setMaxTotalStr(sanitizeDigits(raw));
   };
 
-  const handleAdminsChange = (val: number) => {
-    const clamped = Math.max(0, Math.min(maxTotal, Number.isFinite(val) ? Math.floor(val) : 0));
-    setMaxAdmins(clamped);
-    setMaxUsers(Math.max(0, maxTotal - clamped));
+  const handleAdminsChange = (raw: string) => {
+    setMaxAdminsStr(sanitizeDigits(raw));
   };
 
-  const handleUsersChange = (val: number) => {
-    const clamped = Math.max(0, Math.min(maxTotal, Number.isFinite(val) ? Math.floor(val) : 0));
-    setMaxUsers(clamped);
-    if (clamped + maxAdmins > maxTotal) {
-      setMaxAdmins(Math.max(0, maxTotal - clamped));
-    }
+  const handleUsersChange = (raw: string) => {
+    setMaxUsersStr(sanitizeDigits(raw));
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -113,8 +109,16 @@ export default function TiersTab() {
       window.showAlert('Tier name is required.', 'error');
       return;
     }
-    if (maxAdmins + maxUsers > maxTotal) {
-      window.showAlert(`Admins (${maxAdmins}) + Users (${maxUsers}) cannot exceed Total Authorised Users (${maxTotal}).`, 'error');
+    if (maxTotalStr === '' || parsedTotal < 1 || parsedTotal > 10000) {
+      window.showAlert('Total Number of Authorised Users must be between 1 and 10,000.', 'error');
+      return;
+    }
+    if (maxAdminsStr === '' || maxUsersStr === '') {
+      window.showAlert('Please enter the number of Admins and Non-Admin Users (use 0 if none).', 'error');
+      return;
+    }
+    if (parsedAdmins + parsedUsers > parsedTotal) {
+      window.showAlert(`Admins (${parsedAdmins}) + Users (${parsedUsers}) cannot exceed Total Authorised Users (${parsedTotal}).`, 'error');
       return;
     }
     setSaving(true);
@@ -125,9 +129,9 @@ export default function TiersTab() {
         method,
         body: JSON.stringify({
           name: name.trim(),
-          max_total_users: maxTotal,
-          max_admins: maxAdmins,
-          max_users: maxUsers,
+          max_total_users: parsedTotal,
+          max_admins: parsedAdmins,
+          max_users: parsedUsers,
         }),
       });
       const json = await res.json();
@@ -339,12 +343,13 @@ export default function TiersTab() {
                   Total Number of Authorised Users
                 </label>
                 <input
-                  type="number"
-                  min={1}
-                  max={10000}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   required
-                  value={maxTotal}
-                  onChange={(e) => handleTotalChange(Number(e.target.value))}
+                  value={maxTotalStr}
+                  onChange={(e) => handleTotalChange(e.target.value)}
+                  placeholder="e.g. 10"
                   style={{ width: '100%' }}
                 />
               </div>
@@ -369,12 +374,13 @@ export default function TiersTab() {
                       Admins
                     </label>
                     <input
-                      type="number"
-                      min={0}
-                      max={maxTotal}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       required
-                      value={maxAdmins}
-                      onChange={(e) => handleAdminsChange(Number(e.target.value))}
+                      value={maxAdminsStr}
+                      onChange={(e) => handleAdminsChange(e.target.value)}
+                      placeholder="e.g. 2"
                       style={{ width: '100%' }}
                     />
                   </div>
@@ -383,18 +389,19 @@ export default function TiersTab() {
                       Non-Admin Users
                     </label>
                     <input
-                      type="number"
-                      min={0}
-                      max={maxTotal}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       required
-                      value={maxUsers}
-                      onChange={(e) => handleUsersChange(Number(e.target.value))}
+                      value={maxUsersStr}
+                      onChange={(e) => handleUsersChange(e.target.value)}
+                      placeholder="e.g. 8"
                       style={{ width: '100%' }}
                     />
                   </div>
                 </div>
-                <div style={{ fontSize: '11.5px', color: maxAdmins + maxUsers > maxTotal ? 'var(--danger)' : 'var(--muted)' }}>
-                  Allocated: <strong>{maxAdmins + maxUsers}</strong> / <strong>{maxTotal}</strong> authorised user(s)
+                <div style={{ fontSize: '11.5px', color: parsedAdmins + parsedUsers > parsedTotal ? 'var(--danger)' : 'var(--muted)' }}>
+                  Allocated: <strong>{parsedAdmins + parsedUsers}</strong> / <strong>{parsedTotal}</strong> authorised user(s)
                 </div>
               </div>
 

@@ -901,6 +901,7 @@ function _broadcastAllIslandRefreshes() {
         'lab:refresh-security',
         'lab:refresh-whatsapp',
     ].forEach((evt) => {
+        if (evt === 'lab:refresh-dashboard' && window.__deferDashboardCounterRefresh) return;
         try { window.dispatchEvent(new CustomEvent(evt)); } catch {}
     });
 }
@@ -2648,7 +2649,9 @@ function refreshVisibleTables() {
     // Dashboard tab migrated to React (frontend-lab/src/islands/DashboardTab) — it owns its
     // own state now, so tell it to refresh via a custom event instead of calling into it
     // directly (mirrors the Statistics tab's own lab:refresh-statistics event just below).
-    window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+    if (!window.__deferDashboardCounterRefresh) {
+        window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+    }
 
     // Tech Screen migrated to React (frontend-lab/src/islands/TechScreenTab) — it now computes
     // its own KPI counts from its own fetched data (updateTechScreenBadges() is gone), same
@@ -3025,7 +3028,9 @@ async function pollUserNotifications() {
                 showAlert(n.message, n.type || 'warn');
                 if (n.action && (n.action.startsWith('highlight-recovered-visits:') || n.action.startsWith('highlight-failed-visits:'))) {
                     window.dispatchEvent(new CustomEvent('lab:refresh-test-results'));
-                    window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+                    if (!window.__deferDashboardCounterRefresh) {
+                        window.dispatchEvent(new CustomEvent('lab:refresh-dashboard'));
+                    }
                 }
             }
         });
@@ -5525,8 +5530,11 @@ let pendingTransaction = {}; // Stores the data temporarily while user selects d
 function submitTestBooking(event) {
     event.preventDefault();
 
-    // Find the patient details from the master list
-    const patient = clients.find(c => c.id === currentBookingClientId);
+    // Find the patient details from the master list (preserve/fallback via pendingTransaction if needed)
+    if (currentBookingClientId == null && pendingTransaction && pendingTransaction.patient_id != null) {
+        currentBookingClientId = pendingTransaction.patient_id;
+    }
+    const patient = clients.find(c => String(c.id) === String(currentBookingClientId));
     if (!patient) return showAlert(t('patient_data_lost', 'Patient data lost. Please try again.'), 'error');
 
     // Gather selected tests and prices from the persisted selection object (not the DOM —
@@ -5574,8 +5582,10 @@ function submitTestBooking(event) {
         final_payment: subtotal
     };
 
-    // Close booking modal, open payment modal
-    closeBookTestModal();
+    // Hide booking modal without wiping selections/patient so "← Back" from Payment restores the draft cleanly.
+    // Booking state is reset only when Payment is completed (Pay Now) or explicitly cancelled.
+    const bookModal = document.getElementById('book-test-modal');
+    if (bookModal) bookModal.style.display = 'none';
     populatePaymentModal();
 }
 
@@ -5645,6 +5655,9 @@ function updateRemainingFees() {
     document.getElementById('pay-remaining-row').style.display = remaining > 0 ? 'flex' : 'none';
 }
 
+let _pendingPostPaymentRefresh = false;
+let _deferredPostPaymentSnapshot = null;
+
 // 4. Submit "Pay Now" to Python
 async function processTransaction() {
     pendingTransaction.payment_method = document.getElementById('pay-method').value;
@@ -5660,72 +5673,93 @@ async function processTransaction() {
         closePaymentModal();
         showAlert(t('payment_successful', 'Payment Successful!'), 'success');
         generateReceipt();
-        
+
+        // Hold dashboard card counter refresh & redirect until the user clicks "Close Window"
+        // after finishing receipt/barcode printing, so the counter flip/pulse animation is seen live.
+        _deferredPostPaymentSnapshot = {
+            transaction_id: pendingTransaction.transaction_id,
+            patient_id: pendingTransaction.patient_id,
+            patient_name: pendingTransaction.patient_name,
+            patient_phone: pendingTransaction.patient_phone,
+            physician_name: pendingTransaction.physician_name,
+            date: pendingTransaction.date,
+            tests: Array.isArray(pendingTransaction.tests) ? pendingTransaction.tests.slice() : [],
+            total_price: pendingTransaction.total_price,
+            discount_percentage: pendingTransaction.discount_percentage,
+            fraction_discount: pendingTransaction.fraction_discount || 0,
+            payment_method: pendingTransaction.payment_method,
+            final_payment: pendingTransaction.final_payment,
+            amount_paid: pendingTransaction.amount_paid,
+            remaining_fees: pendingTransaction.remaining_fees || 0,
+        };
+        _pendingPostPaymentRefresh = true;
+        window.__deferDashboardCounterRefresh = true;
+
         const postPaymentModal = document.getElementById('post-payment-modal');
         if (postPaymentModal) postPaymentModal.style.display = 'flex';
-
-        // Auto-redirect workflow: Booked new test / order + Paid -> Samples Waiting For Collection
-        navigateToDashboardCard('pending');
-
-        // ========================================================
-        // 🚨 UNCONDITIONAL OPTIMISTIC UI UPDATE 🚨
-        // Always push to the UI instantly, regardless of internet connection!
-        // ========================================================
-            
-        // 1. Update Dashboard Visits Array
-        if (typeof allVisits !== 'undefined') {
-            allVisits.unshift({
-                id: Date.now(), // Fake temporary ID
-                visit_id: pendingTransaction.transaction_id,
-                patient_id: pendingTransaction.patient_id,
-                patient_name: pendingTransaction.patient_name,
-                date: pendingTransaction.date,
-                tests: pendingTransaction.tests,
-                status: 'pending',
-                phone: pendingTransaction.patient_phone,
-                physician_name: pendingTransaction.physician_name
-            });
-        }
-        
-        // 2. Update Financial & History Array
-        if (typeof allTransactions !== 'undefined') {
-            allTransactions.unshift({
-                id: Date.now(),
-                transaction_id: pendingTransaction.transaction_id,
-                patient_id: pendingTransaction.patient_id,
-                patient_name: pendingTransaction.patient_name,
-                date: pendingTransaction.date,
-                tests: pendingTransaction.tests,
-                total_price: pendingTransaction.total_price,
-                discount_percentage: pendingTransaction.discount_percentage,
-                fraction_discount: pendingTransaction.fraction_discount || 0,
-                payment_method: pendingTransaction.payment_method,
-                final_payment: pendingTransaction.final_payment,
-                amount_paid: pendingTransaction.amount_paid,
-                remaining_fees: pendingTransaction.remaining_fees || 0
-            });
-        }
-        
-        // 3. Update the specific Patient's Status in the Clients Directory
-        if (typeof clients !== 'undefined') {
-            const patientIndex = clients.findIndex(c => c.id === pendingTransaction.patient_id);
-            if (patientIndex !== -1) {
-                // Force the patient to look like they have a pending test
-                clients[patientIndex].test_type = pendingTransaction.tests.join(', ');
-                clients[patientIndex].sample_status = 'pending';
-            }
-        }
-        // ========================================================
-
-        // Now when this runs, it will redraw the tables using our updated arrays!
-        await loadInitialData();
-        _broadcastAllIslandRefreshes();
-        fetchPhysicians(); // pick up a newly-typed physician name for future autocomplete
 
     } catch (error) {
         console.error("Transaction Error:", error);
         showAlert(t('payment_db_error', 'Database error while processing payment.'), 'error');
     }
+}
+
+async function _flushDeferredPostPaymentRefresh() {
+    const snap = _deferredPostPaymentSnapshot;
+    _deferredPostPaymentSnapshot = null;
+    _pendingPostPaymentRefresh = false;
+    window.__deferDashboardCounterRefresh = false;
+
+    if (snap) {
+        // Optimistic updates so offline mode reflects the completed payment immediately on close
+        if (typeof allVisits !== 'undefined') {
+            allVisits.unshift({
+                id: Date.now(),
+                visit_id: snap.transaction_id,
+                patient_id: snap.patient_id,
+                patient_name: snap.patient_name,
+                date: snap.date,
+                tests: snap.tests,
+                status: 'pending',
+                phone: snap.patient_phone,
+                physician_name: snap.physician_name
+            });
+        }
+        if (typeof allTransactions !== 'undefined') {
+            allTransactions.unshift({
+                id: Date.now(),
+                transaction_id: snap.transaction_id,
+                patient_id: snap.patient_id,
+                patient_name: snap.patient_name,
+                date: snap.date,
+                tests: snap.tests,
+                total_price: snap.total_price,
+                discount_percentage: snap.discount_percentage,
+                fraction_discount: snap.fraction_discount || 0,
+                payment_method: snap.payment_method,
+                final_payment: snap.final_payment,
+                amount_paid: snap.amount_paid,
+                remaining_fees: snap.remaining_fees || 0
+            });
+        }
+        if (typeof clients !== 'undefined') {
+            const patientIndex = clients.findIndex(c => c.id === snap.patient_id);
+            if (patientIndex !== -1) {
+                clients[patientIndex].test_type = snap.tests.join(', ');
+                clients[patientIndex].sample_status = 'pending';
+            }
+        }
+    }
+
+    // Auto-redirect workflow: Booked new test / order + Paid -> Samples Waiting For Collection
+    navigateToDashboardCard('pending');
+
+    // Give the browser a brief moment to paint the visible Dashboard before flipping the counter
+    setTimeout(async () => {
+        await loadInitialData();
+        _broadcastAllIslandRefreshes();
+        fetchPhysicians();
+    }, 80);
 }
 
 // --- PRINTING & BARCODE ENGINE ---
@@ -6169,12 +6203,18 @@ function generateReceipt() {
 
 function closePaymentModal() {
     document.getElementById('payment-modal').style.display = 'none';
+    closeBookTestModal();
 }
 
 function closePostPaymentModal() {
     const postModal = document.getElementById('post-payment-modal');
     if (postModal) postModal.style.display = 'none';
     pendingTransaction = {}; // Clear memory
+    if (_pendingPostPaymentRefresh) {
+        _flushDeferredPostPaymentRefresh();
+    } else {
+        window.__deferDashboardCounterRefresh = false;
+    }
 }
 window.closePostPaymentModal = closePostPaymentModal;
 
@@ -7255,6 +7295,22 @@ function logTabView(tabName) {
             const prevEl = document.getElementById(prevId);
             if (prevEl) {
                 modalEl.style.display = 'none';
+                if (modalId === 'payment-modal' && prevId === 'book-test-modal' && currentBookingClientId == null && pendingTransaction && pendingTransaction.patient_id != null) {
+                    const restoredTests = {};
+                    (pendingTransaction.tests || []).forEach((name, idx) => {
+                        restoredTests[name] = {
+                            price: (pendingTransaction.prices || [])[idx] || 0,
+                            sample_type: (pendingTransaction.sampleTypes || [])[idx] || 'Unspecified',
+                        };
+                    });
+                    openBookTestModal(pendingTransaction.patient_id, {
+                        preserveDraft: {
+                            selectedTests: restoredTests,
+                            physicianName: pendingTransaction.physician_name && pendingTransaction.physician_name !== 'Self' ? pendingTransaction.physician_name : '',
+                        },
+                    });
+                    return;
+                }
                 prevEl.style.display = prevId === 'post-payment-modal' ? 'flex' : 'block';
                 return;
             }

@@ -106,6 +106,38 @@ class Holiday(db.Model):
         }
 
 
+class HolidayLoginRequest(db.Model):
+    """Per-user login access request for an HR-assigned Holiday.
+    Users who are NOT exempt from daily login/logout policy cannot sign in on an
+    assigned Holiday unless an Admin/Master approves their request for that date."""
+    __tablename__ = 'holiday_login_requests'
+
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    username = db.Column(db.String(80), nullable=False, index=True)
+    holiday_date = db.Column(db.Date, nullable=False, index=True)
+    holiday_name = db.Column(db.String(200), default='')
+    reason = db.Column(db.String(400), default='')
+    status = db.Column(db.String(20), default='pending')  # pending | approved | rejected
+    reviewed_by = db.Column(db.String(80), nullable=True)
+    reviewed_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, default=db.func.current_timestamp())
+
+    def to_dict(self):
+        return {
+            'id': self.id,
+            'user_id': self.user_id,
+            'username': self.username,
+            'holiday_date': self.holiday_date.isoformat() if self.holiday_date else None,
+            'holiday_name': self.holiday_name or '',
+            'reason': self.reason or '',
+            'status': self.status or 'pending',
+            'reviewed_by': self.reviewed_by or '',
+            'reviewed_at': self.reviewed_at.strftime('%Y-%m-%d %H:%M') if self.reviewed_at else None,
+            'created_at': self.created_at.strftime('%Y-%m-%d %H:%M') if self.created_at else None,
+        }
+
+
 class FingerprintPunchLog(db.Model):
     """Audit & live activity feed for biometric fingerprint device scans.
     Every scan records whether it triggered clock_in (1st/3rd/...), clock_out (2nd/4th/...),

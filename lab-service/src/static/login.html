@@ -394,6 +394,27 @@
         </div>
     </div>
 
+    <!-- Holiday Login Access Request Modal -->
+    <div id="holiday-request-modal" class="modal-backdrop">
+        <div class="login-container" style="max-width: 400px;">
+            <h2 style="color: var(--text); margin-bottom: 6px; font-size: 1.2rem;">🏖️ Request Holiday Login Access</h2>
+            <p id="holiday-req-desc" style="color: var(--muted); font-size: 0.8rem; margin-bottom: 14px;">
+                Today is an assigned holiday. Send a login request to your administrator — once approved, you can sign in.
+            </p>
+            <div id="holiday-req-alert"></div>
+            <div class="form-group">
+                <label for="holiday-req-username">Username</label>
+                <input type="text" id="holiday-req-username" placeholder="e.g. lab_john">
+            </div>
+            <div class="form-group">
+                <label for="holiday-req-reason">Reason / Work Note (optional)</label>
+                <input type="text" id="holiday-req-reason" placeholder="e.g. Urgent sample processing or on-call shift">
+            </div>
+            <button type="button" class="btn btn-primary" id="holiday-req-submit-btn">Send Request to Admin</button>
+            <button type="button" class="btn" id="holiday-req-cancel-btn" style="background: transparent; color: var(--muted);">Cancel</button>
+        </div>
+    </div>
+
     <!-- Forced Password Change / Expired Password Modal -->
     <div id="force-change-modal" class="modal-backdrop">
         <div class="login-container" style="max-width: 380px;">
@@ -481,6 +502,16 @@
                 const res = await fetch('/api/auth/current_user');
                 if (res.ok) {
                     const user = await res.json().catch(() => ({}));
+                    if (user && user.must_change_password) {
+                        const titleEl = document.getElementById('force-change-title');
+                        const descEl = document.getElementById('force-change-desc');
+                        if (titleEl) titleEl.textContent = 'Create Your New Password';
+                        if (descEl) descEl.textContent = 'Welcome! Before signing in for the first time, please create your own personal password.';
+                        renderPasswordRules('');
+                        document.getElementById('force-change-modal').style.display = 'flex';
+                        forceNewPw.focus();
+                        return;
+                    }
                     window.location.href = user.redirect_url || (user.role_slug ? `/${user.role_slug}` : '/');
                 }
             } catch {}
@@ -588,11 +619,12 @@
                             titleEl.textContent = 'Password Expired';
                             descEl.textContent = 'Your password has expired. Please set a new password to continue.';
                         } else {
-                            titleEl.textContent = 'Set New Password';
-                            descEl.textContent = 'You logged in with a temporary password. Please choose your own password.';
+                            titleEl.textContent = 'Create Your New Password';
+                            descEl.textContent = 'Welcome! Before signing in for the first time, please create your own personal password.';
                         }
                         renderPasswordRules('');
                         document.getElementById('force-change-modal').style.display = 'flex';
+                        forceNewPw.focus();
                         return;
                     }
                     showAlert('Login successful! Redirecting...', 'success');
@@ -600,16 +632,33 @@
                     setTimeout(() => { window.location.href = targetUrl; }, 800);
                 } else {
                     const errMsg = data.error || data.message || 'Login failed';
-                    showAlert(
-                        `${errMsg}<div style="margin-top:6px;"><a href="#" id="inline-recovery-link" style="color: var(--gold); text-decoration: underline; font-size: 0.8rem;">Need help logging in? Request Account Recovery</a></div>`,
-                        'error'
-                    );
-                    const inlineLink = document.getElementById('inline-recovery-link');
-                    if (inlineLink) {
-                        inlineLink.addEventListener('click', (ev) => {
-                            ev.preventDefault();
-                            openRecoveryModal();
-                        });
+                    if (data.holiday_blocked) {
+                        const pendingNote = data.request_pending
+                            ? '<div style="margin-top:6px; font-size:0.78rem; color: var(--gold);">⏳ Your request for today is pending administrator approval. Once approved, click Sign In again.</div>'
+                            : '';
+                        showAlert(
+                            `${errMsg}${pendingNote}<div style="margin-top:8px;"><button type="button" id="inline-holiday-req-btn" class="btn" style="padding:7px 12px; font-size:0.78rem; background: var(--gold); color: #04121d; font-weight: 700; width: 100%; border-radius: 8px; cursor: pointer;">🏖️ ${data.request_pending ? 'Update / Resend Holiday Login Request' : 'Request Holiday Login Access from Admin'}</button></div>`,
+                            'error'
+                        );
+                        const hBtn = document.getElementById('inline-holiday-req-btn');
+                        if (hBtn) {
+                            hBtn.addEventListener('click', (ev) => {
+                                ev.preventDefault();
+                                openHolidayRequestModal(data.username || username, data.holiday_date || '', data.holiday_name || '');
+                            });
+                        }
+                    } else {
+                        showAlert(
+                            `${errMsg}<div style="margin-top:6px;"><a href="#" id="inline-recovery-link" style="color: var(--gold); text-decoration: underline; font-size: 0.8rem;">Need help logging in? Request Account Recovery</a></div>`,
+                            'error'
+                        );
+                        const inlineLink = document.getElementById('inline-recovery-link');
+                        if (inlineLink) {
+                            inlineLink.addEventListener('click', (ev) => {
+                                ev.preventDefault();
+                                openRecoveryModal();
+                            });
+                        }
                     }
                     if (response.status === 429 && data.locked_seconds) {
                         startLockoutCountdown(data.locked_seconds);
@@ -687,6 +736,54 @@
             } catch {
                 alertBox.innerHTML = '<div class="alert alert-error">Network error. Please try again.</div>';
                 forceChangeBtn.disabled = false;
+            }
+        });
+
+        function openHolidayRequestModal(uname, hDate, hName) {
+            document.getElementById('holiday-req-username').value = uname || document.getElementById('username').value.trim();
+            document.getElementById('holiday-req-reason').value = '';
+            document.getElementById('holiday-req-alert').innerHTML = '';
+            const descEl = document.getElementById('holiday-req-desc');
+            if (descEl) {
+                const label = hDate ? `${hDate}${hName ? ' (' + hName + ')' : ''}` : 'today';
+                descEl.textContent = `Holiday assigned for ${label}. Send a request to your administrator — once approved, you will be able to sign in.`;
+            }
+            document.getElementById('holiday-request-modal').style.display = 'flex';
+            document.getElementById('holiday-req-reason').focus();
+        }
+
+        document.getElementById('holiday-req-cancel-btn').addEventListener('click', () => {
+            document.getElementById('holiday-request-modal').style.display = 'none';
+        });
+
+        document.getElementById('holiday-req-submit-btn').addEventListener('click', async () => {
+            const uname = document.getElementById('holiday-req-username').value.trim();
+            const reason = document.getElementById('holiday-req-reason').value.trim();
+            const modalAlert = document.getElementById('holiday-req-alert');
+            if (!uname) {
+                modalAlert.innerHTML = '<div class="alert alert-error">Please enter your username first.</div>';
+                return;
+            }
+            const btn = document.getElementById('holiday-req-submit-btn');
+            btn.disabled = true;
+            modalAlert.innerHTML = '';
+            try {
+                const res = await fetch('/api/auth/holiday-login-request', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ username: uname, reason })
+                });
+                const data = await res.json();
+                if (!res.ok) {
+                    modalAlert.innerHTML = `<div class="alert alert-error">${data.error || 'Could not send request.'}</div>`;
+                    return;
+                }
+                document.getElementById('holiday-request-modal').style.display = 'none';
+                showAlert(data.message || 'Holiday login request sent to your administrator.', 'success');
+            } catch {
+                modalAlert.innerHTML = '<div class="alert alert-error">Network error. Please try again.</div>';
+            } finally {
+                btn.disabled = false;
             }
         });
 

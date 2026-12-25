@@ -63,6 +63,17 @@ interface Holiday {
   name: string;
 }
 
+interface HolidayLoginReq {
+  id: number;
+  user_id: number;
+  username: string;
+  holiday_date: string;
+  holiday_name: string;
+  reason: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at?: string | null;
+}
+
 interface AttendanceConfig {
   weekly_days_off: number[];
   standard_work_hours_per_day: number;
@@ -101,6 +112,8 @@ export default function HREmployeesTab() {
   const [policyContainer, setPolicyContainer] = useState<HTMLElement | null>(null);
   const [attendanceConfig, setAttendanceConfig] = useState<AttendanceConfig>(DEFAULT_ATTENDANCE_CONFIG);
   const [newHoliday, setNewHoliday] = useState({ date: '', name: '' });
+  const [holidayRequests, setHolidayRequests] = useState<HolidayLoginReq[]>([]);
+  const [handlingHolidayReqId, setHandlingHolidayReqId] = useState<number | null>(null);
 
   const [reportContainer, setReportContainer] = useState<HTMLElement | null>(null);
   const [reportRange, setReportRange] = useState<DateRange>(() => window.attendancePresetRange('month'));
@@ -155,6 +168,40 @@ export default function HREmployeesTab() {
     }
   }
 
+  async function refetchHolidayRequests() {
+    try {
+      const res = await apiFetch('/api/auth/holiday-login-requests');
+      if (res.ok) {
+        const data = await res.json();
+        setHolidayRequests(Array.isArray(data) ? data : []);
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function handleHolidayRequestDecision(req: HolidayLoginReq, decision: 'approve' | 'reject') {
+    setHandlingHolidayReqId(req.id);
+    try {
+      const res = await apiFetch(`/api/auth/holiday-login-requests/${req.id}/${decision}`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        window.showAlert(
+          decision === 'approve'
+            ? `Approved holiday login for ${req.username} on ${req.holiday_date}.`
+            : `Rejected / revoked holiday login for ${req.username} on ${req.holiday_date}.`,
+          decision === 'approve' ? 'success' : 'warn'
+        );
+        await refetchHolidayRequests();
+        window.dispatchEvent(new CustomEvent('lab:refresh-security'));
+      } else {
+        window.showAlert(data.error || 'Failed to update holiday request.', 'error');
+      }
+    } finally {
+      setHandlingHolidayReqId(null);
+    }
+  }
+
   async function refetchReport(range: DateRange) {
     try {
       const params = new URLSearchParams({ from: range.from, to: range.to });
@@ -178,14 +225,23 @@ export default function HREmployeesTab() {
     setReportContainer(document.getElementById('hr-attendance-report-root'));
     refetch();
     refetchAttendanceConfig();
+    refetchHolidayRequests();
     refetchBiometricMode();
     refetchReport(reportRange);
     const onBioUpdated = () => {
       refetchBiometricMode();
       refetch();
     };
+    const onHrRefresh = () => {
+      refetch();
+      refetchHolidayRequests();
+    };
     window.addEventListener('lab:biometric-config-updated', onBioUpdated);
-    return () => window.removeEventListener('lab:biometric-config-updated', onBioUpdated);
+    window.addEventListener('lab:refresh-hr', onHrRefresh);
+    return () => {
+      window.removeEventListener('lab:biometric-config-updated', onBioUpdated);
+      window.removeEventListener('lab:refresh-hr', onHrRefresh);
+    };
     // Only ever want this to run once, on mount — reportRange changing later (preset picker,
     // manual edit) is applied explicitly via the 🔎 button/preset onChange, not automatically.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -199,6 +255,7 @@ export default function HREmployeesTab() {
     const id = setInterval(() => {
       if (document.getElementById('hr-management')?.classList.contains('active')) {
         refetch();
+        refetchHolidayRequests();
       }
     }, 10000);
     return () => clearInterval(id);
@@ -827,6 +884,67 @@ export default function HREmployeesTab() {
                 ))
               )}
             </div>
+            {holidayRequests.length > 0 && (
+              <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px dashed var(--border)' }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--teal)', marginBottom: 8 }}>
+                  🏖️ Holiday Login Access Requests ({holidayRequests.filter((r) => r.status === 'pending').length} pending)
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {holidayRequests.slice(0, 8).map((req) => (
+                    <div
+                      key={req.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 8,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'rgba(0,0,0,0.22)',
+                        border: '1px solid var(--border)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div>
+                        <strong>{req.username}</strong> · <span>{req.holiday_date}{req.holiday_name ? ` (${req.holiday_name})` : ''}</span>
+                        {req.reason ? <span style={{ color: 'var(--muted)' }}> — {req.reason}</span> : null}
+                        <span
+                          className={`pill ${req.status === 'approved' ? 'ok' : req.status === 'rejected' ? 'danger' : 'warn'}`}
+                          style={{ marginLeft: 8, fontSize: 10 }}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        {req.status !== 'approved' && (
+                          <button
+                            type="button"
+                            className="btn"
+                            style={{ padding: '4px 10px', fontSize: 11.5, background: 'var(--teal)', color: '#04121d', fontWeight: 700 }}
+                            onClick={() => handleHolidayRequestDecision(req, 'approve')}
+                            disabled={handlingHolidayReqId === req.id}
+                          >
+                            ✓ Approve
+                          </button>
+                        )}
+                        {req.status !== 'rejected' && (
+                          <button
+                            type="button"
+                            className="btn ghost"
+                            style={{ padding: '4px 10px', fontSize: 11.5, color: 'var(--danger)' }}
+                            onClick={() => handleHolidayRequestDecision(req, 'reject')}
+                            disabled={handlingHolidayReqId === req.id}
+                          >
+                            {req.status === 'approved' ? 'Revoke' : '✕ Reject'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>,
           policyContainer
         )}

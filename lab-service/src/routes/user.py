@@ -10,7 +10,9 @@ from src.models.user import (
     Tier, Organization, DEFAULT_DASHBOARD_CARDS,
 )
 from src.models.junctions import UserPermission, sync_user_permissions, DEFAULT_PERMISSIONS
+from src.models.attendance import Holiday, HolidayLoginRequest
 from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
+from src.utils.timezone import now_cairo
 from src.utils.audit import log_activity
 import secrets
 from datetime import datetime, timedelta
@@ -440,6 +442,35 @@ def login():
             if did_bind:
                 db.session.commit()
 
+        # Assigned Holiday login restriction — applies to non-exempt users unless approved by Admin for today
+        if not user_is_master and not bool(user.exempt_from_session_policy):
+            today_cairo = now_cairo().date()
+            today_holiday = Holiday.query.filter_by(date=today_cairo).first()
+            if today_holiday:
+                approved_req = HolidayLoginRequest.query.filter_by(
+                    user_id=user.id,
+                    holiday_date=today_cairo,
+                    status='approved',
+                ).first()
+                if not approved_req:
+                    pending_req = HolidayLoginRequest.query.filter_by(
+                        user_id=user.id,
+                        holiday_date=today_cairo,
+                        status='pending',
+                    ).first()
+                    h_name = (today_holiday.name or '').strip()
+                    h_label = f" ({h_name})" if h_name else ''
+                    log_activity('login_failed', resource='auth', status='failed', username=username,
+                                 description=f"{user.username} blocked — assigned holiday {today_cairo.isoformat()}{h_label}")
+                    return jsonify({
+                        "error": f"Today ({today_cairo.isoformat()}{h_label}) is an assigned holiday. You are not authorised to log in unless your administrator approves your request.",
+                        "holiday_blocked": True,
+                        "holiday_date": today_cairo.isoformat(),
+                        "holiday_name": h_name,
+                        "username": user.username,
+                        "request_pending": bool(pending_req),
+                    }), 423
+
         # Scheduled access lockout — applies to ALL users except master accounts and explicitly exempted users
         if not user_is_master and not bool(user.exempt_from_session_policy) and is_login_blocked_for_regular_users(config):
             log_activity('login_failed', resource='auth', status='failed', username=username,
@@ -462,6 +493,7 @@ def login():
         session['workspace'] = workspace
         session['username'] = user.username
         session['login_ts'] = time.time()
+        session['must_change_password'] = bool(user.must_change_password or password_expired)
         _clear_failed_login(username)
         _mark_online(username)
 
@@ -603,6 +635,7 @@ def get_current_user():
             user_data['is_master'] = user_is_master
             user_data['role_slug'] = role_slug
             user_data['redirect_url'] = f'/{role_slug}'
+            user_data['must_change_password'] = (bool(user.must_change_password) or bool(session.get('must_change_password'))) and not user_is_master
             user_data['exempt_from_session_policy'] = bool(user.exempt_from_session_policy) or user_is_master
             user_data['dashboard_cards'] = (
                 list(DEFAULT_DASHBOARD_CARDS)
@@ -861,7 +894,8 @@ def add_settings_user():
         if pw_err:
             return jsonify({'error': pw_err}), 400
         chosen_pw = raw_pw
-        must_change = bool(data.get('must_change_password', False))
+        # Every newly created user must create their own personal password on first login
+        must_change = True
 
     recovery_email = (data.get('email') or '').strip()
     if recovery_email and User.query.filter(db.func.lower(User.email) == recovery_email.lower()).first():
@@ -1102,6 +1136,7 @@ def delete_settings_user(user_id):
 
     UserPermission.query.filter_by(user_id=user.id).delete(synchronize_session=False)
     PasswordResetRequest.query.filter_by(user_id=user.id).delete(synchronize_session=False)
+    HolidayLoginRequest.query.filter_by(user_id=user.id).delete(synchronize_session=False)
     for emp in Employee.query.filter_by(username=user.username).all():
         emp.username = None
     db.session.delete(user)
@@ -1402,9 +1437,12 @@ def force_change_password():
     user = User.query.get(session['user_id'])
     if not user:
         return jsonify({'error': 'User not found'}), 404
+    if user.check_password(new_password):
+        return jsonify({'error': 'Please choose a new password different from your initial or temporary password.'}), 400
 
     user.set_password(new_password)
     user.must_change_password = False
+    session['must_change_password'] = False
     db.session.commit()
     role_slug = get_role_url_slug(role=user.role, is_master=_is_master_user(user))
     return jsonify({'success': True, 'redirect_url': f'/{role_slug}', 'role_slug': role_slug})
@@ -1460,6 +1498,7 @@ def change_own_password():
 
     user.set_password(new_password)
     user.must_change_password = False
+    session['must_change_password'] = False
     db.session.commit()
     log_activity('password_changed', resource='auth', description=f"{user.username} changed their password")
     return jsonify({'success': True, 'message': 'Password updated successfully.'}), 200
@@ -1494,6 +1533,207 @@ def mark_admin_notifications_read():
     q.update({'is_read': True}, synchronize_session=False)
     db.session.commit()
     return jsonify({'success': True})
+
+
+# ==========================================
+# HOLIDAY LOGIN ACCESS REQUESTS
+# ==========================================
+
+def _can_manage_holiday_requests():
+    if 'user_id' not in session:
+        return False
+    if is_session_master() or (session.get('role') or '').lower() == 'admin':
+        return True
+    try:
+        uid = int(session['user_id'])
+        return UserPermission.query.filter(
+            UserPermission.user_id == uid,
+            UserPermission.permission.in_(['hr-management', 'hr_management', 'security']),
+        ).first() is not None
+    except Exception:
+        return False
+
+
+@user_bp.route('/holiday-login-request', methods=['POST'])
+def submit_holiday_login_request():
+    """Public endpoint on /login allowing a non-exempt user blocked by an assigned HR Holiday
+    to request one-day login permission from their Admin."""
+    data = request.get_json() or {}
+    raw_username = (data.get('username') or '').strip()
+    reason = (data.get('reason') or '').strip()[:380]
+    if not raw_username:
+        return jsonify({'error': 'Please enter your username first.'}), 400
+
+    db.session.bind = current_app.lab_engine
+    today_cairo = now_cairo().date()
+    today_holiday = Holiday.query.filter_by(date=today_cairo).first()
+    if not today_holiday:
+        return jsonify({'error': 'Today is not an assigned holiday. You can sign in normally.'}), 400
+
+    user = User.query.filter(db.func.lower(User.username) == raw_username.lower()).first()
+    if not user and not raw_username.lower().startswith('lab_'):
+        user = User.query.filter(db.func.lower(User.username) == f"lab_{raw_username.lower()}").first()
+    if not user:
+        return jsonify({'error': 'User account not found. Please check your username.'}), 404
+    if not user.is_active:
+        return jsonify({'error': 'Your account is deactivated. Please contact your administrator.'}), 403
+
+    existing_approved = HolidayLoginRequest.query.filter_by(
+        user_id=user.id,
+        holiday_date=today_cairo,
+        status='approved',
+    ).first()
+    if existing_approved:
+        return jsonify({
+            'success': True,
+            'already_approved': True,
+            'message': 'Your holiday login request for today is already approved! You can sign in now.',
+        }), 200
+
+    h_name = (today_holiday.name or '').strip()
+    h_label = f" ({h_name})" if h_name else ''
+    reason_txt = f" — Reason: {reason}" if reason else ''
+
+    existing_pending = HolidayLoginRequest.query.filter_by(
+        user_id=user.id,
+        holiday_date=today_cairo,
+        status='pending',
+    ).first()
+    if existing_pending:
+        if reason:
+            existing_pending.reason = reason
+            db.session.commit()
+        return jsonify({
+            'success': True,
+            'already_pending': True,
+            'message': 'Your holiday login request for today is already pending administrator approval.',
+        }), 200
+
+    req = HolidayLoginRequest(
+        user_id=user.id,
+        username=user.username,
+        holiday_date=today_cairo,
+        holiday_name=h_name,
+        reason=reason,
+        status='pending',
+        created_at=now_cairo(),
+    )
+    notif = AdminNotification(
+        message=f"🏖️ User '{user.username}' is requesting login access on holiday {today_cairo.isoformat()}{h_label}{reason_txt}.",
+        type='warn',
+        target_tab='security',
+        permission='security',
+        action='open-security-users',
+    )
+    db.session.add_all([req, notif])
+    db.session.commit()
+    log_activity(
+        'holiday_login_requested',
+        resource='auth',
+        username=user.username,
+        description=f"{user.username} requested login approval for holiday {today_cairo.isoformat()}{h_label}",
+    )
+    return jsonify({
+        'success': True,
+        'message': f"Holiday login request sent to your administrator for {today_cairo.isoformat()}{h_label}. Once approved, you can sign in.",
+    }), 200
+
+
+@user_bp.route('/holiday-login-requests', methods=['GET'])
+@login_required
+def list_holiday_login_requests():
+    db.session.bind = current_app.lab_engine
+    if not _can_manage_holiday_requests():
+        return jsonify({'error': 'Permission denied'}), 403
+
+    org_id_param = request.args.get('organization_id', type=int)
+    acting = _get_acting_db_user()
+    reqs = HolidayLoginRequest.query.order_by(HolidayLoginRequest.id.desc()).limit(100).all()
+
+    user_ids = list({r.user_id for r in reqs if r.user_id})
+    users_by_id = {u.id: u for u in User.query.filter(User.id.in_(user_ids)).all()} if user_ids else {}
+
+    out = []
+    for r in reqs:
+        u = users_by_id.get(r.user_id)
+        if not is_session_master():
+            if acting and acting.organization_id and u and u.organization_id != acting.organization_id:
+                continue
+        elif org_id_param is not None and u and u.organization_id != org_id_param:
+            continue
+        item = r.to_dict()
+        item['role'] = u.role if u else ''
+        item['organization_id'] = u.organization_id if u else None
+        out.append(item)
+
+    # Sort pending requests first, then newest first
+    out.sort(key=lambda x: (0 if x['status'] == 'pending' else 1, -x['id']))
+    return jsonify(out)
+
+
+@user_bp.route('/holiday-login-requests/<int:req_id>/approve', methods=['POST'])
+@login_required
+def approve_holiday_login_request(req_id):
+    db.session.bind = current_app.lab_engine
+    if not _can_manage_holiday_requests():
+        return jsonify({'error': 'Permission denied'}), 403
+
+    req = db.session.get(HolidayLoginRequest, req_id)
+    if not req:
+        return jsonify({'error': 'Holiday login request not found'}), 404
+
+    target_user = db.session.get(User, req.user_id)
+    acting = _get_acting_db_user()
+    if not is_session_master() and acting and acting.organization_id and target_user and target_user.organization_id != acting.organization_id:
+        return jsonify({'error': 'Access denied: user belongs to another organisation.'}), 403
+
+    req.status = 'approved'
+    req.reviewed_by = session.get('username') or 'admin'
+    req.reviewed_at = now_cairo()
+    if target_user:
+        from src.main import FORCED_LOGOUT_TIMESTAMPS
+        FORCED_LOGOUT_TIMESTAMPS.pop((target_user.username or '').lower(), None)
+    db.session.commit()
+    log_activity(
+        'holiday_login_approved',
+        resource='auth',
+        description=f"Approved holiday login for {req.username} on {req.holiday_date.isoformat()}",
+    )
+    return jsonify({'success': True, 'request': req.to_dict()})
+
+
+@user_bp.route('/holiday-login-requests/<int:req_id>/reject', methods=['POST'])
+@login_required
+def reject_holiday_login_request(req_id):
+    db.session.bind = current_app.lab_engine
+    if not _can_manage_holiday_requests():
+        return jsonify({'error': 'Permission denied'}), 403
+
+    req = db.session.get(HolidayLoginRequest, req_id)
+    if not req:
+        return jsonify({'error': 'Holiday login request not found'}), 404
+
+    target_user = db.session.get(User, req.user_id)
+    acting = _get_acting_db_user()
+    if not is_session_master() and acting and acting.organization_id and target_user and target_user.organization_id != acting.organization_id:
+        return jsonify({'error': 'Access denied: user belongs to another organisation.'}), 403
+
+    prev_status = req.status
+    req.status = 'rejected'
+    req.reviewed_by = session.get('username') or 'admin'
+    req.reviewed_at = now_cairo()
+    # If revoking a previously approved holiday login for today, log them out immediately
+    if prev_status == 'approved' and target_user and req.holiday_date == now_cairo().date():
+        from src.main import FORCED_LOGOUT_TIMESTAMPS, PRESENCE_STORE
+        FORCED_LOGOUT_TIMESTAMPS[(target_user.username or '').lower()] = time.time()
+        PRESENCE_STORE.pop(target_user.username, None)
+    db.session.commit()
+    log_activity(
+        'holiday_login_rejected',
+        resource='auth',
+        description=f"Rejected/revoked holiday login for {req.username} on {req.holiday_date.isoformat()}",
+    )
+    return jsonify({'success': True, 'request': req.to_dict()})
 
 
 # --- ROLES CRUD ---

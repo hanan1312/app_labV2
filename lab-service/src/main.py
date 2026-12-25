@@ -37,7 +37,7 @@ from src.models.test_result import TestResult
 from src.models.test_parameter import TestParameterTemplate
 from src.models.lab_config import LabConfig, is_login_blocked_for_regular_users
 from src.models.audit import ActivityLog
-from src.models.attendance import AttendanceSession, AttendancePermission, EmployeeVacation, Holiday, FingerprintPunchLog
+from src.models.attendance import AttendanceSession, AttendancePermission, EmployeeVacation, Holiday, HolidayLoginRequest, FingerprintPunchLog
 from src.utils.attendance import compute_attendance_percentage, compute_daily_trend, get_weekly_days_off
 # Junction tables (docs/schema_migration_plan.md) — imported so create_all() sees them;
 # sync_*/add_* helpers keep them live from the write sites below (Phase 2)
@@ -632,6 +632,7 @@ with app.app_context():
             User.__table__, PasswordResetRequest.__table__, AdminNotification.__table__,
             SuspendedReportDelivery.__table__, Physician.__table__, FingerprintPunchLog.__table__,
             LabCamera.__table__, SystemLog.__table__, DayCloseRecord.__table__, ShiftClose.__table__,
+            HolidayLoginRequest.__table__,
         ])
 
         # Clickable / permission-scoped notification metadata on admin_notifications + biometric, camera,
@@ -696,7 +697,7 @@ with app.app_context():
             app=app,
         )
 PUBLIC_API_PATHS = {'/api/auth/login', '/api/auth/logout', '/api/features','/api/auth/forgot-password',
-    '/api/auth/reset-password','/api/auth/policy','/api/biometric/punch',}
+    '/api/auth/reset-password','/api/auth/policy','/api/auth/holiday-login-request','/api/biometric/punch',}
 
 
 def _session_has_permission(permission_name):
@@ -822,6 +823,24 @@ def before_request_interceptor():
                     'force_logout': True,
                     'reason': 'outside_hours',
                 }), 401
+            if not is_exempt and u_policy:
+                today_holiday = Holiday.query.filter_by(date=now_cairo().date()).first()
+                if today_holiday:
+                    has_holiday_approval = (
+                        HolidayLoginRequest.query.filter_by(
+                            user_id=u_policy.id,
+                            holiday_date=today_holiday.date,
+                            status='approved',
+                        ).first() is not None
+                    )
+                    if not has_holiday_approval:
+                        session.clear()
+                        h_label = f" ({today_holiday.name})" if (today_holiday.name or '').strip() else ''
+                        return jsonify({
+                            'error': f'Today ({today_holiday.date.isoformat()}{h_label}) is an assigned holiday. Please request holiday login approval from your administrator.',
+                            'force_logout': True,
+                            'reason': 'holiday_blocked',
+                        }), 401
 
     # 4. ROLE SIGN-IN SUSPENSION & ACCOUNT DEACTIVATION (master_* always exempt)
     if request.path.startswith('/api/') and request.path not in PUBLIC_API_PATHS:
@@ -841,6 +860,17 @@ def before_request_interceptor():
             if role_obj and not role_obj.can_sign_in:
                 session.clear()
                 return jsonify({'error': f'Sign-in is currently disabled for the "{u.role}" role.'}), 401
+            if (bool(u.must_change_password) or bool(session.get('must_change_password'))) and request.path not in (
+                '/api/auth/change-password',
+                '/api/auth/logout',
+                '/api/auth/policy',
+                '/api/auth/login',
+                '/api/auth/current_user',
+            ):
+                return jsonify({
+                    'error': 'You must create a new password on first login before accessing the system.',
+                    'must_change_password': True,
+                }), 403
 
 @app.after_request
 def after_request_activity_logger(response):
@@ -1394,6 +1424,33 @@ def get_user_notifications():
                 'created_at': now_iso,
             })
 
+        pending_holiday_rows = (
+            HolidayLoginRequest.query
+            .filter(HolidayLoginRequest.status == 'pending', HolidayLoginRequest.holiday_date >= now_cairo().date())
+            .order_by(HolidayLoginRequest.id.desc())
+            .all()
+        )
+        if org_usernames is not None:
+            pending_holiday_rows = [r for r in pending_holiday_rows if (r.username or '').lower() in org_usernames]
+        pending_holiday_count = len(pending_holiday_rows)
+        if pending_holiday_count > 0:
+            key = 'pending-holiday-login-requests'
+            active_keys.append(key)
+            h_names = ', '.join(dict.fromkeys(r.username for r in pending_holiday_rows[:3]))
+            h_more = f' +{pending_holiday_count - 3} more' if pending_holiday_count > 3 else ''
+            items.append({
+                'key': key,
+                'live': True,
+                'toast_if_new': True,
+                'message': f'🏖️ Holiday login access requested by {h_names}{h_more} ({pending_holiday_count} pending). Click to review & approve.',
+                'type': 'warn',
+                'target_tab': 'security',
+                'permission': 'security',
+                'action': 'open-security-users',
+                'admin_only': True,
+                'created_at': now_iso,
+            })
+
     # 2. Pending Results Approvals (approve_results permission or admin)
     if is_admin or has_perm('approve_results'):
         pending_approvals = PatientVisit.query.filter_by(approval_status='pending_approval').count()
@@ -1665,6 +1722,9 @@ def login_page():
         # Verify the database user actually exists
         user = User.query.get(session['user_id'])
         if user:
+            if bool(user.must_change_password) or bool(session.get('must_change_password')):
+                session['must_change_password'] = True
+                return send_from_directory(app.static_folder, 'login.html')
             role_slug = get_role_url_slug(role=user.role, is_master=_is_master_user(user))
             return redirect(f'/{role_slug}')
         else:
@@ -4799,6 +4859,21 @@ def results_entry_page(visit_id):
     """Standalone window for entering structured results for a visit's booked tests."""
     if 'user_id' not in session:
         return redirect('/login')
+
+    # Enforce first-login / expired password creation before allowing access to any app screen
+    if not is_session_master():
+        must_change = bool(session.get('must_change_password'))
+        if not must_change:
+            try:
+                db.session.bind = app.lab_engine if session.get('workspace', 'lab') == 'lab' else app.clinic_engine
+                u_chk = db.session.get(User, int(session['user_id']))
+                if u_chk and bool(u_chk.must_change_password):
+                    must_change = True
+                    session['must_change_password'] = True
+            except Exception:
+                pass
+        if must_change:
+            return redirect('/login?force_pw_change=1')
     return send_from_directory(app.static_folder, 'results_entry.html')
 
 from werkzeug.utils import secure_filename
@@ -6674,6 +6749,21 @@ def _serve_pairing_for_role(role_slug):
     if 'user_id' not in session:
         return redirect('/login')
 
+    # Enforce first-login / expired password creation before allowing access to any app screen
+    if not is_session_master():
+        must_change = bool(session.get('must_change_password'))
+        if not must_change:
+            try:
+                db.session.bind = app.lab_engine if session.get('workspace', 'lab') == 'lab' else app.clinic_engine
+                u_chk = db.session.get(User, int(session['user_id']))
+                if u_chk and bool(u_chk.must_change_password):
+                    must_change = True
+                    session['must_change_password'] = True
+            except Exception:
+                pass
+        if must_change:
+            return redirect('/login?force_pw_change=1')
+
     actual_slug = get_role_url_slug()
 
     if actual_slug == 'master':
@@ -6712,6 +6802,21 @@ def _serve_cameras_for_role(role_slug):
 
     if 'user_id' not in session:
         return redirect('/login')
+
+    # Enforce first-login / expired password creation before allowing access to any app screen
+    if not is_session_master():
+        must_change = bool(session.get('must_change_password'))
+        if not must_change:
+            try:
+                db.session.bind = app.lab_engine if session.get('workspace', 'lab') == 'lab' else app.clinic_engine
+                u_chk = db.session.get(User, int(session['user_id']))
+                if u_chk and bool(u_chk.must_change_password):
+                    must_change = True
+                    session['must_change_password'] = True
+            except Exception:
+                pass
+        if must_change:
+            return redirect('/login?force_pw_change=1')
 
     actual_slug = get_role_url_slug()
 
@@ -6754,6 +6859,21 @@ def _serve_spa_for_role(role_slug, tab=None, subtab=None):
 
     if 'user_id' not in session:
         return redirect('/login')
+
+    # Enforce first-login / expired password creation before allowing access to any app screen
+    if not is_session_master():
+        must_change = bool(session.get('must_change_password'))
+        if not must_change:
+            try:
+                db.session.bind = app.lab_engine if session.get('workspace', 'lab') == 'lab' else app.clinic_engine
+                u_chk = db.session.get(User, int(session['user_id']))
+                if u_chk and bool(u_chk.must_change_password):
+                    must_change = True
+                    session['must_change_password'] = True
+            except Exception:
+                pass
+        if must_change:
+            return redirect('/login?force_pw_change=1')
 
     actual_slug = get_role_url_slug()
 
@@ -6801,11 +6921,16 @@ def serve_app(path):
     if not clean:
         if 'user_id' not in session:
             return redirect('/login')
+        if session.get('must_change_password') and not is_session_master():
+            return redirect('/login?force_pw_change=1')
         return redirect(f'/{get_role_url_slug()}/dashboard')
 
     # Prevent the dashboard "flash" on direct index_lab.html/index.html requests
-    if clean in ('index.html', 'index_lab.html') and 'user_id' not in session:
-        return redirect('/login')
+    if clean in ('index.html', 'index_lab.html'):
+        if 'user_id' not in session:
+            return redirect('/login')
+        if session.get('must_change_password') and not is_session_master():
+            return redirect('/login?force_pw_change=1')
 
     # Serve real static files natively (CSS, JS, Images, React bundle, etc.)
     requested_path = os.path.join(app.static_folder, clean)
