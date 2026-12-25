@@ -1,4 +1,5 @@
 from src.models.user import db
+from src.utils.timezone import now_cairo
 from datetime import datetime
 import json
 
@@ -297,7 +298,7 @@ def is_login_blocked_for_regular_users(config):
     if not force_time or not resume_time:
         return False
 
-    now_str = datetime.now().strftime('%H:%M')
+    now_str = now_cairo().strftime('%H:%M')
     if force_time <= resume_time:
         return force_time <= now_str < resume_time
     return now_str >= force_time or now_str < resume_time

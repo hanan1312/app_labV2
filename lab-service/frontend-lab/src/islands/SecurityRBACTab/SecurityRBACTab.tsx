@@ -572,7 +572,8 @@ export default function SecurityRBACTab() {
     }
     setSavingUser(true);
     try {
-      const userPutReq = apiFetch(`/api/auth/users/${editUser.id}`, {
+      // Run sequentially (avoid concurrent SQLite write lock between user update and permissions sync)
+      const uRes = await apiFetch(`/api/auth/users/${editUser.id}`, {
         method: 'PUT',
         body: JSON.stringify({
           username: editUsername.trim(),
@@ -586,19 +587,25 @@ export default function SecurityRBACTab() {
           new_password: editNewPassword.trim() || undefined,
         }),
       });
-      const permPutReq = canShowManageBtn
-        ? apiFetch(`/api/auth/users/${editUser.id}/permissions`, {
-            method: 'PUT',
-            body: JSON.stringify({ permissions: [...editPerms].join(',') }),
-          })
-        : Promise.resolve(new Response(JSON.stringify({ success: true }), { status: 200 }));
-
-      const [uRes, pRes] = await Promise.all([userPutReq, permPutReq]);
-      if (!uRes.ok || !pRes.ok) {
-        const errJ = await (!uRes.ok ? uRes : pRes).json().catch(() => ({}));
+      if (!uRes.ok) {
+        const errJ = await uRes.json().catch(() => ({}));
         window.showAlert(errJ.error || 'Failed to update user.', 'error');
         return;
       }
+
+      if (canShowManageBtn) {
+        const pRes = await apiFetch(`/api/auth/users/${editUser.id}/permissions`, {
+          method: 'PUT',
+          body: JSON.stringify({ permissions: [...editPerms].join(',') }),
+        });
+        if (!pRes.ok) {
+          const errJ = await pRes.json().catch(() => ({}));
+          window.showAlert(errJ.error || 'User saved, but failed to update tab permissions.', 'warn');
+          reload();
+          return;
+        }
+      }
+
       window.showAlert('User updated!', 'success');
       setEditUser(null);
       reload();
@@ -1364,11 +1371,15 @@ export default function SecurityRBACTab() {
                   }
                   onClick={() => {
                     const defaultNonAdmin = roles.find((r) => r.name.toLowerCase() !== 'admin')?.name || roles[0]?.name || 'user';
+                    setNewEmpId('');
+                    setNewUsername('');
+                    setNewEmail('');
                     setNewRoles(new Set([defaultNonAdmin]));
                     setNewAssignedAdminId(adminUsersAll[0] ? String(adminUsersAll[0].id) : '');
                     setNewUseTempPassword(false);
                     setNewPassword('');
                     setNewConfirmPassword('');
+                    setNewExemptPolicy(false);
                     setShowCreateModal(true);
                   }}
                 >

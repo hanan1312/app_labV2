@@ -628,6 +628,15 @@
             alertContainer.innerHTML = `<div class="alert alert-${type}">${message}</div>`;
         }
 
+        // Show any server-forced logout notice (e.g. daily login policy exemption revoked)
+        try {
+            const logoutNotice = sessionStorage.getItem('lab_logout_notice');
+            if (logoutNotice) {
+                sessionStorage.removeItem('lab_logout_notice');
+                showAlert(logoutNotice, 'error');
+            }
+        } catch {}
+
         // --- Live Password Rules Checklist (Forced / Expired Change Modal) ---
         const forceNewPw = document.getElementById('force-new-pw');
         const forceConfirmPw = document.getElementById('force-confirm-pw');

@@ -784,12 +784,9 @@ def before_request_interceptor():
         else:
             db.session.bind = app.clinic_engine
 
-    # 3. SCHEDULED ACCESS LOCKOUT — catches sessions that were already logged in before the
-    # configured window started (the client-side timer in script_lab.js handles the common
-    # case of an open tab, but this covers a backgrounded/idle tab that never gets the memo,
-    # and is authoritative either way). Mirrors the matching check in login() for new logins;
-    # applies to ALL users except master accounts and users explicitly marked exempt in
-    # Security -> Manage Access.
+    # 3. SCHEDULED ACCESS LOCKOUT & LIVE EXEMPTION REVOCATION — catches sessions that were
+    # already logged in before the configured window started OR whose Admin just unchecked
+    # "Exempt from Daily Logout / Login Hours Policy" while they were actively working.
     if request.path.startswith('/api/') and request.path not in ['/api/auth/login', '/api/auth/logout']:
         user_id = str(session.get('user_id', ''))
         if 'user_id' in session and not user_id.startswith('master_'):
@@ -804,9 +801,22 @@ def before_request_interceptor():
                     or uname in ('lab_master', 'clnc_master')
                 )
             )
+            forced_at = FORCED_LOGOUT_TIMESTAMPS.get(uname, 0)
+            login_ts = float(session.get('login_ts') or 0)
+            if forced_at > 0 and not is_exempt and login_ts < forced_at:
+                session.clear()
+                return jsonify({
+                    'error': 'Your daily login policy exemption was removed by an administrator. You have been signed out and must follow daily login hours.',
+                    'force_logout': True,
+                    'reason': 'exempt_revoked',
+                }), 401
             if not is_exempt and is_login_blocked_for_regular_users(LabConfig.get_config()):
                 session.clear()
-                return jsonify({'error': 'System access is currently restricted outside allowed login hours.'}), 401
+                return jsonify({
+                    'error': 'System access is currently restricted outside allowed login hours.',
+                    'force_logout': True,
+                    'reason': 'outside_hours',
+                }), 401
 
     # 4. ROLE SIGN-IN SUSPENSION & ACCOUNT DEACTIVATION (master_* always exempt)
     if request.path.startswith('/api/') and request.path not in PUBLIC_API_PATHS:
@@ -853,6 +863,7 @@ def after_request_activity_logger(response):
     return response
 
 PRESENCE_STORE = {}
+FORCED_LOGOUT_TIMESTAMPS = {}
 PRESENCE_TIMEOUT_SECONDS = 16 * 60
 @app.route('/api/auth/presence', methods=['POST'])
 def update_presence():
@@ -1304,7 +1315,23 @@ def get_user_notifications():
             })
 
     # 1b. Admin / Security alerts (account recovery & non-master-only / non-warehouse / non-delivery unread AdminNotification rows)
-    if is_admin and has_perm('security'):
+    # Visible to ALL Admins (both Master and Organisation Admins — Admins access Security & Users via the gear menu).
+    if is_admin:
+        acting_org_id = None
+        if not is_master:
+            try:
+                acting_u = db.session.get(User, int(user_id))
+                acting_org_id = acting_u.organization_id if acting_u else None
+            except Exception:
+                acting_org_id = None
+
+        org_usernames = None
+        if not is_master and acting_org_id is not None:
+            org_usernames = {
+                (u.username or '').lower()
+                for u in User.query.filter_by(organization_id=acting_org_id).all()
+            }
+
         unread_admin = (
             AdminNotification.query
             .filter(
@@ -1315,10 +1342,15 @@ def get_user_notifications():
             .all()
         )
         for n in unread_admin:
+            if org_usernames is not None:
+                m_user = re.search(r"User '([^']+)'", n.message or '')
+                if m_user and m_user.group(1).lower() not in org_usernames:
+                    continue
             key = f'admin-notif-{n.id}'
             items.append({
                 'key': key,
                 'admin_notif_id': n.id,
+                'toast_if_new': True,
                 'message': n.message,
                 'type': n.type or 'info',
                 'target_tab': n.target_tab or 'security',
@@ -1328,14 +1360,20 @@ def get_user_notifications():
                 'created_at': n.created_at.isoformat() if n.created_at else now_iso,
             })
 
-        pending_resets = PasswordResetRequest.query.filter_by(status='pending').count()
+        pending_req_rows = PasswordResetRequest.query.filter_by(status='pending').order_by(PasswordResetRequest.id.desc()).all()
+        if org_usernames is not None:
+            pending_req_rows = [r for r in pending_req_rows if (r.username or '').lower() in org_usernames]
+        pending_resets = len(pending_req_rows)
         if pending_resets > 0:
             key = 'pending-password-resets'
             active_keys.append(key)
+            names_preview = ', '.join(dict.fromkeys(r.username for r in pending_req_rows[:3]))
+            more_txt = f' +{pending_resets - 3} more' if pending_resets > 3 else ''
             items.append({
                 'key': key,
                 'live': True,
-                'message': f'{pending_resets} password recovery request(s) awaiting admin action.',
+                'toast_if_new': True,
+                'message': f'🔑 Account recovery requested by {names_preview}{more_txt} ({pending_resets} pending). Click to open Security & Users.',
                 'type': 'warn',
                 'target_tab': 'security',
                 'permission': 'security',

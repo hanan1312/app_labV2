@@ -24,6 +24,14 @@ export async function apiFetch(endpoint: string, options: RequestInit = {}): Pro
       window.markOfflineState(false);
     }
     if (response.status === 401 && endpoint !== '/api/auth/login') {
+      try {
+        const errPayload = await response.clone().json().catch(() => null);
+        if (errPayload && errPayload.error) {
+          sessionStorage.setItem('lab_logout_notice', String(errPayload.error));
+        }
+      } catch {
+        // ignore storage/parse error
+      }
       window.location.replace('/login');
       return response;
     }

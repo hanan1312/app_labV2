@@ -1668,7 +1668,13 @@ async function apiFetch(endpoint, options = {}) {
             markOfflineState(false);
         }
         if (response.status === 401 && endpoint !== '/api/auth/login') {
-            console.warn("Session killed by server (Offline/Timeout). Redirecting to login.");
+            console.warn("Session killed by server (Policy/Offline/Timeout). Redirecting to login.");
+            try {
+                const errPayload = await response.clone().json().catch(() => null);
+                if (errPayload && errPayload.error) {
+                    sessionStorage.setItem('lab_logout_notice', String(errPayload.error));
+                }
+            } catch {}
             window.location.replace('/login');
             return response;
         }
@@ -2785,6 +2791,8 @@ function canUserSeeNotification(n) {
             if (!isMaster) return false;
         } else if (n.permission === 'approve_results') {
             if (!isAdmin && !perms.has('approve_results')) return false;
+        } else if (n.permission === 'security') {
+            if (!isAdmin && !perms.has('security')) return false;
         } else if (!isMaster && !perms.has(n.permission)) {
             return false;
         }
@@ -2798,6 +2806,7 @@ function canUserSeeNotification(n) {
         const allowedForTarget =
             isMaster ||
             perms.has(n.targetTab) ||
+            (n.targetTab === 'security' && isAdmin) ||
             (n.permission === 'approve_results' && isAdmin);
         if (!allowedForTarget) return false;
     }
@@ -3033,7 +3042,7 @@ let notifPollInterval = null;
 function startNotificationPolling() {
     if (notifPollInterval) return;
     pollUserNotifications();
-    notifPollInterval = setInterval(pollUserNotifications, 20000);
+    notifPollInterval = setInterval(pollUserNotifications, 8000);
 }
 // Legacy alias
 const startAdminNotificationPolling = startNotificationPolling;
@@ -6952,7 +6961,7 @@ window.onerror = function(message, source, lineno, colno, error) {
 let heartbeatTimer;
 let lastActivityTime = Date.now();
 const IDLE_TIMEOUT_MS = 1 * 60 * 1000; // 1 minute of no activity
-const HEARTBEAT_MS = 30 * 1000;     // 5 minute heartbeat
+const HEARTBEAT_MS = 6 * 1000;         // 6s presence & live policy-revocation check
 let currentPresenceState = 'offline';
 
 async function sendPresenceUpdate(status, force = false) {

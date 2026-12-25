@@ -165,6 +165,18 @@ def _get_acting_db_user():
         return None
 
 
+def _parse_bool(val, default=False):
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        return val.strip().lower() in ('1', 'true', 'yes', 'on')
+    return bool(val)
+
+
 def _is_placeholder_email(email):
     val = (email or '').strip().lower()
     if not val or '@' not in val:
@@ -449,6 +461,7 @@ def login():
         session['is_master'] = user_is_master
         session['workspace'] = workspace
         session['username'] = user.username
+        session['login_ts'] = time.time()
         _clear_failed_login(username)
         _mark_online(username)
 
@@ -863,7 +876,7 @@ def add_settings_user():
         assigned_admin_id=assigned_admin_id,
         employee_id=int(employee_id) if employee_id else None,
         is_active=True,
-        exempt_from_session_policy=bool(data.get('exempt_from_session_policy', False)),
+        exempt_from_session_policy=_parse_bool(data.get('exempt_from_session_policy'), False),
         must_change_password=must_change,
     )
     new_user.set_password(chosen_pw)
@@ -963,9 +976,10 @@ def update_settings_user(user_id):
     if new_roles_list:
         new_primary = 'admin' if any(r.lower() == 'admin' for r in new_roles_list) else new_roles_list[0]
         new_is_admin = new_primary.lower() == 'admin'
-        limit_err = _check_tier_limits(target_org_id, new_is_admin, exclude_user_id=user.id)
-        if limit_err:
-            return jsonify({'error': limit_err}), 400
+        if new_is_admin != user.is_admin() or target_org_id != user.organization_id:
+            limit_err = _check_tier_limits(target_org_id, new_is_admin, exclude_user_id=user.id)
+            if limit_err:
+                return jsonify({'error': limit_err}), 400
         user.role = new_primary
         user.roles_csv = ','.join(new_roles_list)
         if new_is_admin:
@@ -1010,7 +1024,7 @@ def update_settings_user(user_id):
             user.email = f"{user.username}@medicio-lab.com"
 
     if 'is_active' in data and not _is_master_user(user):
-        new_active = bool(data['is_active'])
+        new_active = _parse_bool(data['is_active'], True)
         if not new_active and acting and acting.id == user.id:
             return jsonify({'error': 'You cannot deactivate your own account.'}), 400
         user.is_active = new_active
@@ -1020,7 +1034,17 @@ def update_settings_user(user_id):
             _clear_failed_login(user.username)
 
     if 'exempt_from_session_policy' in data and not _is_master_user(user):
-        user.exempt_from_session_policy = bool(data['exempt_from_session_policy'])
+        prev_exempt = bool(user.exempt_from_session_policy)
+        next_exempt = _parse_bool(data['exempt_from_session_policy'], False)
+        user.exempt_from_session_policy = next_exempt
+        if prev_exempt and not next_exempt:
+            # Immediately force-logout this user's active session so they obey daily login rules right away
+            from src.main import FORCED_LOGOUT_TIMESTAMPS, PRESENCE_STORE
+            FORCED_LOGOUT_TIMESTAMPS[(user.username or '').lower()] = time.time()
+            PRESENCE_STORE.pop(user.username, None)
+        elif next_exempt:
+            from src.main import FORCED_LOGOUT_TIMESTAMPS
+            FORCED_LOGOUT_TIMESTAMPS.pop((user.username or '').lower(), None)
 
     issued_temp_pw = None
     password_updated = False
@@ -1045,7 +1069,12 @@ def update_settings_user(user_id):
         password_updated = True
 
     db.session.commit()
-    return jsonify({'success': True, 'temp_password': issued_temp_pw, 'password_updated': password_updated})
+    return jsonify({
+        'success': True,
+        'temp_password': issued_temp_pw,
+        'password_updated': password_updated,
+        'exempt_from_session_policy': bool(user.exempt_from_session_policy),
+    })
 
 
 @user_bp.route('/users/<int:user_id>', methods=['DELETE'])
