@@ -1188,7 +1188,7 @@ export default function SecurityRBACTab() {
                           { label: 'Non-Admin Users', value: `${activeOrg.regular_user_count} / ${activeOrg.max_users}` },
                         ]
                       : []),
-                    { label: 'Online Right Now', value: String(onlineCount) },
+                    { label: 'Active Right Now', value: String(onlineCount) },
                     { label: 'Awaiting First Login', value: String(firstLoginCount) },
                     { label: 'Deactivated', value: String(deactivatedCount) },
                   ],
@@ -1216,13 +1216,13 @@ export default function SecurityRBACTab() {
             <div
               className="card clickable-card"
               style={{ padding: 14 }}
-              title="Click to inspect online users & filter table"
+              title="Click to inspect active users & filter table"
               onClick={() => {
                 setStatusFilter('online');
                 const onlineUsers = users.filter((u) => u.is_online);
                 setDetail({
-                  title: 'Online Users Right Now',
-                  badge: { label: `${onlineCount} Online`, tone: 'ok' },
+                  title: 'Active Users Right Now',
+                  badge: { label: `${onlineCount} Active`, tone: 'ok' },
                   description: 'Staff accounts with an active session heartbeat within the last 16 minutes.',
                   fields: [{ label: 'Currently Active', value: String(onlineCount) }],
                   table: {
@@ -1233,12 +1233,12 @@ export default function SecurityRBACTab() {
                       { key: 'employee', label: 'Linked Employee' },
                     ],
                     rows: onlineUsers.map((u) => ({ username: u.username, role: (u.roles || [u.role]).join(', '), employee: u.employee_name || '—' })),
-                    emptyText: 'No staff users are currently online.',
+                    emptyText: 'No staff users are currently active.',
                   },
                 });
               }}
             >
-              <div style={{ fontSize: 11, color: 'var(--muted)' }}>ONLINE NOW</div>
+              <div style={{ fontSize: 11, color: 'var(--muted)' }}>ACTIVE NOW</div>
               <div style={{ fontSize: 24, fontWeight: 700, color: 'var(--ok)' }}>{onlineCount}</div>
             </div>
 
@@ -1318,7 +1318,7 @@ export default function SecurityRBACTab() {
               </select>
               <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
                 <option value="all">All Statuses</option>
-                <option value="online">Online</option>
+                <option value="online">Active</option>
                 <option value="first_login">Awaiting First Login</option>
                 <option value="deactivated">Deactivated</option>
               </select>
@@ -1418,8 +1418,8 @@ export default function SecurityRBACTab() {
                               badge: !u.is_active
                                 ? { label: 'Deactivated', tone: 'danger' }
                                 : u.is_online
-                                ? { label: 'Online', tone: 'ok' }
-                                : { label: 'Active', tone: 'info' },
+                                ? { label: 'Active', tone: 'ok' }
+                                : { label: 'Offline', tone: 'info' },
                               description: 'System access account. Permissions control both which sidebar tabs this user sees and which notifications they receive.',
                               fields: [
                                 { label: 'Username', value: u.username },
@@ -1428,7 +1428,7 @@ export default function SecurityRBACTab() {
                                 { label: 'Recovery Email', value: u.email || 'Not set' },
                                 { label: 'Linked Employee', value: u.employee_name || 'None' },
                                 { label: 'Must Change Password', value: u.must_change_password ? 'Yes (next login)' : 'No' },
-                                { label: 'Online Status', value: u.is_online ? 'Online' : 'Offline' },
+                                { label: 'Status', value: u.is_online ? 'Active' : 'Offline' },
                                 {
                                   label: 'Login / Logout Hours Policy',
                                   value: u.exempt_from_session_policy ? 'Exempt (always allowed)' : 'Enforced (subject to HR schedule)',
@@ -1481,9 +1481,9 @@ export default function SecurityRBACTab() {
                               ) : u.must_change_password ? (
                                 <span className="pill warn">First Login Pending</span>
                               ) : u.is_online ? (
-                                <span className="pill ok">Online</span>
+                                <span className="pill ok">Active</span>
                               ) : (
-                                <span className="pill ghost">Active</span>
+                                <span className="pill ghost">Offline</span>
                               )}
                               {u.exempt_from_session_policy && (
                                 <span
