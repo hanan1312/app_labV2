@@ -1504,28 +1504,44 @@ def delete_role(role_id):
     if Role.query.count() <= 1:
         return jsonify({'error': 'Cannot delete the last remaining role in the system.'}), 400
 
-    data = request.get_json(silent=True) or {}
-    reassign_to = (data.get('reassign_to') or '').strip()
-    target_role = (
-        Role.query.filter(db.func.lower(Role.name) == reassign_to.lower(), Role.id != role.id).first()
-        if reassign_to
-        else Role.query.filter(Role.id != role.id).order_by(Role.id.asc()).first()
-    )
-    if not target_role:
-        return jsonify({'error': 'Please choose a valid target role for existing users.'}), 400
+    affected_users = [
+        u for u in User.query.all()
+        if not _is_master_user(u) and role.name in u.get_roles_list()
+    ]
 
-    for u in User.query.all():
-        rl = u.get_roles_list()
-        if role.name in rl:
-            updated = [target_role.name if x == role.name else x for x in rl]
-            # deduplicate preserving order
+    if affected_users:
+        data = request.get_json(silent=True) or {}
+        reassign_to = (data.get('reassign_to') or '').strip()
+        if reassign_to and reassign_to.lower() == role.name.lower():
+            reassign_to = ''
+
+        target_role = (
+            Role.query.filter(db.func.lower(Role.name) == reassign_to.lower(), Role.id != role.id).first()
+            if reassign_to
+            else Role.query.filter(Role.id != role.id).order_by(Role.id.asc()).first()
+        )
+        if not target_role:
+            valid_names = ', '.join(r.name for r in Role.query.filter(Role.id != role.id).order_by(Role.name.asc()).all())
+            return jsonify({'error': f'Please choose a valid target role for existing users ({valid_names}).'}), 400
+
+        for u in affected_users:
+            rl = u.get_roles_list()
+            remaining = [x for x in rl if x != role.name]
+            updated = remaining if remaining else [target_role.name]
             dedup = []
             for x in updated:
                 if x not in dedup:
                     dedup.append(x)
             u.roles_csv = ','.join(dedup)
-            u.role = 'admin' if 'admin' in dedup else dedup[0]
-            sync_user_permissions(u, target_role.default_permissions)
+            u.role = 'admin' if any(x.lower() == 'admin' for x in dedup) else dedup[0]
+            role_objs = Role.query.filter(Role.name.in_(dedup)).all()
+            merged_perms = []
+            for robj in role_objs:
+                for p in (robj.default_permissions or '').split(','):
+                    pt = p.strip()
+                    if pt and pt not in merged_perms:
+                        merged_perms.append(pt)
+            sync_user_permissions(u, ','.join(merged_perms))
 
     db.session.delete(role)
     db.session.commit()

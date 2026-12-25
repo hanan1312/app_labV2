@@ -778,14 +778,24 @@ export default function SecurityRBACTab() {
   }
 
   async function handleDeleteRole(role: RoleItem) {
-    const reassign = window.prompt(
-      `Delete role "${role.name}"? Enter the role name to move its ${role.user_count} user(s) to:`,
-      'user'
-    );
-    if (!reassign) return;
+    let reassignTo = '';
+    if (role.user_count > 0) {
+      const otherRoles = roles.filter((r) => r.id !== role.id);
+      const defaultTarget = otherRoles[0]?.name || '';
+      const availableList = otherRoles.map((r) => r.name).join(', ');
+      const entered = window.prompt(
+        `Delete role "${role.name}"? Enter a role name to move its ${role.user_count} user(s) to (available: ${availableList}):`,
+        defaultTarget
+      );
+      if (entered === null) return;
+      reassignTo = entered.trim();
+    } else {
+      if (!window.confirm(`Delete role "${role.name}"? This cannot be undone.`)) return;
+    }
+
     const res = await apiFetch(`/api/auth/roles/${role.id}`, {
       method: 'DELETE',
-      body: JSON.stringify({ reassign_to: reassign.trim() }),
+      body: JSON.stringify(reassignTo ? { reassign_to: reassignTo } : {}),
     });
     const data = await res.json();
     if (!res.ok) {

@@ -595,18 +595,19 @@ with app.app_context():
         except Exception:
             db.session.rollback()
 
-        # Seed built-in roles if not present
-        builtin_roles = [
-            ('admin', '#e8c07a', 'dashboard,clients,add-client,physicians,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results,cameras', True),
-            ('user', '#5cbdb9', DEFAULT_PERMISSIONS, True),
-        ]
-        for r_name, r_color, r_perms, r_builtin in builtin_roles:
-            if not Role.query.filter_by(name=r_name).first():
+        # Seed built-in roles ONLY when the roles table is completely empty,
+        # so deleting or renaming default roles (e.g. 'user' -> 'tech') persists across restarts.
+        if Role.query.count() == 0:
+            builtin_roles = [
+                ('admin', '#e8c07a', 'dashboard,clients,add-client,physicians,pending-samples,test-results,reports,test-list,price-check,transaction-history,financial-overview,payments,day-close,warehouse,hr-management,statistics,settings,security,activity-log,approve_results,cameras', True),
+                ('user', '#5cbdb9', DEFAULT_PERMISSIONS, True),
+            ]
+            for r_name, r_color, r_perms, r_builtin in builtin_roles:
                 db.session.add(Role(
                     name=r_name, color=r_color,
                     default_permissions=r_perms, can_sign_in=True, is_builtin=r_builtin
                 ))
-        db.session.commit()
+            db.session.commit()
         # Requests to these /api/* paths are allowed without a logged-in session — login itself,
         # logout (a no-op if there's no session to clear anyway), and the feature-flag endpoint the
         # frontend needs before it knows whether anyone is logged in.
